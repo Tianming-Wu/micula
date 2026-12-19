@@ -6,6 +6,14 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Added
+
+- Windows surfaces can report rendering failures through `OnRenderFailure`, including swap-chain presentation and resize failures.
+
+### Fixed
+
+- Release incomplete rendering resources so a later paint can rebuild a missing target.
+
 ## [0.14.0] - 2026-12-18
 
 ### Added

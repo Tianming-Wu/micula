@@ -1558,6 +1558,7 @@ struct Surface {
     virtual D2D1_COLOR_F Backdrop() const { return D2D1::ColorF(0, 0, 0, 0); }
     virtual void BeforeDraw() {}
     virtual void PaintFurniture(const Painter &) {}
+    virtual void OnRenderFailure(const char *, HRESULT) {}
     virtual void Paint();
 
     // A surface's own two. The surface itself is built by whoever shows it -- `Window::Create` for a
@@ -2155,8 +2156,11 @@ inline bool Surface::CreateDevice() {
 inline bool Surface::CreateSizedResources() {
     if (!swap || !dc) return false;
     IDXGISurface *surface = nullptr;
-    if (FAILED(swap->GetBuffer(0, __uuidof(IDXGISurface), (void **)&surface)) || !surface)
+    const auto buffer = swap->GetBuffer(0, __uuidof(IDXGISurface), (void **)&surface);
+    if (FAILED(buffer) || !surface) {
+        OnRenderFailure("GetBuffer", FAILED(buffer) ? buffer : E_POINTER);
         return false;
+    }
     // The DPI goes on the bitmap, so every coordinate a page or a control uses is a DIP
     // and the scale factor is applied once, by Direct2D, rather than being multiplied
     // into forty rectangles by hand.
@@ -2166,7 +2170,10 @@ inline bool Surface::CreateSizedResources() {
         (float)dpi, (float)dpi);
     const HRESULT hr = dc->CreateBitmapFromDxgiSurface(surface, &props, &target);
     surface->Release();
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        OnRenderFailure("CreateBitmapFromDxgiSurface", hr);
+        return false;
+    }
     dc->SetTarget(target);
     dc->SetDpi((float)dpi, (float)dpi);
     return true;
@@ -2184,8 +2191,9 @@ inline void Surface::Resize() {
     RECT rc; GetClientRect(hwnd, &rc);
     if (rc.right <= 0 || rc.bottom <= 0) return;
     ReleaseSizedResources();
-    swap->ResizeBuffers(0, (UINT)rc.right, (UINT)rc.bottom, DXGI_FORMAT_UNKNOWN, 0);
-    CreateSizedResources();
+    const auto hr = swap->ResizeBuffers(0, (UINT)rc.right, (UINT)rc.bottom, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr)) OnRenderFailure("ResizeBuffers", hr);
+    if (!CreateSizedResources()) ReleaseDevice();
 }
 
 inline void Surface::ReleaseImages() {
@@ -2495,7 +2503,11 @@ inline bool Surface::PresentDragFeedback(DragSession &session) {
 // arrangement is asked for again here: the loop is what normally arranges, and in that case there is
 // no loop. Idempotent either way: a paint that follows a frame finds the flag already clear.
 inline void Surface::Paint() {
-    if (!CreateDevice() || !target) return;
+    if (!CreateDevice() || !target) {
+        OnRenderFailure("CreateDevice", E_FAIL);
+        if (dc) ReleaseDevice();
+        return;
+    }
     if (layoutDirty) ArrangeTree();
     // After the tree is the tree that is about to be drawn, and before anything is: a window tells a
     // client what changed here, because this is the one moment every change has to pass through. See
@@ -2531,16 +2543,9 @@ inline void Surface::Paint() {
     PaintFurniture(p);
     const HRESULT hr = dc->EndDraw();
     if (SUCCEEDED(hr)) {
-        swap->Present(1, 0);
-    } else if (hr != D2DERR_RECREATE_TARGET) {
-        // Nothing to do, and the comment is the point: Direct2D batches, so an illegal
-        // call is reported *here* rather than where it was made, and the entire frame
-        // is discarded. That reads as "the window drew nothing", which sends you
-        // looking at the layout. It has happened once already -- a FillOpacityMask in
-        // the wrong antialias mode, returning D2DERR_WRONG_STATE (0x88990001) -- and
-        // the way it was found was a temporary log of this HRESULT. Put one back here
-        // before looking anywhere else.
-    }
+        const auto present = swap->Present(1, 0);
+        if (FAILED(present)) OnRenderFailure("Present", present);
+    } else OnRenderFailure("EndDraw", hr);
 
     // The GPU went away -- a driver update, a remote session, a virtual display driver
     // being removed. Everything device-bound is thrown away and rebuilt on the next
