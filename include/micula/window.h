@@ -1080,6 +1080,20 @@ struct Surface {
     // with two behaviours to get wrong. What differs is only what a hand really differs in: a finger
     // has no hover, it has to stay put to be a click, and a second finger takes the first one's click
     // away. See `PressAt`, `MoveTo` and `ReleaseAt`.
+    InputSource LastInputSource() const { return lastInput_; }
+    InputSource LastPointerSource() const { return lastPointer_; }
+    bool UsingTouch() const { return lastPointer_ == InputSource::Touch; }
+    std::function<void(InputSource)> onInputSourceChanged;
+    void NoteInput(InputSource source) {
+        if (source == InputSource::Unknown || source == lastInput_) return;
+        if (source == InputSource::Mouse || source == InputSource::Touch || source == InputSource::Pen)
+            lastPointer_ = source;
+        lastInput_ = source;
+        Invalidate();
+        auto notify = onInputSourceChanged;
+        if (notify) notify(source);
+    }
+    InputSource lastInput_ = InputSource::Unknown, lastPointer_ = InputSource::Unknown;
     enum class Hand { Mouse, Finger, Pen };
     // **A gesture belongs to the hand that made it.** A mouse that moves while a finger is down must not
     // un-press what the finger pressed, nor drag what the finger is dragging -- and the two are usually
@@ -1532,7 +1546,27 @@ struct Surface {
     virtual void OnTick(float /*dt*/) {}
 
     virtual void Tick(float dt) {
-        if (localDrag) UpdateLocalDrag(pointerX, pointerY, capturing == Hand::Finger);
+        if (localDrag) {
+            UpdateLocalDrag(pointerX, pointerY, capturing == Hand::Finger);
+            if (localDrag && localDrag->position.phase == DragPhase::Dragging && localDrag->source.autoScroll) {
+                const auto cfg = *localDrag->source.autoScroll;
+                for (Widget *v = localDrag->source.visual; v; v = v->parent) {
+                    if (!v->Pans()) continue;
+                    auto box = DrawnBox(v);
+                    auto clip = v->VisibleArea();
+                    auto origin = OriginOf(v);
+                    box.top = (std::max)(box.top, clip.top + origin.y);
+                    box.bottom = (std::min)(box.bottom, clip.bottom + origin.y);
+                    const float edge = (std::min)(cfg.edge, Height(box) * 0.5f);
+                    if (edge <= 0 || !localDrag->position.target || !localDrag->position.target->accepted) break;
+                    const float up = pointerY - box.top, down = box.bottom - pointerY;
+                    const float t = std::clamp(1 - (std::min)(up, down) / edge, 0.f, 1.f);
+                    if (t > 0 && v->DragScroll((up < down ? -1 : 1) * cfg.maxSpeed * t * t * dt))
+                        layoutDirty = true;
+                    break;
+                }
+            }
+        }
         if (content) content->Tick(dt);
         // **And this is what carries a fling.** The hand is gone, so no message is coming to hand the
         // recognizer a frame -- and it has nothing to say until it is given one. The last frame goes
@@ -1799,6 +1833,10 @@ public:
         int expanded = -1;
         bool hasScroll = false;
         float scroll = 0.0f;        // 0 to 100, which is what a client is told in
+        int focusKey = -1, choice = -1, version = 0;
+        bool reused = false;
+        std::vector<std::pair<int,int>> hierarchy;
+        std::unordered_map<int,int> expansion;
         std::vector<char> chosen;    // one per item, and whether it is the chosen one
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
@@ -3438,7 +3476,7 @@ inline bool Widget::ArmDrag(LocalDrag drag) {
     if (!w->DragWidgetAttached(drag.visual)) return false;
     auto session = std::make_shared<Surface::DragSession>();
     session->position.press = session->position.pointer = {w->pressX, w->pressY};
-    session->position.origin = session->position.preview = w->DrawnBox(drag.visual);
+    session->position.origin = session->position.preview = drag.origin.value_or(w->DrawnBox(drag.visual));
     session->position.previewAnchor = session->position.press;
     session->position.button = w->captureButton;
     session->started = MonotonicSeconds();
@@ -3488,6 +3526,10 @@ inline std::optional<LocalDrop> Surface::ResolveLocalDrop(float x, float y) {
         if (localDrag == session) CancelCapture();
         return {};
     }
+    if (source.currentBounds) {
+        session->source.bounds = source.currentBounds();
+        if (!valid()) return {};
+    }
     position.pointer = {x, y};
     const auto &origin = position.origin;
     float left = origin.left + (source.axis == DragAxis::Vertical ? 0 : x - position.press.x);
@@ -3501,8 +3543,9 @@ inline std::optional<LocalDrop> Surface::ResolveLocalDrop(float x, float y) {
     position.previewAnchor = {position.press.x + left - origin.left, position.press.y + top - origin.top};
     position.target.reset();
     session->target = nullptr;
-    if (!content || LeavingLayer() || !Inside(DrawnBox(content.get()), x, y)) return {};
-    for (auto *target = HitTestIn(content.get(), x, y, false, LiftedWidget()); target; target = target->parent) {
+    if (!content || LeavingLayer() || (!source.sourceOnly && !Inside(DrawnBox(content.get()), x, y))) return {};
+    auto *first = source.sourceOnly ? source.visual : HitTestIn(content.get(), x, y, false, LiftedWidget());
+    for (auto *target = first; target; target = source.sourceOnly ? nullptr : target->parent) {
         const auto uid = target->uid;
         session->target = target;
         auto offer = target->QueryDrop(source, position);
@@ -5684,8 +5727,11 @@ struct UiaElement : IRawElementProviderSimple,
         *out = nullptr;
         Widget *w = Target();
         if (!w) return S_OK;
+        if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (IsItem()) {
-            // An item is a row of something: the one pattern it can have is being the chosen one.
+            Widget::Item it;
+            if (id == UIA_ExpandCollapsePatternId && Item(&it) && it.expanded >= 0)
+                *out = static_cast<IExpandCollapseProvider *>(this);
             if (id == UIA_SelectionItemPatternId && SelectableItem())
                 *out = static_cast<ISelectionItemProvider *>(this);
         } else if (id == UIA_InvokePatternId && w->AccessibleActionable()) {
@@ -5700,7 +5746,7 @@ struct UiaElement : IRawElementProviderSimple,
             *out = static_cast<IExpandCollapseProvider *>(this);
         } else if (id == UIA_ScrollPatternId && CanScroll(*w)) {
             *out = static_cast<IScrollProvider *>(this);
-        } else if (id == UIA_SelectionPatternId && w->AccessibleItems() > 0) {
+        } else if (id == UIA_SelectionPatternId && (w->AccessibleHierarchy() || w->AccessibleItems() > 0)) {
             *out = static_cast<ISelectionProvider *>(this);
         }
         if (*out) AddRef();
@@ -5729,13 +5775,14 @@ struct UiaElement : IRawElementProviderSimple,
         }
         Widget::Item it;
         const bool isItem = Item(&it);
+        if (item >= 0 && !isItem) return UIA_E_ELEMENTNOTAVAILABLE;
         switch (id) {
         case UIA_ControlTypePropertyId:
             return SmallInt(out, isItem ? it.type : w->AccessibleType());
         case UIA_NamePropertyId:
             return Text(out, isItem ? it.name : w->AccessibleLabel());
         case UIA_HelpTextPropertyId:                 return Text(out, w->tips.c_str());
-        case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled);
+        case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled && it.enabled);
         // **A control nothing can show is off screen**, and so is an item a list has carried out of its
         // panel: what is not drawn is not there as far as a client is concerned, and a screen reader
         // that read out the rows a scroll had taken away from the panel would be reading the wrong list.
@@ -5745,17 +5792,18 @@ struct UiaElement : IRawElementProviderSimple,
         // A control that is switched off is not one the focus can be put on: the tab order and the
         // hit test both pass it by, and a client asking this is told the same thing they are.
         case UIA_IsKeyboardFocusablePropertyId:
-            return Flag(out, !isItem && w->enabled && w->Focusable());
-        case UIA_HasKeyboardFocusPropertyId:         return Flag(out, !isItem && win->focused == w);
+            return Flag(out, (!isItem || it.level) && it.enabled && w->enabled && w->Focusable());
+        case UIA_HasKeyboardFocusPropertyId:         return Flag(out, win->focused == w && item == w->AccessibleFocusedKey());
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:         return Flag(out, w->AccessibleControlElement());
         case UIA_FrameworkIdPropertyId:              return Text(out, L"Micula");
         case UIA_BoundingRectanglePropertyId:        return BoxOf(out, box);
         // Where an item sits in the set it belongs to, which is what a screen reader says "3 of 40"
         // with. The place, not the page's own index: an item is usually the only one that has both.
-        case UIA_PositionInSetPropertyId:            return isItem ? SmallInt(out, item + 1) : S_OK;
+        case UIA_LevelPropertyId: return it.level ? SmallInt(out, it.level) : S_OK;
+        case UIA_PositionInSetPropertyId: return isItem ? SmallInt(out, it.level ? it.position : item + 1) : S_OK;
         case UIA_SizeOfSetPropertyId:
-            return isItem ? SmallInt(out, w->AccessibleItems()) : S_OK;
+            return isItem ? SmallInt(out, it.level ? it.siblings : w->AccessibleItems()) : S_OK;
         case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, !isItem && w->AccessibleActionable());
         case UIA_IsTogglePatternAvailablePropertyId:
             return Flag(out, !isItem && w->AccessibleToggle() >= 0);
@@ -5764,14 +5812,14 @@ struct UiaElement : IRawElementProviderSimple,
             return Flag(out, !isItem && HasRange(*w));
         case UIA_IsScrollPatternAvailablePropertyId: return Flag(out, !isItem && CanScroll(*w));
         case UIA_IsExpandCollapsePatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleExpanded() >= 0);
+            return Flag(out, isItem ? it.expanded >= 0 : w->AccessibleExpanded() >= 0);
         case UIA_IsSelectionPatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleItems() > 0);
+            return Flag(out, !isItem && (w->AccessibleHierarchy() || w->AccessibleItems() > 0));
         case UIA_IsSelectionItemPatternAvailablePropertyId:
             return Flag(out, isItem && it.index >= 0);
         case UIA_SelectionItemIsSelectedPropertyId:  return Flag(out, isItem && it.selected);
         case UIA_ExpandCollapseExpandCollapseStatePropertyId:
-            return SmallInt(out, w->AccessibleExpanded() == 1 ? ExpandCollapseState_Expanded
+            return SmallInt(out, isItem ? it.expanded : w->AccessibleExpanded() == 1 ? ExpandCollapseState_Expanded
                                                               : ExpandCollapseState_Collapsed);
         // The property and the pattern's own `get_IsReadOnly` are one answer: a client that asks
         // whether it may write gets the same word either way. An item has no value to write.
@@ -5804,7 +5852,14 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return Navigate(dir, out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
-        // An item: the widget it is an item of is its parent, and the items beside it are its siblings.
+        if (auto *w = Target(); w && w->AccessibleHierarchy() &&
+            (item >= 0 || dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild)) {
+            if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
+            int key = w->AccessibleRelative(item, dir);
+            if (key >= 0 || dir == NavigateDirection_Parent) *out = new UiaElement(win, widget, key);
+            return S_OK;
+        }
+        // Flat lists use ordinal item keys.
         // It has no children of its own -- an item is one thing to read, and the widget that draws it
         // is what a client asks about what is inside it.
         if (item >= 0) {
@@ -5904,7 +5959,13 @@ struct UiaElement : IRawElementProviderSimple,
         // out of the container showing it is reported with the sliver that is still there -- which is
         // nothing, which is an empty rectangle, which is what `IsOffscreen` says about it too.
         Widget::Item it;
-        const D2D1_RECT_F r = Item(&it) ? (it.onscreen ? Clipped(*w, it.box) : D2D1_RECT_F{ 0, 0, 0, 0 })
+        if (item >= 0 && !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (it.level) {
+            const auto visual = w->VisualBounds();
+            const float dx = visual.left - w->rect.left, dy = visual.top - w->rect.top;
+            it.box = Rect(it.box.left + dx, it.box.top + dy, Width(it.box), Height(it.box));
+        }
+        const D2D1_RECT_F r = item >= 0 ? (it.onscreen ? Clipped(*w, it.box) : D2D1_RECT_F{ 0, 0, 0, 0 })
                                         : VisibleBox(*w);
         *out = { origin.x + (double)r.left * s, origin.y + (double)r.top * s,
                  (double)(r.right - r.left) * s, (double)(r.bottom - r.top) * s };
@@ -5920,6 +5981,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return SetFocus(); });
         Widget *w = Target();
         if (!w || !w->Focusable()) return S_OK;
+        if (item >= 0 && w->AccessibleHierarchy() && !w->AccessibleFocusKey(item))
+            return UIA_E_ELEMENTNOTAVAILABLE;
         win->showFocusRing = true;
         win->SetFocusTo(w);              // the one place the focus event is raised from
         win->Invalidate();
@@ -5945,7 +6008,10 @@ struct UiaElement : IRawElementProviderSimple,
         POINT origin = { 0, 0 };
         ClientToScreen(win->hwnd, &origin);
         Widget *w = win->HitTest((float)((x - origin.x) / s), (float)((y - origin.y) / s));
-        if (w) *out = new UiaElement(win, w->uid);
+        if (w) {
+            const auto pt = win->LocalPoint(w, float((x-origin.x)/s), float((y-origin.y)/s));
+            *out = new UiaElement(win, w->uid, w->AccessibleKeyAt(pt.x, pt.y));
+        }
         return S_OK;
     }
 
@@ -5953,7 +6019,7 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return GetFocus(out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
-        if (win->focused) *out = new UiaElement(win, win->focused->uid);
+        if (win->focused) *out = new UiaElement(win, win->focused->uid, win->focused->AccessibleFocusedKey());
         return S_OK;
     }
 
@@ -6102,9 +6168,11 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_ExpandCollapseState(out); });
         if (!out) return E_INVALIDARG;
         Widget *w = Target();
-        const int state = w ? w->AccessibleExpanded() : -1;
+        Widget::Item it;
+        if (item >= 0 && !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int state = item >= 0 ? it.expanded : w ? w->AccessibleExpanded() : -1;
         if (state < 0) return UIA_E_ELEMENTNOTAVAILABLE;
-        *out = state == 1 ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        *out = static_cast<ExpandCollapseState>(state);
         return S_OK;
     }
 
@@ -6215,7 +6283,7 @@ struct UiaElement : IRawElementProviderSimple,
         std::vector<int> chosen;
         Widget::Item it;
         for (int i = 0; i < w->AccessibleItems(); i++)
-            if (w->AccessibleItem(i, it) && it.selected) chosen.push_back(i);
+            if (w->AccessibleItem(w->AccessibleKey(i), it) && it.selected) chosen.push_back(w->AccessibleKey(i));
         SAFEARRAY *a = SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)chosen.size());
         if (!a) return E_OUTOFMEMORY;
         for (size_t k = 0; k < chosen.size(); k++) {
@@ -6239,8 +6307,9 @@ struct UiaElement : IRawElementProviderSimple,
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL *out) override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelectionRequired(out); });
         if (!out) return E_INVALIDARG;
-        *out = TRUE;
+        *out = !(Target() && Target()->AccessibleHierarchy());
         return S_OK;
     }
 
@@ -6252,6 +6321,7 @@ struct UiaElement : IRawElementProviderSimple,
         Widget::Item it;
         if (!w || !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
+        if (!it.enabled) return UIA_E_ELEMENTNOTENABLED;
         if (it.index < 0) return UIA_E_NOTSUPPORTED;   // an item that is not a place a choice can be
         if (!w->AccessibleSelect(it.index)) return UIA_E_NOTSUPPORTED;
         win->Invalidate();
@@ -6260,10 +6330,14 @@ struct UiaElement : IRawElementProviderSimple,
     // The same thing here, because there is one of them: this control's set always has a choice in it
     // and cannot have two. See `get_CanSelectMultiple`.
     HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
-    // **Nothing can be taken out of the set.** `IsSelectionRequired` is true, so a client asking for
-    // the choice to be cleared is asking for a state this control cannot be in -- which is answered
-    // rather than ignored, because a client that gets an answer can stop offering it.
-    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return UIA_E_NOTSUPPORTED; }
+    // Optional selection is supported by hierarchical controls.
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return RemoveFromSelection(); });
+        Widget::Item it;
+        if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Target()->AccessibleHierarchy()) return UIA_E_NOTSUPPORTED;
+        return !it.selected || Target()->AccessibleSelect(0) ? S_OK : UIA_E_NOTSUPPORTED;
+    }
     HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelected(out); });
         if (!out) return E_INVALIDARG;
@@ -6313,7 +6387,7 @@ private:
     // `Target`, and is why every caller has to ask rather than hold.
     bool Item(Widget::Item *out = nullptr) const {
         Widget *w = Target();
-        if (!w || item < 0 || item >= w->AccessibleItems()) return false;
+        if (!w || item < 0 || (!w->AccessibleHierarchy() && item >= w->AccessibleItems())) return false;
         Widget::Item it;
         if (!w->AccessibleItem(item, it)) return false;
         if (out) *out = it;
@@ -6347,6 +6421,12 @@ private:
     HRESULT SetExpanded(bool open) {
         if (win && !win->OnUiThread()) return OnFrame([&] { return SetExpanded(open); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleExpandKey(item, open) ? S_OK : UIA_E_INVALIDOPERATION;
+        }
         if (!w || IsItem() || w->AccessibleExpanded() < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         if (!w->AccessibleSetExpanded(open)) return UIA_E_NOTSUPPORTED;
@@ -6480,7 +6560,7 @@ inline Widget *Surface::FindUid(Widget *w, int uid) const {
 inline void Surface::UiaFocusChanged() {
     const uiaapi::Api &uia = uiaapi::Get();
     if (!uia.Ready() || !uia.ClientsAreListening()) return;
-    UiaElement *e = new UiaElement(this, focused ? focused->uid : 0);
+    UiaElement *e = new UiaElement(this, focused ? focused->uid : 0, focused ? focused->AccessibleFocusedKey() : -1);
     uia.RaiseAutomationEvent(e, UIA_AutomationFocusChangedEventId);
     e->Release();
 }
@@ -6526,9 +6606,26 @@ inline void Window::UiaAnnounce() {
         s.hasScroll = w->AccessibleScroll(s.scroll, view, can);
         s.scroll *= 100.0f;
         const int items = w->AccessibleItems();
-        s.chosen.resize((size_t)items);
-        for (int i = 0; i < items; i++) {
+        // Pure geometry changes do not invalidate node identity or expansion state.
+        s.version = w->AccessibleStructureVersion();
+        auto previous = uiaSeen.find(w->uid);
+        s.reused = s.version && previous != uiaSeen.end() && previous->second.version == s.version;
+        if (s.reused) {
+            s.hierarchy = std::move(previous->second.hierarchy);
+            s.expansion = std::move(previous->second.expansion);
+        }
+        s.choice = w->AccessibleSelectedKey();
+        s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
+        s.chosen.resize(w->AccessibleHierarchy() ? 0 : (size_t)items);
+        for (int i = 0; !s.reused && i < items; i++) {
             Widget::Item it;
+            if (w->AccessibleHierarchy()) {
+                int key = w->AccessibleKey(i);
+                if (!w->AccessibleItem(key, it)) continue;
+                s.hierarchy.emplace_back(key, w->AccessibleRelative(key, NavigateDirection_Parent));
+                s.expansion[key] = it.expanded;
+                continue;
+            }
             s.chosen[(size_t)i] = (w->AccessibleItem(i, it) && it.selected) ? 1 : 0;
         }
         s.items = items;
@@ -6606,7 +6703,7 @@ inline void Window::UiaAnnounce() {
                 if (!came.empty()) raise(uid, StructureChangeType_ChildAdded, came);
             }
         }
-        if (seeded && a.items != b.items) {
+        if (seeded && (a.items != b.items || (!b.reused && a.hierarchy != b.hierarchy))) {
             // A list whose options were replaced is not a list with one option changed: every element
             // the client holds for it is the wrong one now, and there is no id that names a set that
             // replaced another. This is the event that says exactly that, and the only one that can.
@@ -6643,6 +6740,24 @@ inline void Window::UiaAnnounce() {
             tell(uid, -1, UIA_ScrollVerticalScrollPercentPropertyId, was, now);
             VariantClear(&was);
             VariantClear(&now);
+        }
+        if (!b.reused) for (const auto &entry : b.expansion) {
+            auto old = a.expansion.find(entry.first);
+            if (old != a.expansion.end() && old->second != entry.second) {
+                auto was = UiaVarInt(old->second), now = UiaVarInt(entry.second);
+                tell(uid, entry.first, UIA_ExpandCollapseExpandCollapseStatePropertyId, was, now);
+            }
+        }
+        if (a.focusKey >= 0 && a.focusKey != b.focusKey && b.focusKey >= 0)
+            shout(uid, b.focusKey, UIA_AutomationFocusChangedEventId);
+        if (a.choice != b.choice) {
+            for (int key : {a.choice, b.choice}) if (key >= 0 && b.expansion.count(key)) {
+                auto was = UiaVarBool(key == a.choice), now = UiaVarBool(key == b.choice);
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, was, now);
+                shout(uid, key, key == b.choice ? UIA_SelectionItem_ElementSelectedEventId :
+                                                  UIA_SelectionItem_ElementRemovedFromSelectionEventId);
+            }
+            shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
         const size_t count = a.chosen.size() < b.chosen.size() ? a.chosen.size() : b.chosen.size();
         bool moved = false;
@@ -6704,6 +6819,23 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     // to the caption even when a popup filters client input from the owner.
     const bool captionTracking = self->captionDown >= 0 &&
                                  (m == WM_MOUSEMOVE || m == WM_LBUTTONUP);
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) self->NoteInput(InputSource::Keyboard);
+    if (m == WM_POINTERDOWN || m == WM_POINTERUPDATE) {
+        POINTER_INPUT_TYPE type{};
+        if (GetPointerType(GET_POINTERID_WPARAM(wp), &type)) {
+            if (type == PT_TOUCH) self->NoteInput(InputSource::Touch);
+            if (type == PT_PEN) self->NoteInput(InputSource::Pen);
+        }
+    }
+    if (m == WM_MOUSEMOVE || m == WM_NCMOUSEMOVE || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN ||
+        m == WM_MBUTTONDOWN || m == WM_XBUTTONDOWN || m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL) {
+        INPUT_MESSAGE_SOURCE source{};
+        if ((GetMessageExtraInfo() & 0xffffff00) != 0xff515700 &&
+            (GetCurrentInputMessageSource(&source)
+                ? (source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCHPAD)
+                : !self->UsingTouch()))
+            self->NoteInput(InputSource::Mouse);
+    }
     if (!captionTracking && self->onInput && self->onInput(m, wp, lp)) return 0;
 
     if ((m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_HOTKEY) {

@@ -12,6 +12,13 @@ namespace micula {
 struct Painter;
 struct Widget;
 
+enum class InputSource { Unknown, Mouse, Keyboard, Touch, Pen, Gamepad };
+
+struct DragAutoScroll {
+    float edge = 40.0f;
+    float maxSpeed = 800.0f;
+};
+
 enum class DragAxis { Free, Horizontal, Vertical };
 enum class TouchDrag { Handle, Hold, Disabled };
 enum class DragPhase { Prepared, Dragging };
@@ -57,6 +64,11 @@ struct LocalDrag {
     std::function<RectF(const DragPosition &)> desktopFeedbackBounds;
     // Released without a drop target. Never called for cancellation or a rejected target.
     std::function<void(const DragPosition &)> onUnhandledDrop;
+    std::optional<RectF> origin;
+    std::function<RectF()> currentBounds;
+    std::optional<DragAutoScroll> autoScroll;
+    // Confine target resolution to the source widget, even outside its bounds.
+    bool sourceOnly = false;
 };
 
 struct LocalDrop {

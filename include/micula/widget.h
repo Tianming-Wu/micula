@@ -259,6 +259,7 @@ struct Widget {
     // to follow it rather than glide toward it: under a finger, the content is the finger's. `PanRelease`
     // ends the gesture with the speed the hand had, in DIPs per second, which is what a fling is worth.
     // See `ScrollView` and `SideNav`, the two containers that answer this today.
+    virtual bool DragScroll(float /*dy*/) { return false; }
     virtual bool Pans() const { return false; }
     virtual void PanMove(float /*dx*/, float /*dy*/) {}
     virtual void PanRelease(float /*vx*/, float /*vy*/) {}
@@ -477,9 +478,22 @@ struct Widget {
         // a widget that got that wrong reports a row somewhere the row is not.
         D2D1_RECT_F box = {};
         bool onscreen = false;
+        int level = 0, position = 0, siblings = 0;
+        int expanded = -1;
+        bool enabled = true;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
     // then a client's children of it are its child widgets, which is the tree the page built.
+    // Hierarchical items have stable keys independent of their display positions.
+    virtual bool AccessibleHierarchy() const { return false; }
+    virtual int AccessibleStructureVersion() const { return 0; }
+    virtual int AccessibleSelectedKey() const { return -1; }
+    virtual int AccessibleKey(int i) const { return i; }
+    virtual int AccessibleRelative(int, int) const { return -1; }
+    virtual int AccessibleFocusedKey() const { return -1; }
+    virtual int AccessibleKeyAt(float, float) const { return -1; }
+    virtual bool AccessibleFocusKey(int) { return false; }
+    virtual bool AccessibleExpandKey(int, bool) { return false; }
     virtual int AccessibleItems() const { return 0; }
     // What item `i` is. False for a widget that has no such item, which is the honest answer for an
     // element a client held on to while the list under it changed.

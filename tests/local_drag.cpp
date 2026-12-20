@@ -309,6 +309,35 @@ void CheckDesktopOverlay() {
     DestroyWindow(window.hwnd);
 }
 
+void SortScrollCheck() {
+    Surface host;
+    host.content = std::make_unique<View>();
+    host.content->host = &host;
+    host.content->rect = Rect(0,0,240,240);
+    auto *view = host.content->Add(new ScrollView);
+    view->rect = Rect(0,0,200,120);
+    view->extent = 400;
+    view->content->rect = Rect(0,0,200,400);
+    auto *list = view->Add(new SortableStack);
+    list->rect = Rect(0,0,200,400);
+    for (int i=0;i<12;++i) list->Add(new TestRow);
+    Room room{};
+    room.width=200;
+    room.height=400;
+    room.spec=&list->Stack().spec;
+    list->Stack().Arrange(room,list->rect);
+    host.PressAt(20,15,Hand::Mouse);
+    host.MoveTo(20,118,Hand::Mouse,true);
+    host.Tick(.016f);
+    const float first = view->scroll;
+    host.Tick(.016f);
+    Check(first>0 && view->scroll>first,"a stationary mouse scrolls a sortable stack near the edge");
+    host.CancelCapture();
+    auto last=view->scroll;
+    host.Tick(.016f);
+    Check(last==view->scroll,"cancel stops edge scrolling");
+}
+
 void SortCheck(bool animate) {
     Animations(animate);
     Surface host;
@@ -510,6 +539,7 @@ int main(int argc, char **argv) {
         Check(scene.host.DragState()->phase == DragPhase::Dragging, "a dedicated grip starts at the threshold");
         scene.host.CancelCapture();
     }
+    SortScrollCheck();
     SortCheck(true);
     SortCheck(false);
 }

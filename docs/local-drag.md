@@ -32,6 +32,21 @@ or decorate a lifted widget. Use `feedback` for arrows and other indicators in t
 source window. Feedback keeps its own opacity.
 Use `valid` to check whether the application item still matches its state at pickup.
 
+## Sub-items and edge scrolling
+
+Set `origin` to the initial row rectangle in surface DIPs for a self-drawn source.
+`currentBounds` returns the current constraint rectangle in the same coordinates.
+It is evaluated during the drag and again on release. Keep this callback free of side effects.
+`sourceOnly` routes drop queries exclusively to the visual, including outside its bounds.
+The visual can then implement its own cancellation policy using the raw pointer.
+
+Assign `drag.autoScroll = DragAutoScroll{};` to enable vertical scrolling near the
+visible edges of the nearest panning ancestor, starting with the visual itself.
+The default edge is 40 DIPs. Speed increases quadratically to 800 DIPs per second.
+A stationary pointer continues to scroll while there is an accepted target.
+`SortableStack` and [TreeView](tree-view.md) enable this by default. Set their
+`autoScroll` to `std::nullopt` to opt out.
+
 ## Desktop previews
 
 Set `LocalDrag::desktopOverlay` to draw the preview in a transparent desktop window.
