@@ -1,5 +1,7 @@
 # Controls
 
+See [TreeView](tree-view.md) for hierarchical selection, custom rows and touch reordering.
+
 In `micula/widgets.h`, which includes one header per control -- `button.h`, `text_box.h` and so
 on -- so a page that draws two of them can include those two and nothing else. Every control
 derives from [`Widget`](widget.md), so each also

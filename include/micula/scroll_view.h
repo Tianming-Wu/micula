@@ -163,6 +163,14 @@ struct ScrollView : View {
     // is what a fling is thrown against. The offset is allowed out of its range while that is happening
     // and the arrangement places the column at it either way: `over` is not a second offset to keep in
     // step, it is the same one, and the tick below is what puts it back where it belongs.
+    bool DragScroll(float dy) override {
+        const float at = std::clamp(scroll + dy, 0.0f, ScrollMax());
+        if (at == scroll) return false;
+        flingFor = 0;
+        ScrollTo(at, false);
+        return true;
+    }
+
     bool Pans() const override { return ScrollMax() > 0.0f; }
     void PanMove(float, float dy) override {
         if (!held) {

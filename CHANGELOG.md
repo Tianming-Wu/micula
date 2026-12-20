@@ -8,6 +8,8 @@ library can be: a minor version may break.
 
 ### Added
 
+- Added a Windows TreeView with keyboard navigation, accessible tree items, custom rows and touch reordering.
+- Added input source tracking and local drag edge scrolling for TreeView and SortableStack.
 - Windows surfaces can report rendering failures through `OnRenderFailure`, including swap-chain presentation and resize failures.
 
 ### Fixed

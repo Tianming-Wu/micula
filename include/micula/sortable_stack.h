@@ -10,6 +10,7 @@ struct SortableStack : Widget {
     SortableStack() { SetLayout(new Slots()); }
 
     std::function<void(std::size_t, std::size_t)> on_move;
+    std::optional<DragAutoScroll> autoScroll = DragAutoScroll{};
 
     StackLayout &Stack() { return *static_cast<Slots *>(layout.get()); }
 
@@ -43,6 +44,12 @@ struct SortableStack : Widget {
                            Width(listBox), children.back()->rect.bottom - children.front()->rect.top);
         drag.valid = [this, item = &row, index, size = children.size()] {
             return children.size() == size && IndexOf(item) == index;
+        };
+        drag.autoScroll = autoScroll;
+        drag.currentBounds = [this, bounds = *drag.bounds, listBox] {
+            const auto now = surface()->DrawnBox(this);
+            return Rect(now.left + bounds.left - listBox.left, now.top + bounds.top - listBox.top,
+                        Width(bounds), Height(bounds));
         };
         drag.data = std::move(reorder);
         return grip.ArmDrag(std::move(drag));
