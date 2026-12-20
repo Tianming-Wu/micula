@@ -43,8 +43,8 @@ for a complete program.
 - `GroupLayout().radius` defaults to the existing 4-DIP control radius. `spacing` defaults to 1 DIP
   of clear space, with each card painting its own borders. Zero spacing removes the gutter and
   suppresses duplicate separator edges. Change these fields and call `InvalidateLayout()`.
-- `CardExpander::header` is a Card subclass. Its `Set`, `icon`, `text`, `detail` and `value` work as
-  on any other card; the disclosure arrow reserves a separate 32-DIP trailing area. Operating a
+- `CardExpander::header` is a Card subclass. Its `Set`, `icon`, `SetText`, `SetDetail` and `value` work as
+  on any other card. The disclosure arrow reserves a separate 32-DIP trailing area. Operating a
   child control does not also toggle the header.
 - `CardExpander::Add` adds to `items`, its retained `CardGroup`. `items->Remove(card)` removes a
   detail card. The header and the details form one outline, with the same small gutter between them.

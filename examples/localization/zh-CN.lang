@@ -1,0 +1,5 @@
+{ "demo.title", L"语言和快捷键" },
+{ "demo.hint", L"切换语言后，输入的内容会保留。" },
+{ "demo.length", L"草稿长度：{0}" },
+{ "demo.shortcut", L"键盘快捷键" },
+{ "demo.placeholder", L"在这里输入草稿" },

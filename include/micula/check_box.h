@@ -16,8 +16,21 @@ namespace micula {
 
 
 struct CheckBox : Widget {
-    std::wstring label;
-    std::wstring detail;             // second line, secondary colour, optional
+private:
+    detail::ControlText label_, detail_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text value) {
+        label_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
+    const std::wstring &GetDetail() const { return detail_.Get(LanguageContext()); }
+    void SetDetail(micula::Text value) {
+        detail_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     bool  checked = false;
     bool  readOnly = false;          // shows a state rather than taking one
     std::function<void(bool)> onChange;
@@ -26,8 +39,8 @@ struct CheckBox : Widget {
     // ControlFastAnimationDuration.
     motion::Track checkT;
 
-    CheckBox(std::wstring text, bool on, std::function<void(bool)> f)
-        : label(std::move(text)), checked(on), onChange(std::move(f)),
+    CheckBox(micula::Text text, bool on, std::function<void(bool)> f)
+        : label_(std::move(text)), checked(on), onChange(std::move(f)),
           checkT(on ? 1.0f : 0.0f) {}
 
     // **The state is the page's to set, and nobody else's.** A read-only box takes no click, no
@@ -44,7 +57,7 @@ struct CheckBox : Widget {
     // The box, the gap after it, and whichever of the two lines is wider.
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
-        const float text = (std::max)(f->Measure(f->body, label), f->Measure(f->caption, detail));
+        const float text = (std::max)(f->Measure(f->body, GetLabel()), f->Measure(f->caption, GetDetail()));
         return micula::Want(Axis::Content(20.0f + 12.0f + text),
                             Axis::Fixed(room.spec->controlH));
     }
@@ -59,7 +72,7 @@ struct CheckBox : Widget {
     // What it is to a screen reader: a labelled check box, and the state it is showing. `checked`
     // rather than the animated fill, so a client is told what was decided and not what is still
     // crossing -- see the UIA section of window.h.
-    const wchar_t *AccessibleName() const override { return label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
     int AccessibleType() const override { return UIA_CheckBoxControlTypeId; }
     int AccessibleToggle() const override { return checked ? 1 : 0; }
     // Whether a client may press it, which is the one question the Toggle pattern asks before it
@@ -106,12 +119,12 @@ struct CheckBox : Widget {
 
         const D2D1_COLOR_F fg = enabled ? c.textPrimary : c.textDisabled;
         const float tx = rect.left + side + 12;
-        if (detail.empty()) {
-            p.Text(label, { tx, rect.top, rect.right, rect.bottom }, p.font->body, fg);
+        if (GetDetail().empty()) {
+            p.Text(GetLabel(), { tx, rect.top, rect.right, rect.bottom }, p.font->body, fg);
         } else {
             const float half = Height(rect) / 2;
-            p.Text(label, { tx, rect.top, rect.right, rect.top + half }, p.font->body, fg);
-            p.Text(detail, { tx, rect.top + half, rect.right, rect.bottom },
+            p.Text(GetLabel(), { tx, rect.top, rect.right, rect.top + half }, p.font->body, fg);
+            p.Text(GetDetail(), { tx, rect.top + half, rect.right, rect.bottom },
                    p.font->caption, c.textSecondary);
         }
     }

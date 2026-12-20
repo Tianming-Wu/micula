@@ -303,6 +303,7 @@ private:
         timer.Start(&surface, dwell, [this] { Appear(); });
     }
 
+    detail::LanguageRef shownLanguage;
     void Appear() {
         // **The dwell is over, and it was a one-shot.** A Windows timer repeats until it is stopped -- see
         // `Timer` -- so one left running calls this again every `dwell` milliseconds, which is a tip that is
@@ -330,6 +331,7 @@ private:
         const Widget::Tip what = waiting->TipAt(local.x, local.y);
         if (what.text.empty()) { waiting = nullptr; return; }
         anchor = surface.ScreenBox(waiting, what.box);
+        shownLanguage = waiting->LanguageContext();
         tip.For(what.text, anchor, p, follow, what.beside);
         // **And the window the tip is has just taken the leave-tracking away.** Windows cancels a
         // window's WM_MOUSELEAVE ask when any window appears under the pointer, so a tip that shows
@@ -374,7 +376,12 @@ private:
         // must not be. Asked here because this is the only thing running while the pointer rests -- the
         // pointer moving is `Moved`'s way in, and a wheel or a scroll under a still hand sends nothing.
         const D2D1_POINT_2F local = surface.LocalPoint(waiting, surface.pointerX, surface.pointerY);
-        if (waiting->TipAt(local.x, local.y).text != tip.text) Moved(waiting, nullptr);
+        const auto what = waiting->TipAt(local.x, local.y);
+        if (shownLanguage != waiting->LanguageContext() && !what.text.empty()) {
+            shownLanguage = waiting->LanguageContext();
+            anchor = surface.ScreenBox(waiting, what.box);
+            tip.For(what.text, anchor, p, follow, what.beside);
+        } else if (what.text != tip.text) Moved(waiting, nullptr);
     }
 
     Surface &surface;

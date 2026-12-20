@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(micula-tr LANGUAGES CXX)
+
+add_executable(micula-tr main.cpp)
+target_include_directories(micula-tr PRIVATE ../../include)
+target_compile_features(micula-tr PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(micula-tr PRIVATE /utf-8 /W4 /permissive-)
+elseif(MINGW)
+    target_compile_definitions(micula-tr PRIVATE UNICODE)
+    target_link_options(micula-tr PRIVATE -municode)
+endif()
+
+option(MICULA_TR_TESTS "Run host tool integration tests with Python" OFF)
+if(MICULA_TR_TESTS)
+    enable_testing()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME catalogs COMMAND Python3::Interpreter
+             ${CMAKE_CURRENT_SOURCE_DIR}/test_cli.py $<TARGET_FILE:micula-tr>)
+endif()

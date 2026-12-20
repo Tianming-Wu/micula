@@ -336,7 +336,7 @@ struct CardExpanderHeader : Card {
     CardExpander *owner;
     // Extra DIPs to the left for a trailing action. Reserve its space in the header layout.
     float chevronInset{};
-    CardExpanderHeader(CardExpander *group, std::wstring title, std::wstring detail)
+    CardExpanderHeader(CardExpander *group, micula::Text title, micula::Text detail)
         : Card(std::move(title), std::move(detail)), owner(group) { trailingSpace = 32.0f; }
 
     bool Focusable() const override { return true; }
@@ -368,7 +368,7 @@ struct CardExpander : View {
     CardExpanderItems *items;
     std::function<void(bool)> onExpanded;
 
-    explicit CardExpander(std::wstring title, std::wstring detail = {}, bool expanded = false)
+    explicit CardExpander(micula::Text title, micula::Text detail = {}, bool expanded = false)
         : open_(expanded) {
         SetLayout(new CardExpanderLayout());
         header = Widget::Add(new CardExpanderHeader(this, std::move(title), std::move(detail)));

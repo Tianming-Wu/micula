@@ -79,12 +79,26 @@ struct Dialog : Layer {
     // A button, and the number it answers with. The page's own numbers: a dialog says what was
     // pressed, not what it means.
     struct Action {
-        std::wstring label;
+        micula::Text label;
         int          result = 0;
         ButtonStyle  style  = ButtonStyle::Standard;
     };
 
-    std::wstring title, body;
+private:
+    detail::ControlText title_, body_;
+public:
+    const std::wstring &GetTitle() const { return title_.Get(LanguageContext()); }
+    void SetTitle(micula::Text value) {
+        title_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
+    const std::wstring &GetBody() const { return body_.Get(LanguageContext()); }
+    void SetBody(micula::Text value) {
+        body_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     std::vector<Action> actions;
     // The same buttons as widgets, which is what the layout places and what a focus ring is made of.
     std::vector<Button *> buttons;
@@ -102,8 +116,8 @@ struct Dialog : Layer {
     // unless a page names one.
     bool enterTakesPrimary = true;
 
-    explicit Dialog(std::wstring heading, std::wstring text = {})
-        : title(std::move(heading)), body(std::move(text)) {
+    explicit Dialog(micula::Text heading, micula::Text text = {})
+        : title_(std::move(heading)), body_(std::move(text)) {
         smoke = true;
         SetLayout(new DialogLayout());
         // Not light-dismissing, which is `Layer`'s default and stays it: a click on the dim is how a
@@ -117,7 +131,7 @@ struct Dialog : Layer {
     // primary at the right-hand end with the cancel to its left. This is also the whole of what a
     // page has to do about them -- the button is the dialog's child, so it fades with it, is dropped
     // with it, and is what Tab walks while the question is up.
-    Dialog &AddButton(std::wstring label, int result, ButtonStyle style = ButtonStyle::Standard) {
+    Dialog &AddButton(micula::Text label, int result, ButtonStyle style = ButtonStyle::Standard) {
         actions.push_back(Action{ label, result, style });
         buttons.push_back(Add(new Button(std::move(label), style, [this, r = result] { Pick(r); })));
         return *this;
@@ -145,10 +159,10 @@ struct Dialog : Layer {
     // `FrameOf` to place it in the box.
     virtual D2D1_SIZE_F PanelSize(const Fonts &fonts, const Spec &spec) const {
         float natural = 0.0f;
-        if (!title.empty()) natural = (std::max)(natural, fonts.Measure(fonts.subtitle, title));
-        for (size_t at = 0; at <= body.size();) {
-            const size_t nl = body.find(L'\n', at);
-            natural = (std::max)(natural, fonts.Measure(fonts.body, body.substr(at, nl - at)));
+        if (!GetTitle().empty()) natural = (std::max)(natural, fonts.Measure(fonts.subtitle, GetTitle()));
+        for (size_t at = 0; at <= GetBody().size();) {
+            const size_t nl = GetBody().find(L'\n', at);
+            natural = (std::max)(natural, fonts.Measure(fonts.body, GetBody().substr(at, nl - at)));
             if (nl == std::wstring::npos) break;
             at = nl + 1;
         }
@@ -160,10 +174,10 @@ struct Dialog : Layer {
         natural = (std::max)(natural, row);
 
         const float w = std::clamp(natural + 2.0f * kPad, kMinW, kMaxW);
-        const float titleH = title.empty() ? 0.0f : kTitleH;
-        const float gap    = (titleH > 0.0f && !body.empty()) ? kGap : 0.0f;
-        const float bodyH  = body.empty() ? 0.0f
-            : fonts.WrappedHeight(fonts.body, body, w - 2.0f * kPad);
+        const float titleH = GetTitle().empty() ? 0.0f : kTitleH;
+        const float gap    = (titleH > 0.0f && !GetBody().empty()) ? kGap : 0.0f;
+        const float bodyH  = GetBody().empty() ? 0.0f
+            : fonts.WrappedHeight(fonts.body, GetBody(), w - 2.0f * kPad);
         const float footH  = buttons.empty() ? 0.0f : 2.0f * kPad + spec.controlH;
         return { w, 2.0f * kPad + titleH + gap + bodyH + footH };
     }
@@ -184,10 +198,10 @@ struct Dialog : Layer {
         const float footH = buttons.empty() ? 0.0f : 2.0f * kPad + spec.controlH;
         frame.footer = { frame.panel.left, frame.panel.bottom - footH,
                          frame.panel.right, frame.panel.bottom };
-        const float titleH = title.empty() ? 0.0f : kTitleH;
-        const float gap    = (titleH > 0.0f && !body.empty()) ? kGap : 0.0f;
-        const float bodyH  = body.empty() ? 0.0f
-            : fonts.WrappedHeight(fonts.body, body, Width(frame.panel) - 2.0f * kPad);
+        const float titleH = GetTitle().empty() ? 0.0f : kTitleH;
+        const float gap    = (titleH > 0.0f && !GetBody().empty()) ? kGap : 0.0f;
+        const float bodyH  = GetBody().empty() ? 0.0f
+            : fonts.WrappedHeight(fonts.body, GetBody(), Width(frame.panel) - 2.0f * kPad);
         frame.body = { frame.panel.left + kPad, frame.panel.top + kPad + titleH + gap,
                        frame.panel.right - kPad, frame.panel.top + kPad + titleH + gap + bodyH };
         return frame;
@@ -259,19 +273,19 @@ struct Dialog : Layer {
         }
         p.StrokeRound(f.panel, metric::kRadiusCard, p.pal->dialogStroke);
 
-        if (!title.empty())
-            p.Text(title, { f.panel.left + kPad, f.panel.top + kPad, f.panel.right - kPad,
+        if (!GetTitle().empty())
+            p.Text(GetTitle(), { f.panel.left + kPad, f.panel.top + kPad, f.panel.right - kPad,
                             f.panel.top + kPad + kTitleH },
                    p.font->subtitle, p.pal->textPrimary);
-        if (!body.empty()) {
+        if (!GetBody().empty()) {
             // `clip` on: a body longer than the box it was measured into is cut rather than drawn
             // over the buttons, and a body that does not fit is a layout fault worth seeing.
-            p.TextWrapped(body, f.body, p.font->body, p.pal->textPrimary, false, true);
+            p.TextWrapped(GetBody(), f.body, p.font->body, p.pal->textPrimary, false, true);
         }
     }
 
     // A question is a group of things: what it asks, and how to answer it.
-    const wchar_t *AccessibleName() const override { return title.empty() ? nullptr : title.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetTitle().empty() ? nullptr : GetTitle().c_str(); }
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
 
 private:

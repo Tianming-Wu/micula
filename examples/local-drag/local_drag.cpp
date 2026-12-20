@@ -80,11 +80,11 @@ struct SlotView : Widget {
 
     SlotView(Inventory &model, std::size_t at, Label &message)
         : inventory(model), index(at), status(message) {
-        accessibleName = L"Slot " + std::to_wstring(index + 1);
+        SetAccessibleName(L"Slot " + std::to_wstring(index + 1));
     }
 
-    void OnClick() override { status.SetText(L"Clicked " + accessibleName); }
-    void OnDoubleClick() override { status.SetText(L"Double-clicked " + accessibleName); }
+    void OnClick() override { status.SetText(L"Clicked " + GetAccessibleName()); }
+    void OnDoubleClick() override { status.SetText(L"Double-clicked " + GetAccessibleName()); }
     bool AcceptsMouseButton(MouseButton button) const override {
         return button == MouseButton::Middle || Widget::AcceptsMouseButton(button);
     }
@@ -195,7 +195,7 @@ struct Grip : Widget {
     micula::Want Measure(const Room &room) const override {
         return {Axis::Fixed(24), Axis::Fixed(room.spec->controlH)};
     }
-    Grip() { accessibleName = L"Drag to reorder"; }
+    Grip() { SetAccessibleName(L"Drag to reorder"); }
     void OnPress(float, float) override {
         auto &card = *parent->parent;
         static_cast<SortableStack *>(card.parent)->BeginReorder(*this, card);
@@ -271,7 +271,7 @@ struct Demo : Window {
                     if (!up || from) rows->Move(from, up ? from - 1 : from + 1);
                 }));
                 button->glyph = Glyph(up ? L"\uE74A" : L"\uE74B");
-                button->accessibleName = up ? L"Move up" : L"Move down";
+                button->SetAccessibleName(up ? L"Move up" : L"Move down");
                 return button;
             };
             row->up = addArrow(true);

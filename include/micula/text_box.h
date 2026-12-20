@@ -123,10 +123,22 @@ struct TextBox : Widget {
     std::function<void()> onClear;
     // What a screen reader is told it is -- the glyph says nothing out loud -- and a library has no
     // language, so the page puts its own word here.
-    std::wstring clearLabel = L"Clear";
+private:
+    detail::ControlText clearLabel_{TranslationMessage{TranslationKey("micula.common.clear"), 0, L"Clear"}};
+public:
+    const std::wstring &GetClearLabel() const { return clearLabel_.Get(LanguageContext()); }
+    void SetClearLabel(micula::Text label) { clearLabel_.Set(std::move(label)); Invalidate(); }
     // The button itself, a child of the field like the bar and arranged by `FieldLayout`.
     ClearButton *clearButton = nullptr;
-    std::wstring placeholder;
+private:
+    detail::ControlText placeholder_;
+public:
+    const std::wstring &GetPlaceholder() const { return placeholder_.Get(LanguageContext()); }
+    void SetPlaceholder(micula::Text value) {
+        placeholder_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     // **A field that shows rather than takes.** Typing, the clipboard's cut and paste, Backspace, Delete
     // and a new line are refused -- and *only* those. The caret still moves, a drag still selects,
     // Ctrl+A still selects all, Ctrl+C still copies and the wheel still scrolls, which is the whole
@@ -1492,8 +1504,8 @@ struct TextBox : Widget {
         IDWriteTextLayout *body = enabled ? Drawn() : layout;
         const bool composing = enabled && ComposedIsDrawn();
 
-        if (text.empty() && !placeholder.empty() && !composing) {
-            p.Text(placeholder, inner, TextFont(*p.font), c.textDisabled);
+        if (text.empty() && !GetPlaceholder().empty() && !composing) {
+            p.Text(GetPlaceholder(), inner, TextFont(*p.font), c.textDisabled);
         } else if (body) {
             // **The selection is the field's; the highlight is the focus's.** A selection survives a
             // blur -- clicking elsewhere must not throw away what was picked, and neither Windows' own
@@ -1622,7 +1634,7 @@ struct ClearButton : Widget {
     bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
     const wchar_t *AccessibleName() const override {
-        return field && !field->clearLabel.empty() ? field->clearLabel.c_str() : L"Clear";
+        return field && !field->GetClearLabel().empty() ? field->GetClearLabel().c_str() : L"Clear";
     }
     // **A glyph is not text and the pointer over it is over a button**: WinUI sets an arrow over its
     // own delete button rather than leaving the field's I-beam, and this is that.

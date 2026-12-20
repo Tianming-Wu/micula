@@ -26,9 +26,9 @@ int main() {
     };
     ShortcutDialog restricted({}, keys, {}, rules);
     restricted.Select({MOD_SHIFT, 'T'});
-    if (restricted.buttons.back()->enabled || restricted.diagnostic.empty()) return 9;
+    if (restricted.buttons.back()->enabled || restricted.Diagnostic().empty()) return 9;
     restricted.Select({MOD_ALT, 'X'});
-    if (restricted.diagnostic != L"Already assigned to Cut") return 10;
+    if (restricted.Diagnostic() != L"Already assigned to Cut") return 10;
     restricted.Select({MOD_ALT | MOD_SHIFT, 'T'});
     if (!restricted.buttons.back()->enabled) return 11;
     ShortcutDialog local({}, {}, {});

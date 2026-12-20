@@ -5,6 +5,24 @@
 
 namespace micula {
 
+namespace strings {
+inline constexpr TranslationMessage ShortcutTitle{TranslationKey("micula.shortcut.title"), 0, L"Shortcut"};
+inline constexpr TranslationMessage ShortcutPrompt{TranslationKey("micula.shortcut.prompt"), 0, L"Press a key or key combination."};
+inline constexpr TranslationMessage CommonReset{TranslationKey("micula.common.reset"), 0, L"Reset"};
+inline constexpr TranslationMessage CommonClear{TranslationKey("micula.common.clear"), 0, L"Clear"};
+inline constexpr TranslationMessage CommonCancel{TranslationKey("micula.common.cancel"), 0, L"Cancel"};
+inline constexpr TranslationMessage CommonSave{TranslationKey("micula.common.save"), 0, L"Save"};
+inline constexpr TranslationMessage ShortcutEdit{TranslationKey("micula.shortcut.edit"), 0, L"Edit shortcut"};
+inline constexpr TranslationMessage ShortcutNone{TranslationKey("micula.shortcut.none"), 0, L"No shortcut"};
+inline constexpr TranslationMessage ShortcutInvalid{TranslationKey("micula.shortcut.invalid"), 0, L"Choose a valid key."};
+inline constexpr TranslationMessage ShortcutModifiers{TranslationKey("micula.shortcut.modifiers"), 0, L"Include at least one of these modifiers: {0}"};
+inline constexpr TranslationMessage ShortcutInvalidBinding{TranslationKey("micula.shortcut.invalid_binding"), 0, L"Invalid shortcut."};
+inline constexpr TranslationMessage ShortcutUnavailable{TranslationKey("micula.shortcut.unavailable"), 0, L"Could not check shortcut availability."};
+inline constexpr TranslationMessage ShortcutConflict{TranslationKey("micula.shortcut.conflict"), 0, L"This shortcut is already in use."};
+inline constexpr TranslationMessage ShortcutRegistrationFailed{TranslationKey("micula.shortcut.registration_failed"), 0, L"Windows could not register this shortcut."};
+} // namespace strings
+
+
 inline constexpr float kCompactKeycapWidth = 100.f / 3.f;
 inline constexpr float kCompactKeycapHeight = 30.f;
 inline constexpr float kCompactKeycapPaddingY = 3.f;
@@ -67,29 +85,37 @@ inline void PaintKeycaps(const Painter &p, D2D1_RECT_F box, KeyCombination keys,
 // that owns a binding, or use ProbeGlobalShortcut for desktop-wide bindings.
 struct ShortcutRules {
     unsigned requireAnyModifier = 0;
-    std::function<std::wstring(KeyCombination)> validate;
+    std::function<micula::Text(KeyCombination)> validate;
 };
 
 // A snapshot of RegisterHotKey availability. Skip the action's own registered
 // combination in the caller. Registration at commit time is still authoritative.
-inline std::wstring ProbeGlobalShortcut(KeyCombination keys) {
-    if (!keys.Valid()) return L"Invalid shortcut.";
+inline micula::Text ProbeGlobalShortcutText(KeyCombination keys) {
+    if (!keys.Valid()) return strings::ShortcutInvalidBinding;
     HWND probe = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
                                  HWND_MESSAGE, nullptr, nullptr, nullptr);
-    if (!probe) return L"Could not check shortcut availability.";
+    if (!probe) return strings::ShortcutUnavailable;
     bool available = RegisterHotKey(probe, 1, keys.modifiers, keys.key) != FALSE;
     DWORD error = available ? ERROR_SUCCESS : GetLastError();
     if (available) UnregisterHotKey(probe, 1);
     DestroyWindow(probe);
     if (available) return {};
-    if (error == ERROR_HOTKEY_ALREADY_REGISTERED) return L"This shortcut is already in use.";
-    return L"Windows could not register this shortcut.";
+    if (error == ERROR_HOTKEY_ALREADY_REGISTERED) return strings::ShortcutConflict;
+    return strings::ShortcutRegistrationFailed;
+}
+
+inline std::wstring ProbeGlobalShortcut(KeyCombination keys, const Language &lang = {}) {
+    return ProbeGlobalShortcutText(keys).Resolve(lang);
 }
 
 struct ShortcutDialog : Dialog {
     KeyCombination candidate, defaults, preview;
     ShortcutRules rules;
-    std::wstring diagnostic;
+    const std::wstring &Diagnostic() const { return requiresModifier_ ? GetBody() : diagnostic_.Get(LanguageContext()); }
+private:
+    detail::ControlText diagnostic_;
+    bool requiresModifier_ = false;
+public:
     Button *reset, *clear;
     std::function<void(KeyCombination)> onSave;
 
@@ -97,8 +123,8 @@ struct ShortcutDialog : Dialog {
         void Arrange(const Room &room, const D2D1_RECT_F &box) override {
             DialogLayout::Arrange(room, box);
             auto *d = static_cast<ShortcutDialog *>(host_);
-            const float resetWidth = 40.f + room.fonts->Measure(room.fonts->body, d->reset->label);
-            const float clearWidth = 40.f + room.fonts->Measure(room.fonts->body, d->clear->label);
+            const float resetWidth = 40.f + room.fonts->Measure(room.fonts->body, d->reset->GetLabel());
+            const float clearWidth = 40.f + room.fonts->Measure(room.fonts->body, d->clear->GetLabel());
             const float gap = 12.f;
             const float center = (d->frame.panel.left + d->frame.panel.right) / 2;
             const float x = center - (resetWidth + gap + clearWidth) / 2 + box.left - d->rect.left;
@@ -111,26 +137,27 @@ struct ShortcutDialog : Dialog {
 
     ShortcutDialog(KeyCombination current, KeyCombination defaultKeys,
                    std::function<void(KeyCombination)> save, ShortcutRules options = {})
-        : Dialog(L"Shortcut", L"Press a key or key combination."), candidate(current),
+        : Dialog(strings::ShortcutTitle, strings::ShortcutPrompt), candidate(current),
           defaults(defaultKeys), preview(current), rules(std::move(options)), onSave(std::move(save)) {
         SetLayout(new Arrangement());
-        reset = Add(new Button(L"Reset", ButtonStyle::Link, [this] { Select(defaults); }));
-        clear = Add(new Button(L"Clear", ButtonStyle::Link, [this] { Select({}); }));
+        reset = Add(new Button(strings::CommonReset, ButtonStyle::Link, [this] { Select(defaults); }));
+        clear = Add(new Button(strings::CommonClear, ButtonStyle::Link, [this] { Select({}); }));
         reset->glyph = glyph::kRefresh;
         clear->glyph = glyph::kCancel;
-        AddButton(L"Cancel", 0);
-        AddButton(L"Save", 1, ButtonStyle::Accent);
+        AddButton(strings::CommonCancel, 0);
+        AddButton(strings::CommonSave, 1, ButtonStyle::Accent);
         if (rules.requireAnyModifier) {
-            body = L"Include at least one of these modifiers: ";
+            std::wstring modifiers;
             auto labels = KeyCombination{rules.requireAnyModifier, 0}.Labels();
             for (size_t i = 0; i < labels.size(); ++i) {
-                if (i) body += L", ";
-                body += labels[i];
+                if (i) modifiers += L", ";
+                modifiers += labels[i];
             }
+            SetBody(strings::ShortcutModifiers(modifiers));
         }
         buttons.back()->onClick = [this] {
             Select(candidate);
-            if (diagnostic.empty()) Pick(1);
+            if (Diagnostic().empty()) Pick(1);
         };
         Select(current);
         onResult = [this](int result) { if (result == 1 && onSave) onSave(candidate); };
@@ -138,14 +165,15 @@ struct ShortcutDialog : Dialog {
 
     void Select(KeyCombination keys) {
         candidate = preview = keys;
-        diagnostic.clear();
+        requiresModifier_ = false;
+        diagnostic_.Set({});
         if (keys.key || keys.modifiers) {
-            if (!keys.Valid()) diagnostic = L"Choose a valid key.";
+            if (!keys.Valid()) diagnostic_.Set(strings::ShortcutInvalid);
             else if (rules.requireAnyModifier && !(keys.modifiers & rules.requireAnyModifier))
-                diagnostic = body;
-            else if (rules.validate) diagnostic = rules.validate(keys);
+                requiresModifier_ = true;
+            else if (rules.validate) diagnostic_.Set(rules.validate(keys));
         }
-        buttons.back()->enabled = diagnostic.empty();
+        buttons.back()->enabled = Diagnostic().empty();
         InvalidateLayout();
         if (auto *window = surface()) window->Invalidate();
     }
@@ -153,20 +181,20 @@ struct ShortcutDialog : Dialog {
     D2D1_SIZE_F PanelSize(const Fonts &fonts, const Spec &spec) const override {
         auto size = Dialog::PanelSize(fonts, spec);
         size.width = 546;
-        size.height += 152 + (diagnostic.empty() ? 0 : fonts.WrappedHeight(fonts.body, diagnostic, size.width - 2*kPad) + 8);
+        size.height += 152 + (Diagnostic().empty() ? 0 : fonts.WrappedHeight(fonts.body, Diagnostic(), size.width - 2*kPad) + 8);
         return size;
     }
     void Paint(const Painter &p) override {
         Dialog::Paint(p);
         D2D1_RECT_F area{frame.body.left,frame.body.bottom+12,frame.body.right,frame.footer.top-56};
-        if (!diagnostic.empty()) {
-            float height = p.font->WrappedHeight(p.font->body, diagnostic, Width(area));
+        if (!Diagnostic().empty()) {
+            float height = p.font->WrappedHeight(p.font->body, Diagnostic(), Width(area));
             D2D1_RECT_F message{area.left, area.bottom-height, area.right, area.bottom};
-            p.TextWrapped(diagnostic, message, p.font->body, ShortcutWarningText(*p.pal), false, true);
+            p.TextWrapped(Diagnostic(), message, p.font->body, ShortcutWarningText(*p.pal), false, true);
             area.bottom = message.top - 8;
         }
         p.FillRound(area, 6, p.pal->controlBg);
-        PaintKeycaps(p, area, preview, true, preview.key && !diagnostic.empty());
+        PaintKeycaps(p, area, preview, true, preview.key && !Diagnostic().empty());
     }
     bool ShortcutInput(UINT message, WPARAM key, LPARAM data) override {
         if (Leaving()) return false;
@@ -201,38 +229,38 @@ struct ShortcutButton : Button {
     bool showEditIcon = true;
 
     explicit ShortcutButton(KeyCombination keys, std::function<void()> edit = {})
-        : Button(L"Edit shortcut", ButtonStyle::Subtle, std::move(edit)), value(keys) {}
+        : Button(strings::ShortcutEdit, ButtonStyle::Subtle, std::move(edit)), value(keys) {}
 
-    void SetWarning(std::wstring message) {
-        warning = std::move(message);
+    void SetWarning(micula::Text message) {
+        warning_.Set(std::move(message));
         if (auto *window = surface()) window->Invalidate();
     }
-    const std::wstring &Warning() const { return warning; }
+    const std::wstring &Warning() const { return warning_.Get(LanguageContext()); }
     bool Focusable() const override { return bool(onClick); }
     bool AccessibleActionable() const override { return bool(onClick); }
     int AccessibleType() const override {
         return onClick ? UIA_ButtonControlTypeId : UIA_TextControlTypeId;
     }
     const wchar_t *AccessibleName() const override {
-        spoken = onClick ? label + L": " : L"";
+        spoken = onClick ? GetLabel() + L": " : L"";
         const auto labels = value.Labels();
-        if (labels.empty()) spoken += L"No shortcut";
+        if (labels.empty()) spoken += none_.Get(LanguageContext());
         for (size_t i = 0; i < labels.size(); ++i) {
             if (i) spoken += L" + ";
             spoken += labels[i];
         }
-        if (!warning.empty()) spoken += L". " + warning;
+        if (!Warning().empty()) spoken += L". " + Warning();
         return spoken.c_str();
     }
 
     Tip TipAt(float x, float y) const override {
-        if (warning.empty()) return Button::TipAt(x, y);
-        return {warning, rect, false};
+        if (Warning().empty()) return Button::TipAt(x, y);
+        return {Warning(), rect, false};
     }
 
     micula::Want Measure(const Room &room) const override {
         const float width = value.key ? KeycapWidth(*room.fonts, value.Labels(), false)
-            : room.fonts->Measure(room.fonts->body, onClick ? label : L"No shortcut");
+            : room.fonts->Measure(room.fonts->body, onClick ? GetLabel() : none_.Get(LanguageContext()));
         const float height = value.key
             ? (std::max)(room.spec->controlH, kCompactKeycapHeight + 2 * kCompactKeycapPaddingY)
             : room.spec->controlH;
@@ -254,9 +282,9 @@ struct ShortcutButton : Button {
 
         D2D1_RECT_F keys{rect.left + 6, rect.top, rect.right - 6 - EditWidth(), rect.bottom};
         const D2D1_COLOR_F text = enabled ? palette.textSecondary : palette.textDisabled;
-        if (value.key) PaintKeycaps(p, keys, value, false, !warning.empty(), enabled);
+        if (value.key) PaintKeycaps(p, keys, value, false, !Warning().empty(), enabled);
         else {
-            const std::wstring caption = onClick ? label : L"No shortcut";
+            const std::wstring caption = onClick ? GetLabel() : none_.Get(LanguageContext());
             keys.left += (std::max)(0.f, (Width(keys) - p.MeasureWidth(caption, p.font->body)) / 2);
             p.Text(caption, keys, p.font->body, text);
         }
@@ -271,7 +299,8 @@ struct ShortcutButton : Button {
 
 private:
     float EditWidth() const { return onClick && showEditIcon ? 20.f : 0.f; }
-    std::wstring warning;
+    detail::ControlText warning_;
+    detail::ControlText none_{strings::ShortcutNone};
     mutable std::wstring spoken;
 };
 

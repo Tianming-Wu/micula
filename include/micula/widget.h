@@ -9,6 +9,7 @@
 // tree is what moves things, with transforms, and the window is what runs the arrangement.
 
 #include "layout.h"
+#include "translation.h"
 #include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
@@ -65,6 +66,16 @@ enum class DropAction : DWORD;
 
 struct Widget {
     Widget() = default;
+    void SetLanguage(Language language) {
+        language_ = std::make_shared<Language>(std::move(language));
+        InvalidateLayout();
+        Invalidate();
+    }
+    void InheritLanguage() { language_.reset(); InvalidateLayout(); Invalidate(); }
+    const detail::LanguageRef &LanguageContext() const;
+private:
+    detail::LanguageRef language_;
+public:
     virtual ~Widget() {}
 
     // ---- the tree ----------------------------------------------------------------------------
@@ -416,7 +427,15 @@ struct Widget {
     // Four questions and one string. `tips` is the tooltip text as well, and one string is the
     // point: what a control says in a tooltip and what it says to somebody who cannot see it are
     // the same thought.
-    std::wstring tips;
+private:
+    detail::ControlText tips_;
+public:
+    const std::wstring &GetTips() const { return tips_.Get(LanguageContext()); }
+    void SetTips(micula::Text value) {
+        tips_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     // **What a right-click asks for**: a menu, filled by this function when it is opened. Null for a
     // widget that has no menu of its own, and then the right-click goes up to the widget that holds
     // one -- a click on a card's label is a click on the card. See `Menu` and `Menus` in menu.h, and
@@ -432,7 +451,16 @@ struct Widget {
     }
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
-    std::wstring accessibleName;
+private:
+    detail::ControlText accessiblename_;
+public:
+    const std::wstring &GetAccessibleName() const { return accessiblename_.Get(LanguageContext()); }
+    void SetAccessibleName(micula::Text value) {
+        accessiblename_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
+    bool useParentName = false;
     // A subtree may still be painting its closing animation after it has logically collapsed.
     // Its elements leave the automation tree immediately, without destroying the widgets.
     virtual bool AccessibleVisible() const { return visible; }
@@ -440,7 +468,9 @@ struct Widget {
     virtual bool AccessibleControlElement() const { return true; }
     virtual const wchar_t *AccessibleName() const { return nullptr; }
     const wchar_t *AccessibleLabel() const {
-        return accessibleName.empty() ? AccessibleName() : accessibleName.c_str();
+        if (!GetAccessibleName().empty()) return GetAccessibleName().c_str();
+        const auto *own = AccessibleName();
+        return (!own || !*own) && useParentName && parent ? parent->AccessibleLabel() : own;
     }
     // Custom rather than Pane: a widget that has not said what it is has not said it is a container
     // either, and a client guessing from Custom guesses less wrong.
@@ -503,7 +533,7 @@ struct Widget {
         // about. WinUI's own compact navigation pane asks for its tooltips on the right.
         bool beside = false;
     };
-    virtual Tip TipAt(float /*x*/, float /*y*/) const { return { tips, rect, false }; }
+    virtual Tip TipAt(float /*x*/, float /*y*/) const { return { GetTips(), rect, false }; }
     // A number a client can compare two values of, for a control whose value is one: a slider, a
     // progress bar. False for a control that has no range, which is not the same as one whose value is
     // zero. See `IValueProvider` and `IRangeValueProvider` in the UIA section of window.h: the first is

@@ -18,7 +18,10 @@ namespace micula {
 // be heavier than the choice deserves -- a setting that is auto/on/off is a worse
 // answer behind a click than with all three showing.
 struct Segmented : Widget {
-    std::vector<std::wstring> options;
+private:
+    TextOptions options_;
+public:
+    const std::vector<std::wstring> &Options() const { return options_.Get(LanguageContext()); }
     int selected = 0;
     std::function<void(int)> onChange;
 
@@ -37,8 +40,8 @@ struct Segmented : Widget {
     // is a quarter of a cell, which is as much as reads as deliberate.
     static constexpr float kPillLag = 0.045f;
 
-    Segmented(std::vector<std::wstring> opts, int sel, std::function<void(int)> f)
-        : options(std::move(opts)), selected(sel), onChange(std::move(f)),
+    Segmented(TextOptions opts, int sel, std::function<void(int)> f)
+        : options_(std::move(opts)), selected(sel), onChange(std::move(f)),
           pillPos((float)sel), pillLag((float)sel) {}
 
     bool Focusable() const override { return true; }
@@ -46,15 +49,15 @@ struct Segmented : Widget {
     // the control altogether, so the window has to keep repainting either way.
     bool TracksPointer() const override { return hover || dragging; }
     bool Dragging() const override { return dragging; }
-    float CellW() const { return Width(rect) / (float)(std::max)(size_t(1), options.size()); }
+    float CellW() const { return Width(rect) / (float)(std::max)(size_t(1), Options().size()); }
 
     // Every cell is the same width -- that is what makes the labels line up with the indicator --
     // so the control is the widest word's cell, repeated.
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
         float widest = 0.0f;
-        for (const auto &o : options) widest = (std::max)(widest, f->Measure(f->body, o));
-        const float cells = (float)(std::max)(size_t(1), options.size());
+        for (const auto &o : Options()) widest = (std::max)(widest, f->Measure(f->body, o));
+        const float cells = (float)(std::max)(size_t(1), Options().size());
         return micula::Want(Axis::Content((widest + 24.0f) * cells),
                             Axis::Fixed(room.spec->controlH));
     }
@@ -64,7 +67,7 @@ struct Segmented : Widget {
     // as the control is repainted on every move, and anything reading it -- a click, an IME
     // position -- then depends on a frame having been drawn since the pointer last moved.
     int IndexAtX(float x) const {
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (n <= 0) return -1;
         const int i = (int)((x - rect.left) / CellW());
         return (i < 0 || i >= n) ? -1 : i;
@@ -73,7 +76,7 @@ struct Segmented : Widget {
     // The same, kept between the ends -- what a drag wants, since dragging past the last
     // option means the last option.
     int ClampedIndexX(float x) const {
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (n <= 0) return -1;
         return std::clamp((int)((x - rect.left) / CellW()), 0, n - 1);
     }
@@ -91,7 +94,7 @@ struct Segmented : Widget {
     // frame one move rather than three, and crossing back again continuous rather than a
     // rewind.
     void Select(int index) {
-        if (index < 0 || index >= (int)options.size() || index == selected) return;
+        if (index < 0 || index >= (int)Options().size() || index == selected) return;
         selected = index;
         if (onChange) onChange(selected);
     }
@@ -105,7 +108,7 @@ struct Segmented : Widget {
 
     bool OnKey(WPARAM vk) override {
         if (vk != VK_LEFT && vk != VK_RIGHT) return false;
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (n <= 0) return false;
         // Wraps, and the indicator wraps with it: the one move that crosses the control.
         Select((selected + (vk == VK_RIGHT ? 1 : n - 1)) % n);
@@ -120,10 +123,10 @@ struct Segmented : Widget {
     // of 3, selected" -- which is exactly what WinUI's own RadioButtons report. The control's own name
     // is the page's to give it, and the words beside it are page text: what `Card::Set` puts on it.
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
-    int AccessibleItems() const override { return (int)options.size(); }
+    int AccessibleItems() const override { return (int)Options().size(); }
     bool AccessibleItem(int i, Item &out) const override {
-        if (i < 0 || i >= (int)options.size()) return false;
-        out.name = options[i].c_str();
+        if (i < 0 || i >= (int)Options().size()) return false;
+        out.name = Options()[i].c_str();
         out.type = UIA_RadioButtonControlTypeId;
         out.index = i;
         out.selected = (i == selected);
@@ -137,7 +140,7 @@ struct Segmented : Widget {
     // The same `Select` a press and a drag go through, `onChange` included: choosing a cell from a
     // screen reader is choosing it.
     bool AccessibleSelect(int index) override {
-        if (index < 0 || index >= (int)options.size()) return false;
+        if (index < 0 || index >= (int)Options().size()) return false;
         Select(index);
         return true;
     }
@@ -185,19 +188,19 @@ struct Segmented : Widget {
         // either side of the block's edge -- which cuts the glyph in two exactly where the fill
         // changes. Turning the whole word over the moment the option is chosen instead reads as
         // the text arriving before the block does, which is what it is.
-        for (size_t i = 0; i < options.size(); i++) {
+        for (size_t i = 0; i < Options().size(); i++) {
             const float x = rect.left + w * i;
             const D2D1_RECT_F cell = { x, rect.top, x + w, rect.bottom };
-            const float tw = p.MeasureWidth(options[i], p.font->body);
+            const float tw = p.MeasureWidth(Options()[i], p.font->body);
             const D2D1_RECT_F text = { cell.left + (w - tw) / 2, cell.top, cell.right, cell.bottom };
-            if (!enabled) { p.Text(options[i], text, p.font->body, c.textDisabled); continue; }
+            if (!enabled) { p.Text(Options()[i], text, p.font->body, c.textDisabled); continue; }
             // Where the block's edges fall inside this cell: three slices, of which the middle
             // one is empty whenever the block misses the cell entirely or covers all of it.
             const float cutLo = std::clamp(blockLo, cell.left, cell.right);
             const float cutHi = std::clamp(blockHi, cell.left, cell.right);
-            Label(p, options[i], text, cell.left, cutLo, c.textPrimary);
-            Label(p, options[i], text, cutLo, cutHi, c.accentText);
-            Label(p, options[i], text, cutHi, cell.right, c.textPrimary);
+            Label(p, Options()[i], text, cell.left, cutLo, c.textPrimary);
+            Label(p, Options()[i], text, cutLo, cutHi, c.accentText);
+            Label(p, Options()[i], text, cutHi, cell.right, c.textPrimary);
         }
         if (ShowFocusRing()) {
             const RectF ring = FocusRingBox(rect);

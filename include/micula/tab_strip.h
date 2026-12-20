@@ -6,7 +6,7 @@
 namespace micula {
 
 struct TabItem {
-    std::wstring title;
+    detail::ControlText title;
     Glyph icon;
     bool closable = false;
 };
@@ -30,7 +30,8 @@ struct TabStrip : Widget {
     int Count() const { return static_cast<int>(items_.size()); }
     int Selected() const { return selected_; }
     const TabItem &At(int index) const { return items_.at(index); }
-    int AddTab(std::wstring title, Glyph icon = {}, bool closable = false) {
+    const std::wstring &TitleAt(int i) const { return At(i).title.Get(LanguageContext()); }
+    int AddTab(micula::Text title, Glyph icon = {}, bool closable = false) {
         ++revision_;
         const int at = MiddleEnd();
         items_.insert(items_.begin()+at,TabItem{std::move(title),icon,closable});
@@ -144,12 +145,12 @@ struct TabStrip : Widget {
         if (i < 0 || i >= Count()) return false;
         const auto g = Geometry();
         const auto box = VisibleCell(g,i);
-        out = {At(i).title.c_str(), UIA_TabItemControlTypeId, i, i == selected_,box,Width(box)>0};
+        out = {TitleAt(i).c_str(), UIA_TabItemControlTypeId, i, i == selected_,box,Width(box)>0};
         return true;
     }
     Tip TipAt(float x, float y) const override {
         const auto h = Hit(x,y);
-        if (h.part == Tab) return {At(h.index).title, VisibleCell(Geometry(),h.index), false};
+        if (h.part == Tab) return {TitleAt(h.index), VisibleCell(Geometry(),h.index), false};
         return {};
     }
     void Paint(const Painter &p) override;
@@ -397,7 +398,7 @@ inline void TabStrip::OnPress(float x, float y, MouseButton button) {
         };
         drag.desktopOverlay = true;
         drag.desktopFeedbackBounds = preview;
-        drag.feedback = [title=At(index).title,preview](const Painter &p,const DragPosition &pos) {
+        drag.feedback = [title=TitleAt(index),preview](const Painter &p,const DragPosition &pos) {
             auto box = preview(pos);
             if (Width(box) <= 0) return;
             p.FillRound(box,6,p.pal->flyoutBg);
@@ -560,12 +561,12 @@ inline void TabStrip::Paint(const Painter &p) {
         r.left += 10;
         r.right -= close ? 30.f : 10.f;
         const bool showIcon = item.icon && Width(r) >= 44;
-        p.AlignTitle(r,titleAlign,item.title,p.font->body,showIcon ? 24.f : 0.f);
+        p.AlignTitle(r,titleAlign,item.title.Get(LanguageContext()),p.font->body,showIcon ? 24.f : 0.f);
         if (showIcon) {
             p.Text(item.icon,r,p.font->icon,enabled ? c.accent : fg);
             r.left += 24;
         }
-        if (Width(r)>0) p.Text(item.title,r,p.font->body,fg);
+        if (Width(r)>0) p.Text(item.title.Get(LanguageContext()),r,p.font->body,fg);
     };
     // Preview the insertion without changing the page model until a successful drop.
     const int to = drag ? Destination(g,*drag) : -1;

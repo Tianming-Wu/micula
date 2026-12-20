@@ -2,8 +2,8 @@
 
 `struct micula::Window`, in `micula/window.h`.
 
-Subclass it, override `ClassName()`, `Title()` and `Layout()`, then call `Create()` and
-`Run()`.
+Subclass Window, override `ClassName()`, build the controls and call `Create()` and `Run()`.
+Use `SetTitle(Text)` for a [localized caption](localization.md) or override `Title()` for a fixed one.
 
 ```cpp
 struct Page : micula::Window {
@@ -12,11 +12,10 @@ struct Page : micula::Window {
     const wchar_t *ClassName() const override { return L"MyApp.Page"; }
     const wchar_t *Title() const override { return L"My App"; }
 
-    void Layout() override {
-        ClearWidgets();
-        auto *sw = Add(new micula::ToggleSwitch(L"Enabled", enabled,
-                                                [this](bool on) { enabled = on; }));
-        sw->rect = micula::Rect(24, 56, 300, 32);
+    Page() {
+        SetLayout(new micula::StackLayout());
+        Add(new micula::ToggleSwitch(L"Enabled", enabled,
+                                    [this](bool on) { enabled = on; }));
     }
 };
 
@@ -272,7 +271,7 @@ tree of its own: `UiaElement` is the window's.
 
 ## Tips
 
-A control's `tips`, shown when the pointer comes to rest on it: `tip.h`. `Widget::tips` is one string and
+A control's `GetTips()`, shown when the pointer comes to rest on it: `tip.h`. `Widget::GetTips()` is one string and
 it is both the tooltip and what a screen reader is told, so there is nothing for a page to declare twice.
 
 `Tips` is the whole of the behaviour, and attaching it to a surface is the whole of using it:
@@ -284,7 +283,7 @@ struct MyWindow : micula::Window {
 };
 ```
 
-Every control in that window with `tips` set now has a tooltip. The box is a `Popup`, so it may cross the
+Every control in that window with `SetTips` called now has a tooltip. The box is a `Popup`, so it may cross the
 edge of the window it belongs to; it is as big as its words and no bigger, and it takes neither the
 foreground nor the click. **A finger triggers no tip**, because a tip waits for a pointer to rest and a
 finger does not rest. It fades in as it arrives -- see [Popups](#popups) -- and only *arrives* once: being asked
@@ -435,8 +434,8 @@ announced as it moves.
 What a control has to say is a handful of virtuals, and one string for the page's half of it:
 
 |---|---|
-| `std::wstring tips` | The tooltip text, and the same string is what a client reads as the help text. One string, because what a control says in a tooltip and what it says to somebody who cannot see it are the same thought. `Tips` (tip.h) is what shows it -- see [Tips](#tips). |
-| `std::wstring accessibleName` | What the page calls the control, for the times the page knows a name the control does not -- the words beside a switch are page text and are not part of it, and a page cannot override a virtual on a control it did not write. Set, and it wins over `AccessibleName()` below. |
+| `SetTips(Text)`, `GetTips()` | The tooltip text, and the same string is what a client reads as the help text. One string, because what a control says in a tooltip and what it says to somebody who cannot see it are the same thought. `Tips` (tip.h) is what shows it -- see [Tips](#tips). |
+| `SetAccessibleName(Text)`, `GetAccessibleName()` | What the page calls the control, for the times the page knows a name the control does not -- the words beside a switch are page text and are not part of it, and a page cannot override a virtual on a control it did not write. Set, and it wins over `AccessibleName()` below. |
 | `virtual const wchar_t *AccessibleName() const` | What the control is called. Null for a control whose whole content is a glyph, which is an honest answer and better than a name made up from the class. |
 | `virtual int AccessibleType() const` | The UIA control type -- `UIA_ButtonControlTypeId` and the rest. `UIA_CustomControlTypeId` by default. |
 | `virtual int AccessibleToggle() const` | -1 when the control is not a switch; otherwise 0 off, 1 on, 2 indeterminate. |
@@ -520,7 +519,7 @@ screen readers see the window as they did before -- the same reasoning as
   for the events above is a `Window`'s and a `Popup` is not one.
 ## Page callbacks
 
-All virtual. `ClassName()` and `Title()` must be overridden.
+Override `ClassName()`. A bound title takes precedence over the optional `Title()` override.
 
 | Callback | Default | When |
 |---|---|---|

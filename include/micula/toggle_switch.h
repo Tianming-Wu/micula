@@ -22,8 +22,21 @@ namespace micula {
 // reports, and it is the difference between a window that feels native and one that
 // feels close.
 struct ToggleSwitch : Widget {
-    std::wstring label;
-    std::wstring detail;
+private:
+    detail::ControlText label_, detail_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text value) {
+        label_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
+    const std::wstring &GetDetail() const { return detail_.Get(LanguageContext()); }
+    void SetDetail(micula::Text value) {
+        detail_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     bool on = false;
     std::function<void(bool)> onChange;
     // 0..1, animated. A switch that snaps is the single most obvious tell that a
@@ -46,23 +59,23 @@ struct ToggleSwitch : Widget {
     // What it is to a screen reader: a labelled switch. WinUI reports a ToggleSwitch as a button
     // with the Toggle pattern rather than as a check box, and so does this. See the UIA section
     // of window.h.
-    const wchar_t *AccessibleName() const override { return label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
     int AccessibleType() const override { return UIA_ButtonControlTypeId; }
     int AccessibleToggle() const override { return on ? 1 : 0; }
     // A switch is a client's to flip: this is what the Toggle pattern asks before it acts. True
     // here, and in `CheckBox` only when the page has not taken the state for itself.
     bool AccessibleWritable() const override { return true; }
 
-    ToggleSwitch(std::wstring text, bool value, std::function<void(bool)> f)
-        : label(std::move(text)), on(value), onChange(std::move(f)),
+    ToggleSwitch(micula::Text text, bool value, std::function<void(bool)> f)
+        : label_(std::move(text)), on(value), onChange(std::move(f)),
           knob(value ? 1.0f : 0.0f), fill(value ? 1.0f : 0.0f) {}
 
     // A bare switch is the track and nothing else -- which is the case a card wants, since the card
     // owns the words. With a label of its own it is a row: the words, a gap, the track.
     micula::Want Measure(const Room &room) const override {
-        if (label.empty()) return micula::Want(Axis::Fixed(kW), Axis::Fixed(room.spec->controlH));
+        if (GetLabel().empty()) return micula::Want(Axis::Fixed(kW), Axis::Fixed(room.spec->controlH));
         const Fonts *f = room.fonts;
-        const float text = (std::max)(f->Measure(f->body, label), f->Measure(f->caption, detail));
+        const float text = (std::max)(f->Measure(f->body, GetLabel()), f->Measure(f->caption, GetDetail()));
         return micula::Want(Axis::Content(text + 16.0f + kW), Axis::Fixed(room.spec->controlH));
     }
 
@@ -210,16 +223,16 @@ struct ToggleSwitch : Widget {
         // An empty label means the caller is drawing the words itself -- which is what
         // a settings card does, so that the title, the one-line description and the
         // control all sit on a grid the page owns rather than one each control invents.
-        if (label.empty()) return;
+        if (GetLabel().empty()) return;
 
         const D2D1_COLOR_F fg = enabled ? c.textPrimary : c.textDisabled;
         const float right = track.left - 16;
-        if (detail.empty()) {
-            p.Text(label, { rect.left, rect.top, right, rect.bottom }, p.font->body, fg);
+        if (GetDetail().empty()) {
+            p.Text(GetLabel(), { rect.left, rect.top, right, rect.bottom }, p.font->body, fg);
         } else {
             const float half = Height(rect) / 2;
-            p.Text(label, { rect.left, rect.top, right, rect.top + half }, p.font->body, fg);
-            p.TextWrapped(detail, { rect.left, rect.top + half + 1, right, rect.bottom },
+            p.Text(GetLabel(), { rect.left, rect.top, right, rect.top + half }, p.font->body, fg);
+            p.TextWrapped(GetDetail(), { rect.left, rect.top + half + 1, right, rect.bottom },
                           p.font->caption, c.textSecondary, false, true);
         }
     }

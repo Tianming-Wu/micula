@@ -42,7 +42,7 @@ struct TabsDemo : Window {
             [](const auto &draft) { return !draft->alive; }),drafts.end());
         auto draft = std::make_unique<DetachedDraft>();
         draft->set_main_window(false);
-        draft->title = tabs->At(i).title;
+        draft->title = tabs->TitleAt(i);
         draft->SetLayout(new StackLayout);
         draft->Add(new Heading(draft->title));
         auto *editor = draft->Add(new TextBox);
@@ -103,7 +103,7 @@ struct TabsDemo : Window {
         auto *editor = edit->Add(new TextBox);
         editor->mode = TextMode::Multiline;
         editor->lines = 10;
-        editor->placeholder = L"在这里输入文字";
+        editor->SetPlaceholder(L"在这里输入文字");
         nav->BindCaptionTabs(*tabs,pages);
         nav->SetTabLayout(CaptionTabLayout::Fixed,38);
         tabs->onSelectionChanged = [this](int i) {

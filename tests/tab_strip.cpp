@@ -158,7 +158,7 @@ int main() {
     CHECK(strip.TipAt(boundary,16).text == L"B");
     CHECK(strip.AccessibleItem(2,item) && item.onscreen);
     strip.RemoveTab(1);
-    CHECK(selected == 1 && strip.At(1).title == L"C");
+    CHECK(selected == 1 && strip.TitleAt(1) == L"C");
     strip.RemoveTab(1);
     strip.RemoveTab(0);
     CHECK(selected == -1 && !strip.Select(0));
@@ -229,7 +229,7 @@ int main() {
     w.MoveTo(430,32,Hand::Mouse,true);
     CHECK(w.DragState() && w.DragState()->target && moves == 0);
     w.ReleaseAt(Hand::Mouse);
-    CHECK(moves == 1 && tabs->Selected() == 2 && tabs->At(2).title == L"B");
+    CHECK(moves == 1 && tabs->Selected() == 2 && tabs->TitleAt(2) == L"B");
     CHECK(w.PressAt(430,32,Hand::Mouse));
     w.MoveTo(240,32,Hand::Mouse,true);
     w.CancelCapture();
@@ -240,7 +240,7 @@ int main() {
     w.Tick(0.016f);
     w.MoveTo(240,32,Hand::Finger,true);
     w.ReleaseAt(Hand::Finger);
-    CHECK(moves == 2 && tabs->Selected() == 1 && tabs->At(1).title == L"B");
+    CHECK(moves == 2 && tabs->Selected() == 1 && tabs->TitleAt(1) == L"B");
     tabs->AddTab(L"D");
     tabs->AddTab(L"E");
     CHECK(w.PressAt(240,32,Hand::Finger));
@@ -262,14 +262,14 @@ int main() {
     w.MoveTo(440,32,Hand::Mouse,true);
     tabs->SetTab(2,{L"Changed",{},true});
     w.ReleaseAt(Hand::Mouse);
-    CHECK(moves == 2 && tabs->At(2).title == L"Changed");
+    CHECK(moves == 2 && tabs->TitleAt(2) == L"Changed");
     tabs->fixedSuffix = 1;
     tabs->fixedTabWidth = 52;
     tabs->fixedIconOnly = tabs->keepFixedVisible = true;
     tabs->SetTab(0,{L"Home",glyph::kHome});
     tabs->SetTab(4,{L"Settings",glyph::kSettings});
     CHECK(tabs->AccessibleItem(0,item) && item.box.left == 8);
-    CHECK(tabs->AddTab(L"New") == 4 && tabs->At(5).title == L"Settings");
+    CHECK(tabs->AddTab(L"New") == 4 && tabs->TitleAt(5) == L"Settings");
     CHECK(tabs->AccessibleItem(0,item) && Width(item.box) == 52);
     const auto home = item.box;
     CHECK(home.left == 8);
@@ -309,7 +309,7 @@ int main() {
     CHECK(w.DragState()->target);
     w.MoveTo(200,130,Hand::Mouse,true);
     w.ReleaseAt(Hand::Mouse);
-    CHECK(moves == 2 && tabs->At(1).title == L"B");
+    CHECK(moves == 2 && tabs->TitleAt(1) == L"B");
     tabs->onDetachRequested = [&](int i, POINT pt) {
         detached = i;
         ScreenToClient(w.hwnd,&pt);

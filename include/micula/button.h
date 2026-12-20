@@ -33,7 +33,15 @@ inline RectF ButtonIconBox(RectF box, float iconWidth, float labelWidth) {
 } // namespace detail
 
 struct Button : Widget {
-    std::wstring label;
+private:
+    detail::ControlText label_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text value) {
+        label_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     Icon         glyph;              // optional, drawn left
     // Left-aligned rather than centred. For a navigation list, where the labels are
     // different lengths and centring each one in its own row makes the column look
@@ -42,8 +50,8 @@ struct Button : Widget {
     ButtonStyle  style = ButtonStyle::Standard;
     std::function<void()> onClick;
 
-    Button(std::wstring text, ButtonStyle s, std::function<void()> f)
-        : label(std::move(text)), style(s), onClick(std::move(f)) {}
+    Button(micula::Text text, ButtonStyle s, std::function<void()> f)
+        : label_(std::move(text)), style(s), onClick(std::move(f)) {}
 
     bool Focusable() const override { return true; }
     bool HandCursor() const override { return style == ButtonStyle::Link; }
@@ -67,7 +75,7 @@ struct Button : Widget {
     // gives it one by setting `accessibleName` -- Widget::AccessibleLabel already prefers that to
     // this. A second `accessibleName` field here would have shadowed the base one, and a name set
     // through a Widget* (or read through AccessibleLabel) would have gone missing.
-    const wchar_t *AccessibleName() const override { return label.empty() ? nullptr : label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().empty() ? nullptr : GetLabel().c_str(); }
     int AccessibleType() const override { return UIA_ButtonControlTypeId; }
     bool AccessibleActionable() const override { return true; }
 
@@ -138,7 +146,7 @@ struct Button : Widget {
 
         D2D1_RECT_F text = box;
         if (!glyph.empty()) {
-            if (label.empty()) {
+            if (GetLabel().empty()) {
                 // An icon with nothing beside it is centred, the way a label with no icon is and
                 // for the same reason: what has to land in the middle is the shape, not the box it
                 // is drawn in. Measured rather than counted, because the two are not the same
@@ -151,7 +159,7 @@ struct Button : Widget {
                 text.left += 32;
             } else {
                 const auto g = detail::ButtonIconBox(box, glyph.Width(*p.font, p.font->icon),
-                                                     p.MeasureWidth(label, p.font->body));
+                                                     p.MeasureWidth(GetLabel(), p.font->body));
                 glyph.Paint(p, g, fg, p.font->icon);
                 text.left = g.right + detail::kButtonIconGap;
                 if (text.left >= text.right) return;
@@ -159,10 +167,10 @@ struct Button : Widget {
         } else if (leftAlign) {
             text.left += 12.0f;
         } else {
-            const float w = p.MeasureWidth(label, p.font->body);
+            const float w = p.MeasureWidth(GetLabel(), p.font->body);
             text.left += (std::max)(0.0f, (Width(text) - w) / 2);
         }
-        p.Text(label, text, p.font->body, fg);
+        p.Text(GetLabel(), text, p.font->body, fg);
     }
 
     // **An icon-only button is a square**, and that is what `controlH` is here for: a button's height is
@@ -172,10 +180,10 @@ struct Button : Widget {
     // pill. The default is the height a page has unless it says otherwise -- what the dialog's own
     // arithmetic measures with, where there is no page to ask.
     float PreferredWidth(const Fonts *f, float controlH = metric::kControlH) const {
-        if (label.empty() && !glyph.empty()) return controlH;
+        if (GetLabel().empty() && !glyph.empty()) return controlH;
         const float prefix = glyph.empty() ? 0.0f : leftAlign ? 32.0f
             : glyph.Width(*f, f->icon) + detail::kButtonIconGap;
-        return (std::max)(metric::kButtonMinW, f->Measure(f->body, label) + 24.0f + prefix);
+        return (std::max)(metric::kButtonMinW, f->Measure(f->body, GetLabel()) + 24.0f + prefix);
     }
 };
 

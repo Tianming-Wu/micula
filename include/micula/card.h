@@ -61,18 +61,31 @@ struct Card : Widget {
     // Space beyond the controls, for a header's disclosure arrow. It is not a replacement for Set().
     float trailingSpace = 0.0f;
     Icon         icon;         // optional, drawn at the left
-    std::wstring text;         // the card's own line
-    std::wstring detail;       // optional, secondary colour, under the text
+private:
+    detail::ControlText text_, detail_;
+public:
+    const std::wstring &GetText() const { return text_.Get(LanguageContext()); }
+    void SetText(micula::Text wording) {
+        text_.Set(std::move(wording));
+        InvalidateLayout();
+        Invalidate();
+    }
+    const std::wstring &GetDetail() const { return detail_.Get(LanguageContext()); }
+    void SetDetail(micula::Text wording) {
+        detail_.Set(std::move(wording));
+        InvalidateLayout();
+        Invalidate();
+    }
     Widget *content = nullptr; // the control the card is built around, on the right
     // What the control reads back as -- "On", "80%", a file name -- drawn to its left. A function
     // rather than a string because it is the control's state that changes, and the page that owns
     // both is the one that knows how to say it. Nothing is drawn when it answers empty.
-    std::function<std::wstring()> value;
+    std::function<micula::Text()> value;
 
     // A card with no line at all is a card of controls rather than a settings row -- `Card()` is what a
     // page that wants one writes -- and so is one whose line, detail, icon and value are all empty.
-    Card(std::wstring line = std::wstring(), std::wstring under = std::wstring())
-        : text(std::move(line)), detail(std::move(under)) {
+    Card(micula::Text line = std::wstring(), micula::Text under = std::wstring())
+        : text_(std::move(line)), detail_(std::move(under)) {
         SetLayout(new CardLayout());
     }
 
@@ -83,8 +96,8 @@ struct Card : Widget {
     // "Clean up" and whose line is "Every week" -- the first of two strings landing in the icon
     // slot -- and no arrangement of overloads can fix that, because the wrong call is an exact
     // match. A `Glyph` cannot be built from a string, so the wrong call is not a candidate.
-    Card(Icon glyph, std::wstring line, std::wstring under = std::wstring())
-        : icon(std::move(glyph)), text(std::move(line)), detail(std::move(under)) {
+    Card(Icon glyph, micula::Text line, micula::Text under = std::wstring())
+        : icon(std::move(glyph)), text_(std::move(line)), detail_(std::move(under)) {
         SetLayout(new CardLayout());
     }
 
@@ -93,7 +106,7 @@ struct Card : Widget {
     // is placed as the contents of a box rather than as the control of a row -- see
     // `CardLayout::Arrange`, which asks.
     bool HasWording() const {
-        return !icon.empty() || !text.empty() || !detail.empty() || (bool)value;
+        return !icon.empty() || !GetText().empty() || !GetDetail().empty() || (bool)value;
     }
 
     // **A face of a set on its way to another keeps the frame loop turning.** The icon is a value
@@ -114,7 +127,7 @@ struct Card : Widget {
         content = w;
         // An empty label is no name at all, which is what a bare switch has: `ToggleSwitch(L"", on)`.
         const wchar_t *named = w->AccessibleLabel();
-        if (!named || !*named) w->accessibleName = text;
+        if (!named || !*named) w->useParentName = true;
         return Add(w);
     }
 
@@ -152,7 +165,9 @@ struct Card : Widget {
         float right = content ? rect.left + content->rect.left - spec.cardGap
                               : rect.right - spec.cardPad - trailingSpace;
         if (value) {
-            t.said = value();
+            auto message = value();
+            const auto language = LanguageContext();
+            t.said = language ? message.Resolve(*language) : message.Resolve();
             if (!t.said.empty()) {
                 const float vw = fonts.Measure(fonts.body, t.said);
                 t.value = { right - vw, rect.top, right, rect.bottom };
@@ -162,7 +177,7 @@ struct Card : Widget {
         }
         if (right < left) right = left;
 
-        t.hasUnder = !detail.empty();
+        t.hasUnder = !GetDetail().empty();
         if (t.hasUnder) {
             t.title = { left, mid - line, right, mid };
             t.under = { left, mid, right, mid + line };
@@ -199,13 +214,13 @@ struct Card : Widget {
             // must not do.
             p.Text(t.said, t.value, p.font->body, c.textSecondary);
         }
-        p.Text(text, t.title, p.font->body, c.textPrimary);
+        p.Text(GetText(), t.title, p.font->body, c.textPrimary);
         if (t.hasUnder)
-            p.Text(detail, t.under, p.font->caption, c.textSecondary);
+            p.Text(GetDetail(), t.under, p.font->caption, c.textSecondary);
     }
 
     // A row of a page is a group of things: the words, the control, and what the control is set to.
-    const wchar_t *AccessibleName() const override { return text.empty() ? nullptr : text.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
 };
 
@@ -223,7 +238,7 @@ inline float CardLayout::Reserved(const Room &room) const {
     const Fonts *f = room.fonts;
     float w = card->icon.empty() ? 0.0f : 32.0f;
     // The wider of the two lines, not their sum: they are one under the other.
-    w += (std::max)(f->Measure(f->body, card->text), f->Measure(f->caption, card->detail));
+    w += (std::max)(f->Measure(f->body, card->GetText()), f->Measure(f->caption, card->GetDetail()));
     return w + spec.cardGap;
 }
 

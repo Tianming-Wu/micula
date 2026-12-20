@@ -8,14 +8,18 @@ namespace micula {
 struct DropZone : Widget {
     using Receive = std::function<bool(const DropEvent &, DropAction)>;
 
-    std::wstring label;
+private:
+    detail::ControlText label_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text label) { label_.Set(std::move(label)); Invalidate(); }
     Receive onDrop;
     // Optional replacement for the default file/text filter and action selection.
     std::function<DropAction(const DropEvent &)> chooseAction;
     float height = 88.0f;
 
-    explicit DropZone(std::wstring text, Receive receive)
-        : label(std::move(text)), onDrop(std::move(receive)) {}
+    explicit DropZone(micula::Text text, Receive receive)
+        : label_(std::move(text)), onDrop(std::move(receive)) {}
 
     bool AcceptsDrops() const override { return static_cast<bool>(onDrop); }
     DropAction OnDropOver(const DropEvent &event) override {
@@ -34,14 +38,14 @@ struct DropZone : Widget {
     micula::Want Measure(const Room &) const override {
         return micula::Want(Axis::Fill(), Axis::Fixed(height));
     }
-    const wchar_t *AccessibleName() const override { return label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
     void Paint(const Painter &p) override {
         const auto &c = *p.pal;
         const bool over = enabled && dragOver_;
         p.FillRound(rect, metric::kRadiusControl, over ? c.controlBgHover : c.controlBg);
         p.StrokeRound(rect, metric::kRadiusControl, over ? c.accent : c.controlStroke,
                       over ? 2.0f : 1.0f);
-        p.TextWrappedCentred(label, rect, p.font->body, enabled ? c.textPrimary : c.textDisabled);
+        p.TextWrappedCentred(GetLabel(), rect, p.font->body, enabled ? c.textPrimary : c.textDisabled);
     }
 
 private:
@@ -51,17 +55,21 @@ private:
 struct DragHandle : Widget {
     using Prepare = std::function<std::optional<DragData>()>;
 
-    std::wstring label;
+private:
+    detail::ControlText label_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text label) { label_.Set(std::move(label)); Invalidate(); }
     Prepare prepare;
     std::function<void(const DragResult &)> onFinished;
     DropAction allowed = DropAction::Copy;
     DropAction preferred = DropAction::None;
 
-    explicit DragHandle(std::wstring text, Prepare makeData)
-        : label(std::move(text)), prepare(std::move(makeData)) {}
+    explicit DragHandle(micula::Text text, Prepare makeData)
+        : label_(std::move(text)), prepare(std::move(makeData)) {}
 
     bool HandCursor() const override { return enabled && static_cast<bool>(prepare); }
-    const wchar_t *AccessibleName() const override { return label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
     micula::Want Measure(const Room &room) const override {
         return micula::Want(Axis::Fill(), Axis::Fixed(room.spec->controlH));
     }
@@ -71,7 +79,7 @@ struct DragHandle : Widget {
                                       c.controlBgPressed, pressT) : c.controlBg;
         p.FillRound(rect, metric::kRadiusControl, bg);
         p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
-        p.TextWrappedCentred(label, rect, p.font->body, enabled ? c.textPrimary : c.textDisabled);
+        p.TextWrappedCentred(GetLabel(), rect, p.font->body, enabled ? c.textPrimary : c.textDisabled);
     }
 
     void OnPress(float, float) override {

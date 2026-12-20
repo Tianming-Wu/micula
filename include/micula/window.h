@@ -983,6 +983,20 @@ struct Surface {
     // `App::Add`, cleared by `App::Remove` and by the App's own destructor -- which is what makes the
     // order the two of them die in not matter. A surface with no app runs its own frames, see `Run`.
     App *app = nullptr;
+    const detail::LanguageRef &LanguageContext() const;
+    virtual const detail::LanguageRef &InheritedLanguage() const;
+    virtual void SyncLanguage() {}
+    void SetLanguage(Language language) {
+        language_ = std::make_shared<Language>(std::move(language));
+        LanguageChanged();
+    }
+    void InheritLanguage() { language_.reset(); LanguageChanged(); }
+    // Hidden and minimized windows skip ArrangeTree. Their native captions still
+    // appear in task switchers and must follow the language immediately.
+    void LanguageChanged() { layoutDirty = true; Invalidate(); SyncLanguage(); }
+private:
+    detail::LanguageRef language_;
+public:
 
     // **The surface, which is this one's own half of the stack**, torn down in the reverse of the
     // order it is built in.
@@ -1427,6 +1441,7 @@ struct Surface {
     // **What a client is told this surface *is*.** A window has a title; a menu has none, and what names it is the
     // rows it holds -- which the panel inside it answers for, one item at a time.
     virtual const wchar_t *Title() const { return L""; }
+    virtual const wchar_t *DisplayTitle() const { return Title(); }
 
     // Mark the whole surface for a repaint. The frame loop paints outside `WM_PAINT` while something is
     // moving, so a request for a frame is not a request to Windows for one -- see `Frame`. And while it
@@ -1452,6 +1467,7 @@ struct Surface {
     virtual float PopupTopInset() const { return 0.0f; }
     void ArrangeTree() {
         layoutDirty = false;
+        SyncLanguage();
         if (!content) return;
         const D2D1_RECT_F box = RootBox();
         // **A surface that changed size is not a layout change worth animating.** The border is under
@@ -1738,7 +1754,27 @@ public:
 
     // --- to implement -----------------------------------------------------------
     virtual const wchar_t *ClassName() const = 0;
-    const wchar_t *Title() const override = 0;
+    // Existing windows may still supply a fixed Title(). A binding takes precedence
+    // for native, painted and accessible titles alike.
+    const wchar_t *Title() const override { return L""; }
+    void SetTitle(micula::Text title) {
+        boundTitle_ = std::make_unique<detail::ControlText>(std::move(title));
+        LanguageChanged();
+    }
+    const wchar_t *DisplayTitle() const override {
+        return boundTitle_ ? boundTitle_->Get(LanguageContext()).c_str() : Title();
+    }
+    void SyncLanguage() override {
+        if (!hwnd || !boundTitle_) return;
+        const auto &title = boundTitle_->Get(LanguageContext());
+        if (nativeTitle_ == title) return;
+        nativeTitle_ = title;
+        SetWindowTextW(hwnd, nativeTitle_->c_str());
+    }
+private:
+    std::unique_ptr<detail::ControlText> boundTitle_;
+    std::optional<std::wstring> nativeTitle_;
+public:
     // The page no longer has a `Layout()` to override: what places a page's controls is the layout
     // of the widget they were added to (see docs/layout.md). `PaintPage` is gone the same way --
     // what a page used to draw there is widgets now, a `Heading` and a `Card` among them.
@@ -2953,7 +2989,7 @@ inline void Window::PaintCaption(const Painter &p) {
     const float titleLeft = iconBitmap ? 36.0f : 12.0f;
     if (showTitle && left - 8 > titleLeft) {
         RectF box{titleLeft, 0, left - 8, CaptionHeight()};
-        const std::wstring title = Title();
+        const std::wstring title = DisplayTitle();
         p.AlignTitle(box, CaptionTitleAlign(), title, p.font->caption);
         p.Text(title, box, p.font->caption, fg);
     }
@@ -3095,7 +3131,7 @@ inline Widget *Surface::HitTestIn(Widget *w, float x, float y, bool for_hover, c
     y -= self.top;
     for (auto it = w->children.rbegin(); it != w->children.rend(); ++it) {
         Widget *child = it->get();
-        if (child == skip || !child->visible || (!child->enabled && (!for_hover || child->tips.empty()))) continue;
+        if (child == skip || !child->visible || (!child->enabled && (!for_hover || child->GetTips().empty()))) continue;
         // The point in the child's arranged space, and then in its own space. A widget on its way
         // somewhere is reached where it *looks*: the same difference between where it was arranged
         // and where it is drawn that painting puts on is taken off here.
@@ -4641,7 +4677,7 @@ inline bool Window::Create(int dipW, int dipH, bool canResize, HICON icon) {
     appIcon = icon;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     if (resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-    hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, ClassName(), Title(), style,
+    hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, ClassName(), DisplayTitle(), style,
                            CW_USEDEFAULT, CW_USEDEFAULT, 100, 100,
                            nullptr, nullptr, wc.hInstance, this);
     if (!hwnd) return false;
@@ -4785,6 +4821,47 @@ inline double MonotonicSeconds() {
 // `Run` returns when the last window in the list is gone, or when something posts WM_QUIT.
 struct App {
     App() = default;
+    // Locale labels and the catalogs they select are independent of regional formatting.
+    void AddLanguage(std::string tag, Language language) {
+        for (auto &entry : languages_) {
+            if (entry.first == tag) { entry.second = std::move(language); return; }
+        }
+        languages_.emplace_back(std::move(tag), std::move(language));
+    }
+    // Explicit opt-in, with a deterministic fallback to a registered base language.
+    bool UseSystemLanguage(std::string_view fallback = "en-US") {
+        wchar_t locale[LOCALE_NAME_MAX_LENGTH] = {};
+        if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) {
+            std::string tag;
+            for (const wchar_t *p = locale; *p; ++p) tag += static_cast<char>(*p);
+            for (;;) {
+                if (SetLanguage(tag)) return true;
+                auto split = tag.rfind('-');
+                if (split == std::string::npos) break;
+                tag.resize(split);
+            }
+        }
+        return SetLanguage(fallback);
+    }
+    bool SetLanguage(std::string_view tag) {
+        for (const auto &entry : languages_) {
+            if (entry.first == tag) { SetLanguage(entry.second); return true; }
+        }
+        return false;
+    }
+    void SetLanguage(Language language) {
+        language_ = std::make_shared<Language>(std::move(language));
+        // Updating a native title may synchronously dispatch window messages.
+        const auto targets = surfaces;
+        for (Surface *s : targets)
+            if (std::find(surfaces.begin(), surfaces.end(), s) != surfaces.end())
+                s->LanguageChanged();
+    }
+    const detail::LanguageRef &LanguageContext() const { return language_; }
+private:
+    detail::LanguageRef language_;
+    std::vector<std::pair<std::string, Language>> languages_;
+public:
     App(const App &) = delete;
     App &operator=(const App &) = delete;
     ~App();
@@ -4872,6 +4949,22 @@ private:
     void PumpMessage(MSG *msg);
 };
 
+inline const detail::LanguageRef &Surface::LanguageContext() const {
+    return language_ ? language_ : InheritedLanguage();
+}
+
+inline const detail::LanguageRef &Surface::InheritedLanguage() const {
+    return app ? app->LanguageContext() : language_;
+}
+
+inline const detail::LanguageRef &Widget::LanguageContext() const {
+    for (auto *node = this; node; node = node->parent)
+        if (node->language_) return node->language_;
+    if (auto *s = surface()) return s->LanguageContext();
+    static const detail::LanguageRef fallback;
+    return fallback;
+}
+
 inline App::~App() {
     // The App is usually a local in wWinMain and the windows are usually locals after it, so it is
     // the App that goes first. Nothing else would notice that a pointer it kept had died.
@@ -4898,6 +4991,7 @@ inline void App::Add(Surface &w) {
     // is most of an 83 ms transition gone before the first repaint. The caret's timer is the other
     // half, and it is the one that would have been noticed eventually.
     if (running) w.BeginPump();
+    w.LanguageChanged();
 }
 
 inline void App::Remove(Surface &w) {
@@ -4907,6 +5001,7 @@ inline void App::Remove(Surface &w) {
         break;
     }
     w.app = nullptr;
+    w.LanguageChanged();
     // **An app ends when the program's own window goes** -- or, if it never had one, when the last surface that is
     // not a popup goes. Not when the list is empty: a menu and a tip are `Popup`s, and one that has ever been shown
     // stays in this loop for as long as the page does, so an app that waited for an empty list waited forever after
@@ -5718,7 +5813,7 @@ struct UiaElement : IRawElementProviderSimple,
             // The window itself: enough to place the tree inside a screen, and no more than that.
             switch (id) {
             case UIA_ControlTypePropertyId:   return SmallInt(out, UIA_WindowControlTypeId);
-            case UIA_NamePropertyId:          return Text(out, win->Title());
+            case UIA_NamePropertyId:          return Text(out, win->DisplayTitle());
             case UIA_IsEnabledPropertyId:     return Flag(out, true);
             case UIA_FrameworkIdPropertyId:   return Text(out, L"Micula");
             case UIA_BoundingRectanglePropertyId: return BoxOf(out, box);
@@ -5734,7 +5829,7 @@ struct UiaElement : IRawElementProviderSimple,
             return SmallInt(out, isItem ? it.type : w->AccessibleType());
         case UIA_NamePropertyId:
             return Text(out, isItem ? it.name : w->AccessibleLabel());
-        case UIA_HelpTextPropertyId:                 return Text(out, w->tips.c_str());
+        case UIA_HelpTextPropertyId:                 return Text(out, w->GetTips().c_str());
         case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled);
         // **A control nothing can show is off screen**, and so is an item a list has carried out of its
         // panel: what is not drawn is not there as far as a client is concerned, and a screen reader

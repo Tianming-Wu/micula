@@ -64,7 +64,7 @@ struct VolumeReadout : Label {
 struct CapacityReadout : TextBox {
     CapacityReadout() {
         SetPlainText(true);
-        accessibleName = L"缓存上限（GB）";
+        SetAccessibleName(L"缓存上限（GB）");
         maxLength = 3;
         filter = IsDigit;
     }
@@ -180,7 +180,7 @@ struct Page {
         named->icon = glyph::kCellPhone;
         auto *field = named->Set(new TextBox());
         field->text = device;
-        field->placeholder = L"Pixel";
+        field->SetPlaceholder(L"Pixel");
         field->onChange = [this](const std::wstring &s) { device = s; };
 
         auto *lang = page->Add(new Card(L"语言", L"只影响这一页显示的措辞，不影响输出文件。"));
@@ -199,11 +199,11 @@ struct Page {
         gainRow->SetLayout(new RowLayout());
         auto *gainReadout = gainRow->Add(new VolumeReadout(volume));
         auto *gainSlider = gainRow->Add(new Slider(volume, 0.0f, 1.0f, 0.05f, {}));
-        gainSlider->accessibleName = L"音量";
-        gainSlider->tips = L"Drag it, or use the arrow keys once it has the focus";
+        gainSlider->SetAccessibleName(L"音量");
+        gainSlider->SetTips(L"Drag it, or use the arrow keys once it has the focus");
         gainSlider->onChange = [this, gainReadout](float v) {
             volume = v;
-            gainReadout->text = VolumeReadout::Text(v);
+            gainReadout->SetText(VolumeReadout::Text(v));
             gainReadout->Invalidate();
         };
 
@@ -217,7 +217,7 @@ struct Page {
         readoutGroup->Add(new Label(kCapacityPrefix))->secondary = true;
         auto *readout = readoutGroup->Add(new CapacityReadout());
         auto *capacity = capacityRow->Add(new Slider(3.0f, 1.0f, 512.0f, 1.0f, {}));
-        capacity->accessibleName = L"缓存上限滑块（GB）";
+        capacity->SetAccessibleName(L"缓存上限滑块（GB）");
         const auto syncReadout = [readout](float value) {
             const auto number = std::to_wstring(static_cast<int>(value));
             if (readout->text != number) readout->SetTextRaw(number);
@@ -239,11 +239,11 @@ struct Page {
         auto *verbs = page->Add(new View());
         verbs->SetLayout(new RowLayout());
         verbs->Add(new Button(L"开始", ButtonStyle::Accent, [this] { notify = true; }))
-            ->tips = L"Show a notification, which is what this playground is for";
+            ->SetTips(L"Show a notification, which is what this playground is for");
         // A control reaches the window through the tree it is in, which is what lets this callback
         // close the window without the page holding a pointer to one.
         quit = verbs->Add(new Button(L"关闭", ButtonStyle::Standard, nullptr));
-        quit->tips = L"Close the window";
+        quit->SetTips(L"Close the window");
         quit->onClick = [this] { root->Add(AskClose()); };
 
         const KeyCombination defaults{MOD_CONTROL | MOD_SHIFT, 'T'};
@@ -252,9 +252,9 @@ struct Page {
         auto *edit = binding->Set(new ShortcutButton(reserved));
         ShortcutRules rules;
         rules.requireAnyModifier = MOD_WIN | MOD_CONTROL | MOD_ALT;
-        rules.validate = [reserved](KeyCombination keys) -> std::wstring {
+        rules.validate = [reserved](KeyCombination keys) -> micula::Text {
             if (keys.Encode() == reserved.Encode()) return L"已分配给「查看记录」。";
-            return ProbeGlobalShortcut(keys);
+            return ProbeGlobalShortcutText(keys);
         };
         edit->SetWarning(rules.validate(edit->value));
         edit->onClick = [this, edit, defaults, rules] {

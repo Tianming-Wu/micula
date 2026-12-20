@@ -26,6 +26,8 @@ Callbacks may call `Layout()`, except `Slider::onChange` during a drag (see
 
 Heights are DIPs. The control height is `metric::kControlH`.
 
+See [Localization](localization.md) for translatable text, list options and migration from public fields.
+
 ## Label alignment
 
 `Label` and `RichLabel` support `TextAlign::Left` (the default),
@@ -51,12 +53,12 @@ label->SetRuns({{8, 5, micula::Font::Make(L"Segoe UI", 14.0f, DWRITE_FONT_WEIGHT
 ## Button
 
 ```cpp
-Button(std::wstring label, ButtonStyle style, std::function<void()> onClick);
+Button(Text label, ButtonStyle style, std::function<void()> onClick);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text. |
+| `GetLabel()`, `SetLabel(Text)` | Text. |
 | `ButtonStyle style` | `Accent` (the page's main action), `Standard`, `Subtle` (no box until hovered), `Link` (accent-colored text, hand cursor). |
 | `Icon glyph` | Optional icon, `glyph::kFolder` or an `Icon` of the page's own, drawn at the left -- or centred on the button when there is no label, so that an icon-only button is as wide as it looks. |
 | `bool leftAlign` | Left-align the label instead of centering it. For navigation lists. |
@@ -97,8 +99,8 @@ if (asking) {
 
 | Member | Description |
 |---|---|
-| `Dialog(std::wstring title, std::wstring body = {})` | The heading, and the text under it. Either may be empty. |
-| `Dialog &AddButton(std::wstring label, int result, ButtonStyle style = ButtonStyle::Standard)` | Adds a button to the footer, left to right: **the one that means "yes" is added last**, because Windows puts the primary at the right-hand end with the cancel to its left. `result` is the number this button answers with, and it is the page's own. |
+| `Dialog(Text title, Text body = {})` | The heading, and the text under it. Either may be empty. |
+| `Dialog &AddButton(Text label, int result, ButtonStyle style = ButtonStyle::Standard)` | Adds a button to the footer, left to right: **the one that means "yes" is added last**, because Windows puts the primary at the right-hand end with the cancel to its left. `result` is the number this button answers with, and it is the page's own. |
 | `std::function<void(int)> onResult` | The answer, with that number. It runs *after* the dialog has started leaving, so laying the page out in it cannot take the panel off the screen in the middle of its fade. |
 | `int cancelResult` | What Esc and the window deactivating report. Default 0 -- give it the number of the button that means cancel. |
 | `bool enterTakesPrimary` | Whether Enter presses the accent button. True by default, and **turn it off for a dialog whose primary destroys something**: Enter arriving from nowhere is how people lose files, which is why Windows leaves a `ContentDialog` with no default button unless a page names one. |
@@ -125,13 +127,13 @@ Worth knowing:
 ## CheckBox
 
 ```cpp
-CheckBox(std::wstring label, bool checked, std::function<void(bool)> onChange);
+CheckBox(Text label, bool checked, std::function<void(bool)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text beside the box. |
-| `std::wstring detail` | Optional second line in the secondary text color. Needs a 44-DIP `rect`. |
+| `GetLabel()`, `SetLabel(Text)` | Text beside the box. |
+| `GetDetail()`, `SetDetail(Text)` | Optional second line in the secondary text color. Needs a 44-DIP `rect`. |
 | `bool checked` | Current value. |
 | `bool readOnly` | Shows the state rather than taking one: a click, Space and Enter do nothing, and a client asking to toggle it is refused. The box is drawn in the disabled accent colour while the label keeps its own -- which is the difference from `enabled = false`, where the label goes pale as well. |
 | `std::function<void(bool)> onChange` | Called with the new value on click, Space or Enter. |
@@ -143,13 +145,13 @@ owns: it takes no click and no key, and its label stays at full strength.
 ## ToggleSwitch
 
 ```cpp
-ToggleSwitch(std::wstring label, bool on, std::function<void(bool)> onChange);
+ToggleSwitch(Text label, bool on, std::function<void(bool)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text at the left of `rect`. Empty draws only the switch. |
-| `std::wstring detail` | Optional wrapped second line under the label. |
+| `GetLabel()`, `SetLabel(Text)` | Text at the left of `rect`. Empty draws only the switch. |
+| `GetDetail()`, `SetDetail(Text)` | Optional wrapped second line under the label. |
 | `bool on` | Current value. |
 | `std::function<void(bool)> onChange` | Called with the new value on click, on Space or Enter, and while the knob is being dragged. |
 
@@ -279,12 +281,12 @@ still default to an inset.
 ## Segmented
 
 ```cpp
-Segmented(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
+Segmented(TextOptions options, int selected, std::function<void(int)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::vector<std::wstring> options` | A few short labels. `rect` is divided equally between them. |
+| `Options()` | A few short labels. `rect` is divided equally between them. |
 | `int selected` | Index of the selected option. |
 | `std::function<void(int)> onChange` | Called whenever the selection changes: on a press, on each option the pointer crosses while the button is held, and on Left and Right (which wrap around). |
 
@@ -330,12 +332,12 @@ activation, which ends it there rather than leaving it hanging.
 ## DropDown
 
 ```cpp
-DropDown(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
+DropDown(TextOptions options, int selected, std::function<void(int)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::vector<std::wstring> options` | The list. |
+| `Options()` | The list. |
 | `std::vector<Icon> optionIcons` | Optional icons indexed by option. A nonempty vector reserves an icon column for every option. |
 | `int selected` | Index of the selected option. |
 | `std::function<void(int)> onChange` | Called with the new index when a different row is clicked, or on Up and Down (which step through the list while it is closed). |
@@ -607,12 +609,12 @@ TextBox();
 | `std::wstring text` | The text. Read it; set it with `SetText`. |
 | `size_t caret` | Where the caret is, as an index into `text`. |
 | `size_t anchor` | The other end of the selection, equal to `caret` when nothing is selected. |
-| `std::wstring placeholder` | Shown in the disabled text color while the field is empty. |
+| `GetPlaceholder()`, `SetPlaceholder(Text)` | Shown in the disabled text color while the field is empty. |
 | `bool plainText` / `SetPlainText(bool)` | Removes the background, border, accent underline and text padding. The parent still controls the field's bounds. Use the setter to change the mode after adding the field. |
 | `bool showCaret` / `SetShowCaret(bool)` | True by default. Set false to hide the insertion caret while keeping the insertion position, selection, editing and IME behavior. |
 | `bool pathField` | For file system paths: pasting also removes surrounding quotes, as added by Explorer's Copy as path, and trailing spaces. |
 | `bool showAccentUnderline` | True by default. False leaves the field the bottom edge it has at rest when it takes the focus, instead of the accent line a focused field draws there. For a field that shows a log or a value rather than being worked in. |
-| `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `clearLabel` is the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
+| `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `GetClearLabel()` supplies the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
 | `bool readOnly` | Typing, Backspace, Delete, a line break, cut and paste are refused -- and only those: the caret, the selection, Ctrl+A, Ctrl+C and the wheel are kept, the clear button is not shown, and no composition is opened over it. `SetText`, `SetTextRaw`, `Clear` and `SetRuns` still take a value, because a field showing a log is a field the page is still filling. Not the same as `enabled = false`, which greys the field out and answers none of it. |
 | `void SetReadOnly(bool on)` | Sets `readOnly`. |
 | `TextMode mode` | `SingleLine` -- the default -- `Multiline`, or `RichText`. See below. |
@@ -699,7 +701,7 @@ being typed on. A page does nothing for any of this; `preedit` and `preeditCaret
 that wants to know a composition is in progress.
 
 **To a screen reader** a field is an edit control whose value is its text. Name it with
-`accessibleName` -- the words beside it -- rather than leaving `placeholder` to be read out: a
+`SetAccessibleName` -- the words beside it -- rather than leaving the placeholder to be read out: a
 placeholder is a hint about the format and not a label. A `readOnly` field is published as
 read-only, and a client that sets a value is refused what the field refuses rather than answered
 and left alone.

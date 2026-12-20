@@ -17,7 +17,7 @@ struct RichLabel : Label {
     }
 
     micula::Want Measure(const Room &room) const override {
-        if (runs_.empty() || text.empty() || (wrap && room.width <= 0.0f))
+        if (runs_.empty() || GetText().empty() || (wrap && room.width <= 0.0f))
             return Label::Measure(room);
         const auto layout = MakeLayout(*room.fonts, wrap ? room.width : 100000.0f, 100000.0f);
         DWRITE_TEXT_METRICS metrics = {};
@@ -32,7 +32,7 @@ struct RichLabel : Label {
             Label::Paint(p);
             return;
         }
-        if (text.empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
+        if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
         const auto layout = MakeLayout(*p.font, Width(rect), Height(rect), &p);
         if (!layout) {
             Label::Paint(p);
@@ -52,10 +52,10 @@ private:
         auto layout = MakeTextLayout(fonts, width, height);
         if (!layout) return {};
         for (const Run &run : runs_) {
-            if (run.len == 0 || run.at >= text.size()) continue;
+            if (run.len == 0 || run.at >= GetText().size()) continue;
             const DWRITE_TEXT_RANGE range = {
                 static_cast<UINT32>(run.at),
-                static_cast<UINT32>((std::min)(run.len, text.size() - run.at))
+                static_cast<UINT32>((std::min)(run.len, GetText().size() - run.at))
             };
             detail::ApplyRunFormat(layout.Get(), run, range);
             if (p && run.hasColor) {

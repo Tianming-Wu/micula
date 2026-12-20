@@ -112,7 +112,7 @@ struct Menu : Popup {
     // callback, and a submenu's row holds another menu rather than something to do.
     struct Row {
         enum class Kind { Item, Separator, Check, Sub };
-        std::wstring text;
+        detail::ControlText text;
         std::wstring shortcut;          // the keys that do the same thing, at the far end of the row
         Icon icon;                      // in the icon column -- or the tick, for a `Check`
         Kind kind = Kind::Item;
@@ -205,11 +205,11 @@ struct Menu : Popup {
     // --- what a menu is made of ---------------------------------------------------------------------
     // Each of these answers the row it made, so that a page can set what the parameters do not cover: an
     // `enabled` of its own, an icon on a check row, an `onSub` it fills in later.
-    Row &Item(const std::wstring &text, Icon icon = Icon(),
+    Row &Item(micula::Text text, Icon icon = Icon(),
               const std::wstring &shortcut = std::wstring(), std::function<void()> onPick = nullptr,
               bool enabled = true) {
         Row r;
-        r.text = text;
+        r.text.Set(std::move(text));
         r.icon = icon;
         r.shortcut = shortcut;
         r.onPick = std::move(onPick);
@@ -218,19 +218,19 @@ struct Menu : Popup {
     }
     // A row that is a switch. `onCheck` is handed what the state *becomes* rather than what it was, so
     // that the page writes `hidden = on` and nothing in here owns the state it is showing.
-    Row &Check(const std::wstring &text, bool checked, std::function<void(bool)> onCheck,
+    Row &Check(micula::Text text, bool checked, std::function<void(bool)> onCheck,
                Icon icon = Icon()) {
         Row r;
-        r.text = text;
+        r.text.Set(std::move(text));
         r.icon = icon;
         r.kind = Row::Kind::Check;
         r.checked = checked;
         r.onCheck = std::move(onCheck);
         return Push(std::move(r));
     }
-    Row &Sub(const std::wstring &text, std::function<void(Menu &)> build) {
+    Row &Sub(micula::Text text, std::function<void(Menu &)> build) {
         Row r;
-        r.text = text;
+        r.text.Set(std::move(text));
         r.kind = Row::Kind::Sub;
         r.onSub = std::move(build);
         return Push(std::move(r));
@@ -471,6 +471,33 @@ struct Menu : Popup {
     // over, all of it, and the level that was picked does not know the levels above it without this. See
     // `Dismiss`.
     Menu *owner = nullptr;
+    // Menus owns this popup within the host's lifetime. Resolve the widget by UID
+    // because the invoking row can disappear before an open menu is dismissed.
+    Surface *languageHost = nullptr;
+    int openerUid = 0;
+    const detail::LanguageRef &InheritedLanguage() const override {
+        if (owner) return owner->LanguageContext();
+        if (languageHost) {
+            if (auto *source = languageHost->FindUid(languageHost->content.get(), openerUid))
+                return source->LanguageContext();
+            return languageHost->LanguageContext();
+        }
+        return Surface::InheritedLanguage();
+    }
+    void SyncLanguage() override {
+        if (!hwnd || !Shown() || measuredLanguage_ == LanguageContext()) return;
+        const float oldWidth = panelW;
+        Measure();
+        if (panelW != oldWidth) {
+            RECT bounds{};
+            GetWindowRect(hwnd, &bounds);
+            const auto factor = scale();
+            Place((int)std::lround(bounds.left / factor), (int)std::lround(bounds.top / factor),
+                  (int)std::lround(panelW + 2*kMargin), (int)std::lround(panelH + 2*kMargin));
+        }
+        PlaceBar();
+    }
+    detail::LanguageRef measuredLanguage_;
 
     // --- the scroll ---------------------------------------------------------------------------------
     // **`Row::top` is where the row is *drawn*, with the scroll already folded into it**, which is exactly how
@@ -990,6 +1017,7 @@ private:
     // Size the panel to its rows: the widest row plus the two paddings, the rows stacked, and the column
     // the icons and ticks share.
     void Measure() {
+        measuredLanguage_ = LanguageContext();
         Fonts &f = CurrentFonts();
         iconColumn = false;
         for (const Row &r : rows)
@@ -998,7 +1026,7 @@ private:
         for (Row &r : rows) {
             if (r.kind == Row::Kind::Separator) { r.h = kSepH; continue; }
             r.h = kRowH;
-            float need = kPad * 2.0f + kRowPad * 2.0f + f.Measure(f.body, r.text);
+            float need = kPad * 2.0f + kRowPad * 2.0f + f.Measure(f.body, r.text.Get(LanguageContext()));
             if (iconColumn) need += kIconW + kIconGap;
             if (r.kind == Row::Kind::Sub) need += kIconGap + kIconW;   // the chevron's own column
             if (!r.shortcut.empty()) need += kShortcutGap + f.Measure(f.caption, r.shortcut);
@@ -1089,6 +1117,8 @@ struct Menus {
     bool OpenAnchored(Widget *w, const Menu::Anchor &at) {
         Widget *target = w ? w->MenuTarget() : nullptr;
         if (!target || !surface.app) return false;
+        menu.languageHost = &surface;
+        menu.openerUid = w->uid;
         menu.OpenAt(target->contextMenu, at);
         if (!menu.Shown()) return false;
         GetWindowRect(surface.hwnd, &owner_box);
@@ -1197,7 +1227,7 @@ inline void MenuPanel::Paint(const Painter &p) {
         // arrival would grow into: each row with an offset to slide from and an opacity of its own, rather
         // than the whole menu arriving as one group. Nothing is wired up for that yet -- it is a change in
         // this loop and nothing else.
-        p.Text(r.text, { left, row.top, right, row.bottom }, p.font->body, fg);
+        p.Text(r.text.Get(menu->LanguageContext()), { left, row.top, right, row.bottom }, p.font->body, fg);
     }
     p.rt->PopAxisAlignedClip();
 }
@@ -1275,7 +1305,7 @@ inline int MenuPanel::AccessibleItems() const { return menu ? (int)menu->rows.si
 inline bool MenuPanel::AccessibleItem(int i, Item &out) const {
     if (!menu || i < 0 || i >= (int)menu->rows.size()) return false;
     const Menu::Row &r = menu->rows[i];
-    out.name = r.text.c_str();
+    out.name = r.text.Get(menu->LanguageContext()).c_str();
     out.type = r.kind == Menu::Row::Kind::Separator ? UIA_SeparatorControlTypeId : UIA_MenuItemControlTypeId;
     out.index = i;
     out.selected = r.checked;

@@ -27,10 +27,10 @@ namespace micula {
 //                     { kIconCalendar, L"Schedule" } };
 struct NavItem {
     Icon glyph;
-    std::wstring label;
+    detail::ControlText label;
     bool header = false;
 
-    static NavItem Heading(std::wstring text) {
+    static NavItem Heading(micula::Text text) {
         NavItem h;
         h.label = std::move(text);
         h.header = true;
@@ -312,7 +312,7 @@ struct SideNav : Widget {
         if (i < 0 || i >= (int)local.size()) return false;
         const Row &r = local[i];
         if (!r.item) return false;
-        out.name = r.item->label.c_str();
+        out.name = r.item->label.Get(LanguageContext()).c_str();
         out.type = r.item->header ? UIA_TextControlTypeId : UIA_ListItemControlTypeId;
         out.index = r.item->header ? -1 : r.index;
         out.selected = !r.item->header && r.index == selected;
@@ -674,7 +674,7 @@ struct SideNav : Widget {
             // The right edge is the one the pane *draws* to rather than the one it was arranged in: a
             // rail is `Width()` wide whatever the page has made room for, and a tip hung off the room a
             // closed pane was given would be a tip out in the page, beside nothing.
-            return { r.item->label, { rect.left, r.top, rect.left + Width(), r.top + rowH }, true };
+            return { r.item->label.Get(LanguageContext()), { rect.left, r.top, rect.left + Width(), r.top + rowH }, true };
         }
         return {};
     }
@@ -1131,7 +1131,7 @@ struct SideNav : Widget {
                 // The heading's own rectangle collapses with the pane, the way its place in the
                 // layout does: a label left at full height would be lying across the rows that
                 // have moved up into the room it gave back.
-                p.Text(r.item->label, { rect.left + 12, top, box.right - 8, top + rowH * frac },
+                p.Text(r.item->label.Get(LanguageContext()), { rect.left + 12, top, box.right - 8, top + rowH * frac },
                        p.font->bodyStrong, label);
                 continue;
             }
@@ -1169,7 +1169,7 @@ struct SideNav : Widget {
                     p, { iconX + (20.0f - gw) / 2, top, iconX + (20.0f + gw) / 2, top + rowH },
                     label, p.font->icon);
             }
-            p.Text(r.item->label,
+            p.Text(r.item->label.Get(LanguageContext()),
                    { labelX, top - metric::kTextLift, box.right - 8,
                      top + rowH - metric::kTextLift },
                    p.font->body, Fade(label, frac));

@@ -29,7 +29,15 @@ inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
 //     page->Add(new Label(L"Nothing here yet.", TextRole::Caption));
 //     page->Add(new Label(explanation, TextRole::Body))->wrap = true;
 struct Label : Widget {
-    std::wstring text;
+private:
+    detail::ControlText text_;
+public:
+    const std::wstring &GetText() const { return text_.Get(LanguageContext()); }
+    void SetText(micula::Text value) {
+        text_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     TextRole role = TextRole::Body;
     TextAlign align = TextAlign::Left;
     bool wrap = false;
@@ -37,28 +45,8 @@ struct Label : Widget {
     // a role, because a caption can be primary-coloured and a body line can be secondary.
     bool secondary = false;
 
-    Label(std::wstring s, TextRole r = TextRole::Body)
-        : text(std::move(s)), role(r) {}
-
-    // **A label's width is its own words, so changing the words changes the box.** `Measure` asks the
-    // font what `text` comes to and the layout hands back exactly that, which is what lets a label sit
-    // in a row without a width of its own. It also means a repaint on its own is not enough: the box
-    // would stay the width of the *old* words, and `Painter::Text` draws with
-    // `D2D1_DRAW_TEXT_OPTIONS_CLIP`, so longer words come out cut at the old edge instead of
-    // overflowing it -- a readout that shows `4` and then, dragged to `4.1`, shows `4.` and a gap.
-    //
-    // `TextBox` puts the same choice the other way round and says so: its box does not depend on what
-    // is in it, so its text is `Dirty` plus `Invalidate`. Here it is `InvalidateLayout` plus
-    // `Invalidate`, because here the box *is* the text. This setter is the way that cannot be
-    // forgotten; assigning `text` directly is still allowed -- it is a field -- and owes the same
-    // pair. `role` and `wrap` are the box too (a role is another font, and `wrap` is Fill rather than
-    // Content), so changing either owes an `InvalidateLayout` as well.
-    void SetText(std::wstring s) {
-        if (s == text) return;
-        text = std::move(s);
-        InvalidateLayout();
-        Invalidate();
-    }
+    Label(micula::Text s, TextRole r = TextRole::Body)
+        : text_(std::move(s)), role(r) {}
 
     void SetAlign(TextAlign alignment) {
         if (align == alignment) return;
@@ -71,14 +59,14 @@ struct Label : Widget {
         IDWriteTextFormat *fmt = FormatOf(*f, role);
         if (wrap)
             return micula::Want(Axis::Fill(),
-                                Axis::Content(f->WrappedHeight(fmt, text, room.width)));
-        return micula::Want(Axis::Content(f->Measure(fmt, text)), Axis::Fixed(room.spec->labelH));
+                                Axis::Content(f->WrappedHeight(fmt, GetText(), room.width)));
+        return micula::Want(Axis::Content(f->Measure(fmt, GetText())), Axis::Fixed(room.spec->labelH));
     }
 
     void Paint(const Painter &p) override {
         const D2D1_COLOR_F fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
         if (align != TextAlign::Left) {
-            if (text.empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
+            if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
             const auto layout = MakeTextLayout(*p.font, Width(rect), Height(rect));
             if (layout) {
                 p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg),
@@ -87,11 +75,11 @@ struct Label : Widget {
             }
         }
         IDWriteTextFormat *fmt = FormatOf(*p.font, role);
-        if (wrap) p.TextWrapped(text, rect, fmt, fg, false, true);
-        else      p.Text(text, rect, fmt, fg);
+        if (wrap) p.TextWrapped(GetText(), rect, fmt, fg, false, true);
+        else      p.Text(GetText(), rect, fmt, fg);
     }
 
-    const wchar_t *AccessibleName() const override { return text.empty() ? nullptr : text.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
     int AccessibleType() const override { return UIA_TextControlTypeId; }
 
     // **Words are not something the pointer can act on.** A line of text is a widget because the
@@ -107,7 +95,7 @@ protected:
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
         IDWriteTextFormat *format = FormatOf(fonts, role);
         if (!fonts.dw || !format ||
-            FAILED(fonts.dw->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+            FAILED(fonts.dw->CreateTextLayout(GetText().c_str(), static_cast<UINT32>(GetText().size()),
                                               format, width, height, layout.GetAddressOf())))
             return {};
         layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -132,11 +120,19 @@ protected:
 // are fields because this is the one widget whose spacing belongs to it rather than to the layout
 // around it -- a page that wants its headings tighter says so on the heading.
 struct Heading : Widget {
-    std::wstring text;
+private:
+    detail::ControlText text_;
+public:
+    const std::wstring &GetText() const { return text_.Get(LanguageContext()); }
+    void SetText(micula::Text value) {
+        text_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     float band = Spec{}.headingTop;   // above the line, empty
     float line = Spec{}.headingH;     // the line's own height
 
-    explicit Heading(std::wstring s) : text(std::move(s)) {}
+    explicit Heading(micula::Text s) : text_(std::move(s)) {}
 
     micula::Want Measure(const Room &) const override {
         return micula::Want(Axis::Fill(), Axis::Content(band + line));
@@ -147,7 +143,7 @@ struct Heading : Widget {
         // being a line of its own, and at the subtitle size it outweighed the card titles it was
         // grouping -- twice the measured weight of those words reads as the heading of a *page*,
         // which is what `PageTitle` is.
-        p.Text(text, { rect.left, rect.top + band, rect.right, rect.top + band + line },
+        p.Text(GetText(), { rect.left, rect.top + band, rect.right, rect.top + band + line },
                p.font->bodyStrong, p.pal->textPrimary);
     }
 
@@ -155,7 +151,7 @@ struct Heading : Widget {
     // past a label. See Label::Covers.
     bool Covers(float, float) const override { return false; }
 
-    const wchar_t *AccessibleName() const override { return text.empty() ? nullptr : text.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
     int AccessibleType() const override { return UIA_TextControlTypeId; }
 };
 
@@ -170,25 +166,33 @@ struct Heading : Widget {
 //     page->Add(new Card(...));                  // rows, gap 4 apart
 //     page->Add(new Heading(L"Advanced"));
 struct PageTitle : Widget {
-    std::wstring text;
+private:
+    detail::ControlText text_;
+public:
+    const std::wstring &GetText() const { return text_.Get(LanguageContext()); }
+    void SetText(micula::Text value) {
+        text_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     float band = 8.0f;    // above the line, empty
     float line = 44.0f;   // the line's own height
 
-    explicit PageTitle(std::wstring s) : text(std::move(s)) {}
+    explicit PageTitle(micula::Text s) : text_(std::move(s)) {}
 
     micula::Want Measure(const Room &) const override {
         return micula::Want(Axis::Fill(), Axis::Content(band + line));
     }
 
     void Paint(const Painter &p) override {
-        p.Text(text, { rect.left, rect.top + band, rect.right, rect.top + band + line }, p.font->title,
+        p.Text(GetText(), { rect.left, rect.top + band, rect.right, rect.top + band + line }, p.font->title,
                p.pal->textPrimary);
     }
 
     // Its own margin and a line of words, like a heading. See Label::Covers.
     bool Covers(float, float) const override { return false; }
 
-    const wchar_t *AccessibleName() const override { return text.empty() ? nullptr : text.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
     int AccessibleType() const override { return UIA_TextControlTypeId; }
 };
 

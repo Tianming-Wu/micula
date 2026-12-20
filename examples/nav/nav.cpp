@@ -148,7 +148,7 @@ void PanePage(ScrollView *sheet) {
                           L"Room for the pane, or the pane over the page");
     style->Set(new Segmented({ kStyles[0], kStyles[1], kStyles[2], kStyles[3] }, paneStyle,
                              [](int i) { paneStyle = i; Apply(); }))
-        ->tips = L"Fixed keeps the pane in the layout; Peek slides it over the page";
+        ->SetTips(L"Fixed keeps the pane in the layout; Peek slides it over the page");
 
     // **A menu on the card**, which is a right-click anywhere on it -- on its label as much as on the
     // switch, because a click on a card's label is a click on the card. The rows are the page's state read
@@ -220,7 +220,7 @@ void PanePage(ScrollView *sheet) {
             paneOpen = v;
             if (nav) nav->pane->SetOpen(v);
         }))
-        ->tips = L"What the pane's own button does, asked for from the page instead";
+        ->SetTips(L"What the pane's own button does, asked for from the page instead");
 
     Setting(sheet, glyph::kBusy, L"Animate the width",
             L"Off, the pane arrives in one frame -- which is what a pane that is part of the layout "
@@ -256,7 +256,7 @@ void PanePage(ScrollView *sheet) {
     width->Set(new Slider(paneOpenW, 160.0f, 400.0f, 20.0f, [](float v) {
         paneOpenW = v;
         Apply();
-    }))->tips = L"WinUI's OpenPaneLength: the room the page keeps for the pane";
+    }))->SetTips(L"WinUI's OpenPaneLength: the room the page keeps for the pane");
     // The value the card shows is the state, read when it is painted: the slider's own `value` is the
     // number it holds, and a card's is a string to draw beside the control.
     width->value = [] { return Dip(paneOpenW); };
