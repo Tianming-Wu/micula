@@ -269,6 +269,7 @@ class TextOptions {
     mutable detail::LanguageRef language_;
     mutable std::vector<std::wstring> resolved_;
 public:
+    size_t Size() const { return source_.size(); }
     TextOptions(std::initializer_list<Text> items) : source_(items) {}
     TextOptions(std::vector<Text> items) : source_(std::move(items)) {}
     TextOptions(std::vector<std::wstring> items) {

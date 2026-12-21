@@ -185,6 +185,21 @@ public:
     DropDown(TextOptions opts, int sel, std::function<void(int)> f)
         : options_(std::move(opts)), selected(sel), onChange(std::move(f)) {}
 
+    // Replacing the model is silent, even if the old index no longer fits.
+    void SetOptions(TextOptions opts) { SetOptions(std::move(opts), selected); }
+    void SetOptions(TextOptions opts, int index) {
+        // A fading list would paint the new labels in the old panel geometry.
+        if (flyout) {
+            flyout->arrive.Set(0.0f);
+            flyout->Close();
+        }
+        typed.clear();
+        options_ = std::move(opts);
+        selected = options_.Size() == 0 ? -1 : std::clamp(index, 0, int(options_.Size()) - 1);
+        InvalidateLayout();
+        Invalidate();
+    }
+
     // A control's own row is one control tall, so that the panel which opens over it lines a row up
     // with it exactly.
     float RowH() const { return metric::kControlH; }

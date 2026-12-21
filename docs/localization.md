@@ -46,7 +46,7 @@ To use just the framework's Chinese strings with no application catalog, call
 | TreeNode text and tooltip | GetText(), GetTips() | SetText(value), SetTips(value) |
 | Widget tips and accessibleName | GetTips(), GetAccessibleName() | SetTips(value), SetAccessibleName(value) |
 | TabStrip At(i).title | TitleAt(i) | SetTab(i, item) |
-| DropDown and Segmented options | Options() | Pass TextOptions to the constructor |
+| DropDown and Segmented options | Options() | SetOptions(items) or SetOptions(items, index) |
 | ShortcutDialog diagnostic | Diagnostic() | Supply ShortcutRules::validate |
 
 A Card value callback can return Text, including a parameterized message.

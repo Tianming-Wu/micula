@@ -154,6 +154,16 @@ int main() {
     CHECK(app.SetLanguage("en-US"));
     CHECK(label->GetText() == L"fixed" && title->GetText() == L"Settings");
     CHECK(dialog->candidate.Encode() == key && dialog->GetTitle() == L"Shortcut");
+    drop->SetOptions(std::vector<std::wstring>{L"fixed"});
+    CHECK(drop->Options()[0] == L"fixed");
+    drop->SetOptions(TextOptions("ui.options"_tr, 2), 1);
+    seg->SetOptions({L"fixed", "ui.count"_tr(4)}, 1);
+    CHECK(drop->AccessibleValue(display) && display == L"Two");
+    CHECK(seg->Options()[1] == L"Selected 4");
+    CHECK(app.SetLanguage("zh-CN"));
+    CHECK(drop->selected == 1 && drop->AccessibleValue(display) && display == L"二");
+    CHECK(seg->selected == 1 && seg->Options()[0] == L"fixed" && seg->Options()[1] == L"已选择 4 项");
+    CHECK(app.SetLanguage("en-US"));
     auto *watch = panel->Add(new Observer);
     watch->visible = false;
     const int changes = first.changes;

@@ -44,6 +44,18 @@ public:
         : options_(std::move(opts)), selected(sel), onChange(std::move(f)),
           pillPos((float)sel), pillLag((float)sel) {}
 
+    // Replacing the model is silent, even if the old index no longer fits.
+    void SetOptions(TextOptions opts) { SetOptions(std::move(opts), selected); }
+    void SetOptions(TextOptions opts, int index) {
+        options_ = std::move(opts);
+        selected = options_.Size() == 0 ? -1 : std::clamp(index, 0, int(options_.Size()) - 1);
+        dragging = false;
+        pillPos.Set(float(selected));
+        pillLag = float(selected);
+        InvalidateLayout();
+        Invalidate();
+    }
+
     bool Focusable() const override { return true; }
     // The hovered cell follows the pointer across the control, and a drag follows it out of
     // the control altogether, so the window has to keep repainting either way.
@@ -173,6 +185,7 @@ public:
         const int hot = hover ? IndexAtX(Cursor().x) : -1;
         p.FillRound(rect, metric::kRadiusControl, c.controlBg);
         p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
+        if (options_.Size() == 0) return;
         // The hover fill goes under the indicator, so a block on its way to a cell the
         // pointer is already on is not covered by that cell's own highlight.
         if (hot >= 0 && enabled) {
