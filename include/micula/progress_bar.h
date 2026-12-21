@@ -59,7 +59,9 @@ struct ProgressBar : Widget {
     // Self-driving, because the alternative was a page remembering to advance it: the
     // indeterminate bar's sweep was a field nothing ever wrote, so the segment sat
     // still at the left-hand end wherever one was used.
-    bool Animating() const override { return Widget::Animating() || indeterminate; }
+    bool Animating() const override {
+        return Widget::Animating() || (indeterminate && ContinuousAnimation(Width(rect), 3.f));
+    }
 
     // A progress bar to a screen reader: a progress bar, and its percentage unless it is the
     // indeterminate one. A bar that is not reporting progress has no number to report, and 0% is a

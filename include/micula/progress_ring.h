@@ -84,7 +84,10 @@ struct ProgressRing : Widget {
 
     // Self-driving, like the indeterminate bar and for the same reason: a ring that has to be told
     // to advance is a ring that sits still wherever a page forgets.
-    bool Animating() const override { return Widget::Animating() || indeterminate; }
+    bool Animating() const override {
+        const float d = (std::min)(Width(rect), Height(rect));
+        return Widget::Animating() || (indeterminate && ContinuousAnimation(d, d));
+    }
 
     // Where in the cycle *now* is, in seconds -- read from the clock rather than counted across
     // frames. See ProgressBar::Cycle: a control is rebuilt for all sorts of reasons, and a phase

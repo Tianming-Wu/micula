@@ -69,13 +69,19 @@ struct Label : Widget {
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
         IDWriteTextFormat *fmt = FormatOf(*f, role);
-        if (wrap)
-            return micula::Want(Axis::Fill(),
-                                Axis::Content(f->WrappedHeight(fmt, text, room.width)));
-        return micula::Want(Axis::Content(f->Measure(fmt, text)), Axis::Fixed(room.spec->labelH));
+        // Public fields can be assigned directly. Compare the inputs even if SetText was bypassed.
+        const float width = wrap ? room.width : 0;
+        if (last_.format != fmt || last_.generation != f->formatGeneration || last_.wrap != wrap ||
+            last_.width != width || last_.text != text) {
+            last_ = {fmt, f->formatGeneration, wrap, width,
+                     wrap ? f->WrappedHeight(fmt, text, width) : f->Measure(fmt, text), text};
+        }
+        if (wrap) return micula::Want(Axis::Fill(), Axis::Content(last_.size));
+        return micula::Want(Axis::Content(last_.size), Axis::Fixed(room.spec->labelH));
     }
 
     void Paint(const Painter &p) override {
+        if ((wrap || align != TextAlign::Left) && !p.IntersectsClip(rect)) return;
         const D2D1_COLOR_F fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
         if (align != TextAlign::Left) {
             if (text.empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
@@ -100,6 +106,16 @@ struct Label : Widget {
     // the page that the focus rule hears about. What is behind it is not covered up either -- see
     // Widget::Covers -- so a label over something is not in that thing's way.
     bool Covers(float, float) const override { return false; }
+
+private:
+    struct Measurement {
+        IDWriteTextFormat *format = nullptr;
+        unsigned generation = 0;
+        bool wrap = false;
+        float width = 0, size = 0;
+        std::wstring text;
+    };
+    mutable Measurement last_;
 
 protected:
     Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width,

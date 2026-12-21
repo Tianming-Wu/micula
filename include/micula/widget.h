@@ -365,6 +365,8 @@ struct Widget {
     //
     // The walk down is a big OR and is written as one: a layout that is gliding has already answered
     // for everything under it, so there is nothing to find by descending.
+    // A continuous animation confined to this widget's drawn box.
+    bool ContinuousAnimation(float width, float height) const;
     virtual bool Animating() const {
         if (hoverT != Want(hover) || pressT != Want(PressedVisual()) || focusT != Want(focus))
             return true;
@@ -678,6 +680,7 @@ inline bool Layout::Glide(float dt) {
             w->OnGeometryChanged();
             continue;
         }
+        if (dt > 0 && SameRect(w->drawn, w->rect)) continue;
         if (!Animations()) {
             w->drawn = w->rect;
             w->OnGeometryChanged();

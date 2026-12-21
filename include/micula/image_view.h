@@ -39,7 +39,7 @@ struct ImageView : Widget {
         const float width = rect.right - rect.left;
         const float height = rect.bottom - rect.top;
         auto *owner = surface();
-        if (!owner || p.rt != owner->dc || width <= 0 || height <= 0) return;
+        if (!owner || p.rt != owner->dc || width <= 0 || height <= 0 || !p.IntersectsClip(rect)) return;
 
         auto *bitmap = pixels_ ? owner->Image(pixels_)
                                : owner->Image(path_, maxDecodeWidth_, maxDecodeHeight_);

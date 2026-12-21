@@ -22,7 +22,14 @@ their first frame.
 
 Each Windows surface holds up to 128 image entries by default, including failed
 file loads. `SetImageCacheLimit(n)` adjusts the entry limit (minimum one) and
-evicts the least recently used entries first. Use both decode limits to bound
+evicts the least recently used entries first. During painting, if every slot
+has already been used in the current frame, additional images share a single
+overflow slot within the limit. This keeps a repeated scan from evicting every
+image needed by the next frame. For example, with 140 distinct images drawn in
+the same order and the default limit, 127 remain reusable and 13 need loading
+on each subsequent pass. Set a higher limit if memory permits and all 140 images
+are routinely visible. ImageView skips lookup outside its ancestor clips.
+Use both decode limits to bound
 thumbnail dimensions. `InvalidateImage(path)` drops all cached sizes for that
 exact path. Call it on the UI thread after replacing a file or to retry a failed
 load. A bitmap returned by `Surface::Image` is borrowed until eviction,

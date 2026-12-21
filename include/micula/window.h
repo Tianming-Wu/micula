@@ -451,6 +451,17 @@ struct Painter {
     const Fonts   *font = nullptr;
     const Palette *pal  = nullptr;
 
+    // Ancestor clips in surface DIPs. A custom transform may rotate or scale the drawing.
+    RectF clipBounds = D2D1::InfiniteRect();
+    bool IntersectsClip(const RectF &r) const {
+        if (clipBounds.top == D2D1::InfiniteRect().top && clipBounds.left == D2D1::InfiniteRect().left)
+            return true;
+        const auto m = Save();
+        if (m._11 != 1 || m._22 != 1 || m._12 != 0 || m._21 != 0) return true;
+        return r.right + m._31 >= clipBounds.left && r.left + m._31 <= clipBounds.right &&
+               r.bottom + m._32 >= clipBounds.top && r.top + m._32 <= clipBounds.bottom;
+    }
+
     D2D1::Matrix3x2F Save() const { D2D1::Matrix3x2F m; rt->GetTransform(&m); return m; }
     void Restore(const D2D1_MATRIX_3X2_F &m) const { rt->SetTransform(m); }
     void PushClip(const RectF &r) const { rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
@@ -650,7 +661,7 @@ public:
     // of layout fault to see in a screenshot.
     void Text(const std::wstring &s, const D2D1_RECT_F &r, IDWriteTextFormat *fmt,
               const D2D1_COLOR_F &c) const {
-        if (s.empty()) return;
+        if (s.empty() || !IntersectsClip(r)) return;
         rt->DrawText(s.c_str(), (UINT32)s.size(), fmt, r, Brush(c),
                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -1011,6 +1022,7 @@ struct Surface {
     std::map<ImageKey, ImageEntry> images;
     std::size_t imageCacheLimit = 128;
     std::uint64_t imageCacheClock = 0;
+    std::uint64_t imageFrameStart = UINT64_MAX;
     void TrimImageCache(std::size_t limit);
     HRESULT lastImageResult = S_OK;
     ID2D1Bitmap1 *CachedImage(ImageKey key);
@@ -1024,6 +1036,7 @@ struct Surface {
     // because an arrangement is one walk from the root -- a widget whose parent has not been arranged
     // has no rectangle whose subtree could be arranged on its own.
     bool layoutDirty = true;
+    bool scrollPending = false;
     bool layerCleanupPending = false;
 
     // **How many times this surface's device-tied resources have been thrown away.** A widget that keeps
@@ -1043,6 +1056,19 @@ struct Surface {
     // True while the frame loop is the thing running, rather than GetMessage. Read by a page that needs
     // to know whether a value it was handed should animate or land when it lays itself out.
     bool animOn = false;
+    // Limit presentation only on consecutive frames driven by the same bounded animations.
+    bool fullPaint = true;
+    RectF *animationProbe = nullptr;
+    RectF previousAnimationBounds{};
+
+    RectF AnimationBounds() {
+        RectF region{};
+        if (!animOn || AnimationWanted() || localDrag || layerCleanupPending) return region;
+        animationProbe = &region;
+        const bool other = Animating();
+        animationProbe = nullptr;
+        return other ? RectF{} : region;
+    }
     bool alive = true;
 
     float scale() const { return dpi / 96.0f; }
@@ -1071,7 +1097,7 @@ struct Surface {
     // all. A surface nobody can see wants none -- which is why an animation in a minimised window
     // costs nothing, and why scrolling a control out of the viewport stops the frames it was using.
     bool WantsFrame() const {
-        return Visible() && (layoutDirty || layerCleanupPending || Animating() || AnimationWanted());
+        return Visible() && (layoutDirty || scrollPending || layerCleanupPending || Animating() || AnimationWanted());
     }
 
     // ---- input ------------------------------------------------------------------------------------
@@ -1448,7 +1474,10 @@ struct Surface {
     // *is* animating, invalidating as well buys nothing and costs a frame: the region it sets is handed
     // back by the next PeekMessage as a WM_PAINT, which draws the surface a second time in the same
     // frame, from the state before the tick. See `Paint` and the WM_PAINT case.
-    void Invalidate() { if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE); }
+    void Invalidate() {
+        fullPaint = true;
+        if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE);
+    }
 
     // ---- the tree -----------------------------------------------------------------------------------
     //
@@ -1466,6 +1495,7 @@ struct Surface {
     // Client space above the content overlays, for a surface whose root also draws the caption.
     virtual float PopupTopInset() const { return 0.0f; }
     void ArrangeTree() {
+        fullPaint = true;
         layoutDirty = false;
         if (!content) return;
         const D2D1_RECT_F box = RootBox();
@@ -1493,6 +1523,7 @@ struct Surface {
     // buttons and weighs them when the loop asks whether anything is moving -- which is what the
     // virtuals below are for, and all they are for.
     void Frame() {
+        scrollPending = false;
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         float dt = (float)((double)(now.QuadPart - qpcLast.QuadPart) /
@@ -2224,6 +2255,8 @@ inline bool Surface::CreateSizedResources() {
 }
 
 inline void Surface::ReleaseSizedResources() {
+    fullPaint = true;
+    previousAnimationBounds = {};
     if (dc) dc->SetTarget(nullptr);
     if (target) { target->Release(); target = nullptr; }
 }
@@ -2358,7 +2391,7 @@ inline ID2D1PathGeometry *ChildRegionMask(const Painter &p, const std::vector<Re
     return path;
 }
 
-inline void PaintTree(const Painter &p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
+inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
                       bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
     if ((!w->visible && !paintHiddenRoot) || w == skip) return;
     const D2D1_RECT_F where = w->VisualBounds();
@@ -2397,6 +2430,19 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy, const Wid
     // sliding list drawn past the panel's edge, and the row at the other edge cut off. See
     // Widget::Clips.
     const bool clips = w->Clips();
+    if (clips) {
+        const auto box = w->ClipBox();
+        auto &clip = p.clipBounds;
+        clip.left = (std::max)(clip.left, box.left + ox + mx);
+        clip.top = (std::max)(clip.top, box.top + oy + my);
+        clip.right = (std::min)(clip.right, box.right + ox + mx);
+        clip.bottom = (std::min)(clip.bottom, box.bottom + oy + my);
+        if (clip.right <= clip.left || clip.bottom <= clip.top) {
+            if (fading) p.rt->PopLayer();
+            p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            return;
+        }
+    }
     ID2D1PathGeometry *mask = nullptr;
     if (clips) {
         const Corners radii = w->ClipCorners();
@@ -2546,6 +2592,19 @@ inline bool Surface::PresentDragFeedback(DragSession &session) {
 // while something is moving, and from a subclass's WM_PAINT when nothing is -- which is why the
 // arrangement is asked for again here: the loop is what normally arranges, and in that case there is
 // no loop. Idempotent either way: a paint that follows a frame finds the flag already clear.
+inline bool Widget::ContinuousAnimation(float width, float height) const {
+    auto *owner = surface();
+    if (!owner || !owner->animationProbe) return true;
+    auto &region = *owner->animationProbe;
+    const auto at = owner->DrawnBox(this);
+    auto box = Rect(at.left + (Width(rect) - width) * .5f, at.top + (Height(rect) - height) * .5f, width, height);
+    if (Width(region) <= 0) region = box;
+    else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
+                    (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    // Continue the normal animation walk to detect any unbounded animation.
+    return false;
+}
+
 inline void Surface::Paint() {
     if (!CreateDevice() || !target) {
         OnRenderFailure("CreateDevice", E_FAIL);
@@ -2566,7 +2625,26 @@ inline void Surface::Paint() {
     const bool onDesktop = drag && PresentDragOverlay(*drag, lifted, opacity);
     const bool feedbackOnDesktop = drag && PresentDragFeedback(*drag);
 
+    const auto bounds = AnimationBounds();
+    RECT dirty{};
+    bool partial = !fullPaint && Width(bounds) > 0 && Height(bounds) > 0 &&
+                   SameRect(bounds, previousAnimationBounds);
+    previousAnimationBounds = bounds;
+    fullPaint = false;
+    if (partial) {
+        const auto pixels = target->GetPixelSize();
+        const float s = scale();
+        dirty = { (std::max)(0L, LONG(std::floor(bounds.left * s)) - 2),
+                  (std::max)(0L, LONG(std::floor(bounds.top * s)) - 2),
+                  (std::min)(LONG(pixels.width), LONG(std::ceil(bounds.right * s)) + 2),
+                  (std::min)(LONG(pixels.height), LONG(std::ceil(bounds.bottom * s)) + 2) };
+        partial = dirty.right > dirty.left && dirty.bottom > dirty.top;
+        if (partial) p.clipBounds = {dirty.left / s, dirty.top / s, dirty.right / s, dirty.bottom / s};
+    }
+    imageFrameStart = imageCacheClock;
     dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (partial) p.PushClip(p.clipBounds);
     // Transparent when the material is there, opaque when it is not. This one call is the difference
     // between a Mica window and a grey one. See `Backdrop`.
     dc->Clear(Backdrop());
@@ -2585,11 +2663,20 @@ inline void Surface::Paint() {
         if (!feedbackOnDesktop && drag->source.feedback) drag->source.feedback(p, drag->position);
     }
     PaintFurniture(p);
+    if (partial) p.PopClip();
+    imageFrameStart = UINT64_MAX;
     const HRESULT hr = dc->EndDraw();
     if (SUCCEEDED(hr)) {
-        const auto present = swap->Present(1, 0);
+        DXGI_PRESENT_PARAMETERS params{};
+        params.DirtyRectsCount = 1;
+        params.pDirtyRects = &dirty;
+        const auto present = partial ? swap->Present1(1, 0, &params) : swap->Present(1, 0);
+        if (present != S_OK) fullPaint = true;
         if (FAILED(present)) OnRenderFailure("Present", present);
-    } else OnRenderFailure("EndDraw", hr);
+    } else {
+        fullPaint = true;
+        OnRenderFailure("EndDraw", hr);
+    }
 
     // The GPU went away -- a driver update, a remote session, a virtual display driver
     // being removed. Everything device-bound is thrown away and rebuilt on the next
@@ -2834,7 +2921,15 @@ inline ID2D1Bitmap1 *Surface::CachedImage(ImageKey key) {
                                            pixels->bytes.data(), pixels->width * 4, &props, &bitmap);
         if (FAILED(lastImageResult)) return nullptr;
     }
-    TrimImageCache(imageCacheLimit - 1);
+    if (images.size() >= imageCacheLimit) {
+        auto age = [](const auto &a, const auto &b) { return a.second.lastUsed < b.second.lastUsed; };
+        auto victim = std::min_element(images.begin(), images.end(), age);
+        // Once every entry has been drawn this frame, reuse one overflow slot. Evicting
+        // the oldest would invalidate the first image needed on the next identical pass.
+        if (victim->second.lastUsed > imageFrameStart)
+            victim = std::max_element(images.begin(), images.end(), age);
+        images.erase(victim);
+    }
     auto entry = images.emplace(std::move(key), ImageEntry{std::move(bitmap), ++imageCacheClock});
     return entry.first->second.bitmap.Get();
 }
@@ -5000,6 +5095,7 @@ inline bool App::Moving() {
         // A surface that is not moving still has to keep its own flag honest: false means its
         // Invalidate() sets an update region and its WM_PAINT does the drawing, which is how a
         // surface that is not animating is meant to be repainted.
+        if (!on) w->previousAnimationBounds = {};
         w->animOn = on;
         if (on) any = true;
     }
@@ -7104,6 +7200,7 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // to happen or the window shows the size it had when the drag started.
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
+        self->fullPaint = true;
         if (!self->animOn || self->inSizeMove || self->oleDragOver) self->Paint();
         EndPaint(h, &ps);
         return 0;
