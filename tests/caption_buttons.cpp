@@ -17,11 +17,25 @@ struct TestWindow : Window {
     const wchar_t *Title() const override { return L"Caption buttons"; }
 };
 
+// Catch even a transient activation during Create, without disturbing the foreground app.
+static bool activationRequested = false;
+static LRESULT CALLBACK CheckActivation(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) {
+        activationRequested = true;
+        return 1;
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
 int main() {
     TestWindow window;
     window.showCommand = SW_HIDE;
+    const auto hook = SetWindowsHookExW(WH_CBT, CheckActivation, nullptr, GetCurrentThreadId());
+    Require(hook != nullptr, "install thread activation check");
     Require(window.Create(400, 200, true, nullptr), "create hidden window");
+    Require(UnhookWindowsHookEx(hook), "remove thread activation check");
     const HWND hwnd = window.hwnd;
+    Require(!activationRequested && !IsWindowVisible(hwnd), "hidden creation never activates or shows");
     const auto slot = [&](int fromRight, float width = kCaptionBtnW) {
         return POINT{ static_cast<LONG>((window.ClientW() - (fromRight + 0.5f) * width)
                                         * window.scale()),
@@ -138,9 +152,7 @@ int main() {
 
     window.SetCompactCaptionButtons(false);
     window.SetCaptionButtons(Window::DefaultCaptionButtons());
-    const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    // Exercise visible-window transitions with manual ticks and without showing a window.
-    SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_VISIBLE);
+    window.animateCaptionWhenHidden = true;
     Animations(true);
     window.SetCompactCaptionButtons(true);
     Require(window.Animating() && hit(0, 80) == HTCLOSE,
@@ -170,6 +182,6 @@ int main() {
     window.SetCompactCaptionButtons(true);
     Require(hit(0, 80) == HTMAXBUTTON && !window.Animating(),
             "reduced motion applies the final hit geometry immediately");
-    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    Require(!IsWindowVisible(hwnd) && !window.WantsFrame(), "manual ticks keep the window offscreen");
     DestroyWindow(hwnd);
 }

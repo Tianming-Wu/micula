@@ -1726,6 +1726,10 @@ public:
     // (SetWindowPos with SWP_SHOWWINDOW | SWP_NOACTIVATE). SW_SHOW activates, and the
     // window that had the foreground loses it even when the activation is refused.
     int showCommand = SW_SHOW;
+    // Offscreen renderers can drive caption transitions with Tick(). Hidden windows
+    // still request no frames from App, and reduced motion still takes precedence.
+    bool animateCaptionWhenHidden = false;
+    bool AnimateCaption() const { return Animations() && (animateCaptionWhenHidden || Visible()); }
     // How much of the window is not client area, in pixels: the resize border on the
     // left, right and bottom. Read from the window rather than computed, because the
     // caption is client area here and no system metric describes that frame.
@@ -1973,7 +1977,7 @@ public:
     void SetCaptionHeight(float height) {
         if (!std::isfinite(height)) return;
         height = (std::max)(kCaptionH, height);
-        if (Animations() && Visible()) captionHeight_.To(height);
+        if (AnimateCaption()) captionHeight_.To(height);
         else {
             captionHeight_.Set(height);
             layoutDirty = true;
@@ -2957,7 +2961,7 @@ inline void Window::SetCaptionButtons(std::vector<CaptionButton> buttons) {
             return a.role == b.role && a.visible == b.visible && a.size == b.size &&
                    CaptionButtonGap(a) == CaptionButtonGap(b);
         });
-    const bool animate = sameSlots && Animations() && Visible();
+    const bool animate = sameSlots && AnimateCaption();
     auto fades = sameSlots ? captionMotion : std::vector<CaptionButtonMotion>(buttons.size());
     if (!animate) {
         for (size_t i = 0; i < buttons.size(); ++i)
@@ -2978,7 +2982,7 @@ inline void Window::SetCompactCaptionButtons(bool compact) {
     compactCaptionButtons = compact;
     if (captionBody_) layoutDirty = true;
     const float width = compact ? kCaptionH : kCaptionBtnW;
-    if (Animations() && Visible()) captionWidth.To(width);
+    if (AnimateCaption()) captionWidth.To(width);
     else {
         captionWidth.Set(width);
         captionHot = -1;
@@ -4826,7 +4830,8 @@ inline bool Window::Create(int dipW, int dipH, bool canResize, HICON icon) {
     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
-    SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
+    // Positioning a hidden HWND can still activate it. Leave activation to ShowWindow.
+    SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 
     ApplyThemeToFrame();
     // A page has already built its tree by the time it gets here -- Add forwards to the root widget

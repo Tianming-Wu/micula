@@ -55,7 +55,9 @@ int main(int argc, char **argv){
         } window;
         Check(!window.PrepareImage(path) && window.LastImageResult()==E_PENDING,
               "prepare requires a window");
+        window.showCommand = SW_HIDE;
         Check(window.Create(100,100,false,nullptr),"create preload window");
+        Check(!IsWindowVisible(window.hwnd),"preload stays offscreen");
         if (!window.dc)
             Check(!window.Image(path,0) && window.LastImageResult()==E_PENDING,
                   "normal lookup before context creation");
