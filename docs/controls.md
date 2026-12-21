@@ -292,6 +292,10 @@ still default to an inset.
 Segmented(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
 ```
 
+`SetOptions(items)` keeps the selected index. Pass `SetOptions(items, index)` to choose
+a new one. The index is clamped to the new range, or set to -1 for an empty list.
+Replacing options does not call `onChange`. The indicator moves into place immediately.
+
 | Member | Description |
 |---|---|
 | `std::vector<std::wstring> options` | A few short labels. `rect` is divided equally between them. |
@@ -342,6 +346,10 @@ activation, which ends it there rather than leaving it hanging.
 ```cpp
 DropDown(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
 ```
+
+`SetOptions(items)` keeps the selected index. Pass `SetOptions(items, index)` to choose
+a new one. The index is clamped to the new range, or set to -1 for an empty list.
+Replacing options does not call `onChange`. An open list closes. Icons stay indexed by position.
 
 | Member | Description |
 |---|---|

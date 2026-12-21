@@ -1,4 +1,5 @@
 #include <micula/drop_down.h>
+#include <micula/segmented.h>
 #include <micula/view.h>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,37 @@ struct Fixture {
 };
 int main(){
     Animations(true);
+    {
+        Fixture f(400, 50, 5, 3);
+        f.Rest();
+        int changes = 0;
+        auto &dd = *f.dd;
+        dd.onChange = [&](int) { ++changes; };
+        dd.typed = L"O";
+        auto *old = dd.flyout;
+        dd.SetOptions({L"A", L"B"});
+        Check(!dd.open && !dd.flyout && old->HasLeft() && dd.typed.empty(), "retire old options immediately");
+        std::wstring value;
+        Check(dd.selected == 1 && dd.AccessibleValue(value) && value == L"B", "clamp shorter list");
+        dd.SetOpen(true);
+        Check(dd.list && dd.list->Count() == 2, "reopen with new rows");
+        dd.SetOptions({});
+        dd.SetOpen(true);
+        Check(!dd.open && dd.selected == -1 && !dd.AccessibleValue(value), "empty dropdown");
+        dd.SetOptions({L"A", L"B"}, 1);
+        dd.SetOptions({L"C", L"D", L"E"});
+        Check(dd.selected == 1 && dd.AccessibleValue(value) && value == L"D", "keep current index");
+        Segmented seg({L"A", L"B", L"C"}, 2, [&](int) { ++changes; });
+        seg.dragging = true;
+        seg.SetOptions({L"Short"});
+        Check(!seg.dragging && seg.selected == 0 && seg.pillPos.value == 0 && seg.pillLag == 0, "reset indicator");
+        seg.SetOptions({});
+        Check(seg.selected == -1 && !seg.OnKey(VK_LEFT) && seg.AccessibleSelection().empty(), "empty segments");
+        seg.SetOptions({L"Left", L"Right"}, 1);
+        Widget::Item item{};
+        Check(seg.AccessibleItem(1, item) && item.selected && std::wstring(item.name) == L"Right", "replace segments");
+        Check(!changes, "model replacement is silent");
+    }
     // Fractional space on both sides must not be combined into another row.
     for(float height:{400.f,413.f,600.f})for(float y:{9.f,87.f,159.f,251.f}){
         if(y+32>height-8)continue;

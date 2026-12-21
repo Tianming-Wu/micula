@@ -41,6 +41,18 @@ struct Segmented : Widget {
         : options(std::move(opts)), selected(sel), onChange(std::move(f)),
           pillPos((float)sel), pillLag((float)sel) {}
 
+    // Replacing the model is silent, even if the old index no longer fits.
+    void SetOptions(std::vector<std::wstring> opts) { SetOptions(std::move(opts), selected); }
+    void SetOptions(std::vector<std::wstring> opts, int index) {
+        options = std::move(opts);
+        selected = options.empty() ? -1 : std::clamp(index, 0, int(options.size()) - 1);
+        dragging = false;
+        pillPos.Set(float(selected));
+        pillLag = float(selected);
+        InvalidateLayout();
+        Invalidate();
+    }
+
     bool Focusable() const override { return true; }
     // The hovered cell follows the pointer across the control, and a drag follows it out of
     // the control altogether, so the window has to keep repainting either way.
@@ -170,6 +182,7 @@ struct Segmented : Widget {
         const int hot = hover ? IndexAtX(Cursor().x) : -1;
         p.FillRound(rect, metric::kRadiusControl, c.controlBg);
         p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
+        if (options.empty()) return;
         // The hover fill goes under the indicator, so a block on its way to a cell the
         // pointer is already on is not covered by that cell's own highlight.
         if (hot >= 0 && enabled) {
