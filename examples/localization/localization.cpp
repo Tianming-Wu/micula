@@ -22,7 +22,7 @@ struct Demo : Window {
         layout->padY = 20;
         SetLayout(layout);
         Add(new PageTitle("demo.title"_tr));
-        Add(new DropDown({L"English", L"简体中文"}, 0, [&loop](int i) {
+        Add(new DropDown({L"English", L"简体中文"}, loop.LanguageTag() == "zh-CN" ? 1 : 0, [&loop](int i) {
             loop.SetLanguage(i ? "zh-CN" : "en-US");
         }));
         Add(new Label("demo.hint"_tr))->wrap = true;
@@ -47,9 +47,9 @@ struct Demo : Window {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
     micula::App app;
-    app.AddLanguage("en-US", {english, {}, english});
-    app.AddLanguage("zh-CN", {chinese, micula::lang::zh_CN, english, "zh-CN"});
-    app.SetLanguage("en-US");
+    app.AddLanguage("en-US", english);
+    app.AddLanguage("zh-CN", chinese, micula::lang::zh_CN);
+    app.UseSystemLanguage();
     Demo window;
     window.Build(app);
     app.Add(window);

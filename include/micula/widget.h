@@ -66,15 +66,17 @@ enum class DropAction : DWORD;
 
 struct Widget {
     Widget() = default;
-    void SetLanguage(Language language) {
-        language_ = std::make_shared<Language>(std::move(language));
-        InvalidateLayout();
-        Invalidate();
-    }
-    void InheritLanguage() { language_.reset(); InvalidateLayout(); Invalidate(); }
+    void SetLanguage(Language language);
+    void InheritLanguage();
     const detail::LanguageRef &LanguageContext() const;
+    // Override to discard custom language-dependent caches. The framework visits
+    // descendants itself, including hidden pages, stopping at explicit overrides.
+    virtual void OnLanguageChanged() {}
 private:
+    friend struct Surface;
     detail::LanguageRef language_;
+    void ChangeLanguage(detail::LanguageRef next);
+    void NotifyLanguage(detail::LanguageRef current);
 public:
     virtual ~Widget() {}
 

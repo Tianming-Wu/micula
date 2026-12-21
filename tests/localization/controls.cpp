@@ -14,11 +14,67 @@ constexpr TranslationEntry zh[] = {
     {"ui.options", L"一\0二"}, {"ui.title", L"设置"}, {"ui.count", L"已选择 {0} 项"}, {"micula.common.save", L"确定"}
 };
 
+struct Region {};
+std::wstring FormatArgument(Region, const Language &language) {
+    return {language.locale.begin(), language.locale.end()};
+}
+
+struct Observer : View {
+    int calls = 0;
+    std::wstring title;
+    std::function<void()> action;
+    void OnLanguageChanged() override {
+        ++calls;
+        auto language = LanguageContext();
+        title = language ? Text("ui.title"_tr).Resolve(*language) : L"";
+        if (action) action();
+    }
+};
+
 int main() {
     struct TestWindow : Window {
         const wchar_t *ClassName() const override { return L"LocalizationTest"; }
         const wchar_t *Title() const override { return L"Localization"; }
+        int changes = 0;
+        void OnLanguageChanged() override { ++changes; }
     } first, second;
+    {
+        App config;
+        TestWindow page;
+        auto *region = page.Add(new Label("ui.count"_tr(Region{})));
+        config.Add(page);
+        config.SetBaseLanguage("en");
+        config.AddLanguage("zh-CN", zh, lang::zh_CN);
+        config.AddLanguage("fr", TranslationCatalog{});
+        CHECK(config.SetLanguage("ZH_cn") && config.LanguageTag() == "zh-CN");
+        CHECK(region->GetText() == L"已选择 zh-CN 项");
+        config.SetFormatLocale("de-DE");
+        CHECK(region->GetText() == L"已选择 de-DE 项");
+        CHECK(config.LanguageTag() == "zh-CN");
+        CHECK(config.SetLanguage("fr") && region->GetText() == L"ui.count");
+        config.AddLanguage("en", en);
+        CHECK(region->GetText() == L"Selected de-DE");
+        config.SetFormatLocale({});
+        CHECK(region->GetText() == L"Selected fr");
+        config.SetBaseLanguage("zh-CN");
+        CHECK(region->GetText() == L"已选择 fr 项");
+        config.SetBaseLanguage("en");
+        CHECK(config.UsePreferredLanguage("zh-Hant-TW") && config.LanguageTag() == "en");
+        config.AddLanguage("zh-Hant", TranslationCatalog{});
+        CHECK(config.UsePreferredLanguage("zh_hant_TW") && config.LanguageTag() == "zh-Hant");
+        CHECK(!config.SetLanguage("fr-CA"));
+        CHECK(config.UsePreferredLanguage("fr-CA") && config.LanguageTag() == "fr");
+        CHECK(!config.UsePreferredLanguage("es", "missing") && config.LanguageTag() == "fr");
+        CHECK(config.UsePreferredLanguage("es", "zh-CN") && config.LanguageTag() == "zh-CN");
+        config.AddLanguage("zh-CN", en);
+        CHECK(region->GetText() == L"Selected zh-CN");
+        config.AddLanguage("custom", Language{{}, {}, zh, "ja-JP"});
+        CHECK(config.SetLanguage("custom") && region->GetText() == L"已选择 ja-JP 项");
+        config.SetLanguage(Language{en, {}, {}, "it-IT"});
+        config.SetFormatLocale("fr-FR");
+        CHECK(config.LanguageTag().empty() && region->GetText() == L"Selected it-IT");
+        CHECK(config.UseSystemLanguage() && !config.LanguageTag().empty());
+    }
     App app;
     Language english{en, {}, en};
     Language chinese{zh, lang::zh_CN, en, "zh-CN"};
@@ -98,4 +154,32 @@ int main() {
     CHECK(app.SetLanguage("en-US"));
     CHECK(label->GetText() == L"fixed" && title->GetText() == L"Settings");
     CHECK(dialog->candidate.Encode() == key && dialog->GetTitle() == L"Shortcut");
+    auto *watch = panel->Add(new Observer);
+    watch->visible = false;
+    const int changes = first.changes;
+    first.SetTitle(L"Fixed title");
+    CHECK(app.SetLanguage("en-US") && !watch->calls && first.changes == changes);
+    CHECK(app.SetLanguage("zh-CN") && watch->calls == 1 && watch->title == L"设置");
+    CHECK(first.changes == changes + 1);
+    panel->SetLanguage(english);
+    CHECK(watch->calls == 2 && watch->title == L"Settings");
+    CHECK(app.SetLanguage("en-US") && app.SetLanguage("zh-CN") && watch->calls == 2);
+    panel->InheritLanguage();
+    CHECK(watch->calls == 3 && watch->title == L"设置");
+    auto *gone = panel->Add(new Observer);
+    int unexpected = 0;
+    gone->action = [&] { ++unexpected; };
+    watch->action = [&] { panel->Remove(gone); };
+    CHECK(app.SetLanguage("en-US") && !unexpected);
+    watch->action = [&] { if (watch->title == L"设置") app.SetLanguage("en-US"); };
+    auto *later = panel->Add(new Observer);
+    CHECK(app.SetLanguage("zh-CN"));
+    CHECK(later->calls == 1 && later->title == L"Settings" && watch->title == L"Settings");
+    View detached;
+    auto *killer = detached.Add(new Observer);
+    auto *victim = detached.Add(new Observer);
+    victim->action = [&] { ++unexpected; };
+    killer->action = [&] { detached.Remove(victim); };
+    detached.SetLanguage(english);
+    CHECK(!unexpected && killer->calls == 1);
 }

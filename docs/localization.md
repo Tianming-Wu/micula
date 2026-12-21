@@ -20,9 +20,9 @@ static_assert(TranslationCatalog(english).Unique());
 static_assert(TranslationCatalog(chinese).Unique());
 
 void Configure(App &app, Window &window) {
-    app.AddLanguage("en-US", {english, {}, english});
-    app.AddLanguage("zh-CN", {chinese, lang::zh_CN, english, "zh-CN"});
-    app.SetLanguage("zh-CN");
+    app.AddLanguage("en-US", english);
+    app.AddLanguage("zh-CN", chinese, lang::zh_CN);
+    app.UseSystemLanguage();
     window.Add(new PageTitle("ui.title"_tr));
 }
 ```
@@ -103,7 +103,12 @@ report both names. Rename one ID consistently in source and all locales. The pro
 collision to exercise the diagnostic. The host checker scans the supplied catalogs and call
 sites, reporting both locations. Keep runtime verification when the checker is skipped.
 
-Lookup currently uses linear search. Unique() is quadratic. Text::ResolveChecked throws
+Lookup uses linear search. Unique() checks full IDs using a temporary index with
+linear probing. A static assertion adds no runtime table. Up to 16,384 entries
+fit in one pass with expected linear cost. Larger catalogs check each block
+against the remaining entries to bound scratch storage at about 64 KiB.
+
+Text::ResolveChecked throws
 for malformed input. Text::Resolve calls the optional Language::report diagnostic callback
 and falls back to built-in English or the visible ID on failure. Missing entries and
 intentionally empty values are distinct.
@@ -120,18 +125,74 @@ explicitly to the language environment. Include order must never change inline d
 across translation units. Namespaces can be reopened but cannot enumerate their members.
 Avoid static registration and any dependency on CMake, external files or SCL2.
 
+## Choosing a language
+
+Register only the catalogs you ship. Registration alone leaves the built-in English
+defaults in place. The optional third argument to `AddLanguage` selects a framework
+pack. For a framework-only registration, pass `TranslationCatalog{}` as the application
+catalog.
+
+```cpp
+app.SetBaseLanguage("en-US");             // already the default
+app.AddLanguage("en-US", english);
+app.AddLanguage("zh-CN", chinese, lang::zh_CN);
+app.SetLanguage("zh-CN");                 // UI strings
+app.SetFormatLocale("de-DE");             // custom formatters see de-DE
+```
+
+- `SetLanguage(tag)` requires a registered tag. Matching ignores ASCII case and treats
+  underscores and hyphens alike. An unknown tag returns false and leaves the selection
+  intact. `LanguageTag()` returns the registered spelling. Copy it before changing the
+  selection if you need to retain it.
+- `UsePreferredLanguage("zh-Hant-TW")` tries that tag, then `zh-Hant`, then `zh`,
+  then the configured base tag. It never guesses a sibling region. Pass a second
+  argument to override the final selection for this call. If no candidate is
+  registered, the current environment stays active and the call returns false.
+- `UseSystemLanguage()` applies the same rules to the Windows user's UI language
+  once. It accepts an optional fallback tag. Call it again to read a changed preference.
+- `SetBaseLanguage(tag)` selects the application catalog used for missing messages.
+  It can precede registration. The base only supplies messages once registered.
+  Changing the base or replacing an active catalog refreshes affected bindings.
+- The formatting locale defaults to the registration tag. `SetFormatLocale(tag)`
+  overrides it across registered languages. `SetFormatLocale({})` restores the
+  per-language defaults. A locale change refreshes deferred arguments in existing
+  controls. Custom formatters read `Language::locale`.
+
+For explicit control, `AddLanguage(tag, Language{...})` preserves that environment's
+base catalog, default formatting locale and diagnostic callback. Direct
+`SetLanguage(Language{...})` installs an independent environment with an empty
+`LanguageTag()`. It stays independent of registry changes until a tag is selected.
+
 ## Live updates
 
-SetLanguage(tag) selects a registered tag exactly. An unknown tag returns false and leaves
-the environment unchanged. Before selection the built-in default is English. Language owns
-its locale string and references static catalogs. SetLanguage(Language) replaces the current
-immutable environment. Call InheritLanguage() on a surface or widget to remove its override.
+Language owns its locale string and references static catalogs. Call InheritLanguage()
+on a surface or widget to remove its override.
 
 App invalidates registered surfaces. A control consults the nearest widget override, then
 the surface and App. The control caches its resolved buffer by environment identity for
 layout, painting and accessibility. This includes controls attached after a switch. The
 [control test](../tests/localization/controls.cpp) covers multiple windows and a populated
 shortcut dialog. UI updates belong on the UI thread.
+
+Custom widgets and surfaces can override `OnLanguageChanged()` to discard derived
+state such as a cached text layout. Ordinary `Text` properties already update on demand.
+
+```cpp
+struct Preview : micula::View {
+    std::optional<std::wstring> cachedSummary;
+    void OnLanguageChanged() override { cachedSummary.reset(); }
+};
+```
+
+The synchronous hook sees the new environment through `LanguageContext()`. An empty
+reference means the built-in defaults apply. Hidden descendants receive the notification.
+An explicit override shields its subtree from ancestor changes until inheritance resumes.
+Selecting the same registered environment again does nothing. Passing a new `Language`
+value creates a new environment even if its fields match.
+
+Initialize derived data on first use. Attaching a widget, changing a title and tearing
+down a window do not guarantee a callback. If a handler removes a child, use `Remove()`
+so pending notifications can skip it safely. Keep the owning surface alive during dispatch.
 
 ## Lists, menus and headings
 
@@ -157,11 +218,6 @@ SetTitle(message) binds a window caption. DisplayTitle() provides the resolved t
 painting, immediate native synchronization, and accessibility. Existing Title() overrides
 still supply the unbound title. Context menus hosted by Menus follow the opening widget.
 A submenu follows its parent. A tip asks the original widget for its translated content.
-
-Call app.UseSystemLanguage() after registering catalogs to try the Windows user locale,
-then successively less specific tags, then en-US. Pass a different fallback tag if needed.
-Matching uses the registered spelling. UseSystemLanguage is a one-time selection. It does
-not monitor changes to Windows settings or infer a region from a generic language.
 
 Calendar rules, time zones and plural selection are not bundled. The Date example tests
 the custom formatter hook.

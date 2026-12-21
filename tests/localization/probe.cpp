@@ -33,7 +33,30 @@ static_assert(!TranslationCatalog(duplicate).Unique());
 static_assert("ui.title"_tr.key.id == chinese[0].key.id);
 static_assert(MakeTranslationId("a") == 0xaf63dc4c8601ec8cULL);
 
+constexpr bool CheckProbing() {
+    TranslationEntry entries[] = {{"a", L""}, {"b", L""}, {"c", L""}};
+    // All three IDs start in the last slot and probe across the array boundary.
+    entries[0].key.id = 128;
+    entries[1].key.id = 257;
+    entries[2].key.id = 386;
+    if (!TranslationCatalog(entries).Unique()) return false;
+    entries[2].key.id = entries[1].key.id;
+    return !TranslationCatalog(entries).Unique();
+}
+static_assert(CheckProbing() && TranslationCatalog{}.Unique());
+
 int main() {
+    std::vector<TranslationEntry> large(16386, base[0]);
+    for (size_t i = 0; i < large.size(); ++i) large[i].key.id = i;
+    TranslationCatalog catalog;
+    catalog.data = large.data();
+    catalog.count = large.size();
+    assert(catalog.Unique());
+    large.back().key.id = 0;
+    assert(!catalog.Unique());
+    large.back().key.id = large[16384].key.id;
+    assert(!catalog.Unique());
+
     Language zh{chinese, framework, base, "zh-CN"};
     Language en{{}, {}, base};
     sample::Date date{2026, 12, 19};

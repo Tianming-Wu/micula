@@ -46,12 +46,36 @@ struct TranslationCatalog {
 
     // Check each static catalog independently. Overrides may repeat an ID across catalogs.
     constexpr bool Unique() const {
-        for (size_t i = 0; i < count; ++i)
-            for (size_t j = 0; j < i; ++j)
-                if (data[i].key.id == data[j].key.id) return false;
+        // C++17 needs a fixed array extent even during constant evaluation.
+        if (count <= 64) return UniqueBlocks<64>();
+        if (count <= 1024) return UniqueBlocks<1024>();
+        return UniqueBlocks<16384>();
+    }
+
+private:
+    template<size_t Block>
+    constexpr bool UniqueBlocks() const {
+        // Index one block and probe the remaining tail against it. This bounds
+        // scratch space even for runtime catalogs larger than the largest block.
+        static_assert(Block <= UINT16_MAX, "Translation block offset must fit in a slot");
+        constexpr size_t capacity = 2 * Block + 1;
+        for (size_t first = 0; first < count; first += Block) {
+            std::uint16_t slots[capacity] = {}; // one-based offsets, zero means empty
+            for (size_t i = first; i < count; ++i) {
+                const TranslationId id = data[i].key.id;
+                size_t slot = id % capacity;
+                while (slots[slot]) {
+                    if (data[first + slots[slot] - 1].key.id == id) return false;
+                    if (++slot == capacity) slot = 0;
+                }
+                if (i - first < Block)
+                    slots[slot] = static_cast<std::uint16_t>(i - first + 1);
+            }
+        }
         return true;
     }
 
+public:
     const TranslationEntry *Find(TranslationKey k) const {
         for (size_t i = 0; i < count; ++i) {
             const auto &e = data[i];

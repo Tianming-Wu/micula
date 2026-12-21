@@ -986,6 +986,7 @@ struct Surface {
     const detail::LanguageRef &LanguageContext() const;
     virtual const detail::LanguageRef &InheritedLanguage() const;
     virtual void SyncLanguage() {}
+    virtual void OnLanguageChanged() {}
     void SetLanguage(Language language) {
         language_ = std::make_shared<Language>(std::move(language));
         LanguageChanged();
@@ -993,9 +994,10 @@ struct Surface {
     void InheritLanguage() { language_.reset(); LanguageChanged(); }
     // Hidden and minimized windows skip ArrangeTree. Their native captions still
     // appear in task switchers and must follow the language immediately.
-    void LanguageChanged() { layoutDirty = true; Invalidate(); SyncLanguage(); }
+    void LanguageChanged();
 private:
-    detail::LanguageRef language_;
+    friend struct App;
+    detail::LanguageRef language_, notifiedLanguage_;
 public:
 
     // **The surface, which is this one's own half of the stack**, torn down in the reverse of the
@@ -4306,6 +4308,16 @@ inline void Widget::Invalidate() {
     if (Surface *w = surface()) w->Invalidate();
 }
 
+namespace detail {
+// A detached subtree has no Surface::Dispatch to keep removed siblings alive.
+struct DetachedLanguagePass {
+    std::vector<std::unique_ptr<Widget>> retired;
+    inline static thread_local DetachedLanguagePass *active = nullptr;
+    DetachedLanguagePass() { active = this; }
+    ~DetachedLanguagePass() { active = nullptr; }
+};
+} // namespace detail
+
 inline void Widget::Remove(Widget *child) {
     // A tree on its way down takes every node with it, and this is the one moment a removal is not a
     // removal: the parent's vector of children is what is running this, and erasing from it is a write
@@ -4336,6 +4348,8 @@ inline void Widget::Remove(Widget *child) {
             children.erase(children.begin() + i);
             return;
         }
+        if (!w && detail::DetachedLanguagePass::active)
+            detail::DetachedLanguagePass::active->retired.emplace_back(std::move(children[i]));
         children.erase(children.begin() + i);
         return;
     }
@@ -4864,46 +4878,119 @@ inline double MonotonicSeconds() {
 // `Run` returns when the last window in the list is gone, or when something posts WM_QUIT.
 struct App {
     App() = default;
-    // Locale labels and the catalogs they select are independent of regional formatting.
+    // Catalog registrations follow the app's base language. A complete Language
+    // keeps its own base catalog and formatter defaults.
+    void AddLanguage(std::string tag, TranslationCatalog application, TranslationCatalog framework = {}) {
+        Language value{application, framework, {}, tag};
+        RegisterLanguage(std::move(tag), std::move(value), true);
+    }
     void AddLanguage(std::string tag, Language language) {
-        for (auto &entry : languages_) {
-            if (entry.first == tag) { entry.second = std::move(language); return; }
-        }
-        languages_.emplace_back(std::move(tag), std::move(language));
+        RegisterLanguage(std::move(tag), std::move(language), false);
     }
-    // Explicit opt-in, with a deterministic fallback to a registered base language.
-    bool UseSystemLanguage(std::string_view fallback = "en-US") {
-        wchar_t locale[LOCALE_NAME_MAX_LENGTH] = {};
-        if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) {
-            std::string tag;
-            for (const wchar_t *p = locale; *p; ++p) tag += static_cast<char>(*p);
-            for (;;) {
-                if (SetLanguage(tag)) return true;
-                auto split = tag.rfind('-');
-                if (split == std::string::npos) break;
-                tag.resize(split);
-            }
-        }
-        return SetLanguage(fallback);
+    void SetBaseLanguage(std::string tag) {
+        if (SameTag(baseTag_, tag)) return;
+        baseTag_ = std::move(tag);
+        RefreshLanguages(true);
     }
+    // An empty override restores each registration's formatting locale.
+    void SetFormatLocale(std::string locale) {
+        if (formatLocale_ == locale) return;
+        formatLocale_ = std::move(locale);
+        RefreshLanguages(false);
+    }
+    std::string_view LanguageTag() const { return activeTag_; }
+
     bool SetLanguage(std::string_view tag) {
-        for (const auto &entry : languages_) {
-            if (entry.first == tag) { SetLanguage(entry.second); return true; }
+        auto *entry = FindLanguage(tag);
+        if (!entry) return false;
+        if (!entry->resolved) {
+            Language value = entry->source;
+            if (entry->useBase) {
+                auto *base = FindLanguage(baseTag_);
+                if (base && base != entry) value.base = base->source.application;
+            }
+            if (!formatLocale_.empty()) value.locale = formatLocale_;
+            entry->resolved = std::make_shared<const Language>(std::move(value));
         }
-        return false;
+        activeTag_ = entry->tag;
+        ActivateLanguage(entry->resolved);
+        return true;
     }
     void SetLanguage(Language language) {
-        language_ = std::make_shared<Language>(std::move(language));
+        activeTag_.clear();
+        ActivateLanguage(std::make_shared<const Language>(std::move(language)));
+    }
+    // Try only explicit parents, never an arbitrary sibling region or script.
+    bool UsePreferredLanguage(std::string_view tag, std::string_view fallback = {}) {
+        while (!tag.empty()) {
+            if (SetLanguage(tag)) return true;
+            auto split = tag.find_last_of("-_");
+            if (split == tag.npos) break;
+            tag = tag.substr(0, split);
+        }
+        return SetLanguage(fallback.empty() ? std::string_view(baseTag_) : fallback);
+    }
+    bool UseSystemLanguage(std::string_view fallback = {}) {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+        const LCID ui = MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT);
+        std::string tag;
+        if (LCIDToLocaleName(ui, name, LOCALE_NAME_MAX_LENGTH, 0))
+            for (const wchar_t *p = name; *p; ++p) tag += static_cast<char>(*p);
+        return UsePreferredLanguage(tag, fallback);
+    }
+private:
+    struct LanguageEntry {
+        std::string tag;
+        Language source;
+        bool useBase;
+        detail::LanguageRef resolved;
+    };
+    std::vector<LanguageEntry> languages_;
+    std::string activeTag_, baseTag_ = "en-US", formatLocale_;
+
+    static bool SameTag(std::string_view a, std::string_view b) {
+        auto fold = [](char c) {
+            if (c == '_') return '-';
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+        };
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (fold(a[i]) != fold(b[i])) return false;
+        return true;
+    }
+    LanguageEntry *FindLanguage(std::string_view tag) {
+        for (auto &entry : languages_)
+            if (SameTag(entry.tag, tag)) return &entry;
+        return nullptr;
+    }
+    void RegisterLanguage(std::string tag, Language value, bool useBase) {
+        if (tag.empty()) throw std::invalid_argument("Empty language tag");
+        const bool base = SameTag(tag, baseTag_);
+        const bool active = SameTag(tag, activeTag_);
+        LanguageEntry next{std::move(tag), std::move(value), useBase, {}};
+        if (auto *entry = FindLanguage(next.tag)) *entry = std::move(next);
+        else languages_.push_back(std::move(next));
+        if (base) RefreshLanguages(true);
+        else if (active) SetLanguage(activeTag_);
+    }
+    void RefreshLanguages(bool baseOnly) {
+        for (auto &entry : languages_)
+            if (!baseOnly || entry.useBase) entry.resolved.reset();
+        if (!activeTag_.empty()) SetLanguage(activeTag_);
+    }
+    void ActivateLanguage(detail::LanguageRef next) {
+        if (language_ == next) return;
+        language_ = std::move(next);
         // Updating a native title may synchronously dispatch window messages.
         const auto targets = surfaces;
         for (Surface *s : targets)
             if (std::find(surfaces.begin(), surfaces.end(), s) != surfaces.end())
                 s->LanguageChanged();
     }
+public:
     const detail::LanguageRef &LanguageContext() const { return language_; }
 private:
     detail::LanguageRef language_;
-    std::vector<std::pair<std::string, Language>> languages_;
 public:
     App(const App &) = delete;
     App &operator=(const App &) = delete;
@@ -5008,10 +5095,64 @@ inline const detail::LanguageRef &Widget::LanguageContext() const {
     return fallback;
 }
 
+inline void Widget::SetLanguage(Language language) {
+    ChangeLanguage(std::make_shared<Language>(std::move(language)));
+}
+
+inline void Widget::InheritLanguage() {
+    if (language_) ChangeLanguage({});
+}
+
+inline void Widget::ChangeLanguage(detail::LanguageRef next) {
+    language_ = std::move(next);
+    InvalidateLayout();
+    Invalidate();
+    NotifyLanguage(LanguageContext());
+}
+
+inline void Widget::NotifyLanguage(detail::LanguageRef current) {
+    // Snapshot the eligible nodes before calling application code. Remove() keeps
+    // nodes alive during Dispatch. Only rescan the tree if callbacks unlink nodes.
+    Surface *hostSurface = surface();
+    std::optional<Surface::Dispatch> dispatch;
+    std::optional<detail::DetachedLanguagePass> detached;
+    if (hostSurface) dispatch.emplace(hostSurface);
+    else if (!detail::DetachedLanguagePass::active) detached.emplace();
+    const auto &removed = hostSurface ? hostSurface->retired : detail::DetachedLanguagePass::active->retired;
+    std::vector<Widget *> pending{this};
+    for (size_t i = 0; i < pending.size(); ++i)
+        for (const auto &child : pending[i]->children)
+            if (!child->language_) pending.push_back(child.get());
+
+    const size_t retired = removed.size();
+    for (Widget *node : pending) {
+        if (std::any_of(removed.begin() + retired, removed.end(),
+                        [node](const auto &item) { return item->Holds(node); })) continue;
+        // A nested switch supersedes the rest of this pass.
+        if (node->LanguageContext() == current) node->OnLanguageChanged();
+    }
+}
+
+inline void Surface::LanguageChanged() {
+    layoutDirty = true;
+    Invalidate();
+    const auto current = LanguageContext();
+    const bool changed = notifiedLanguage_ != current;
+    notifiedLanguage_ = current;
+    SyncLanguage();
+    if (!changed || tearingDown || LanguageContext() != current) return;
+    OnLanguageChanged();
+    if (content && LanguageContext() == current && !content->language_)
+        content->NotifyLanguage(current);
+}
+
 inline App::~App() {
     // The App is usually a local in wWinMain and the windows are usually locals after it, so it is
     // the App that goes first. Nothing else would notice that a pointer it kept had died.
-    for (Surface *w : surfaces) w->app = nullptr;
+    for (Surface *w : surfaces) {
+        w->app = nullptr;
+        w->notifiedLanguage_.reset();
+    }
     // A driver that stopped without `Finish` still gets the waitable timer back.
     if (pace) CloseHandle(pace);
 }
@@ -5044,7 +5185,9 @@ inline void App::Remove(Surface &w) {
         break;
     }
     w.app = nullptr;
-    w.LanguageChanged();
+    // Remove also runs from destructors. Do not call into a dying control tree.
+    w.notifiedLanguage_.reset();
+    w.layoutDirty = true;
     // **An app ends when the program's own window goes** -- or, if it never had one, when the last surface that is
     // not a popup goes. Not when the list is empty: a menu and a tip are `Popup`s, and one that has ever been shown
     // stays in this loop for as long as the page does, so an app that waited for an empty list waited forever after
