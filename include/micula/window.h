@@ -1982,6 +1982,21 @@ public:
     }
     // Owns the supplied widget. The original page keeps its layout, children and local origin.
     void SetCaptionContent(Widget *widget, float left = 0, float dragSpace = 32);
+    // Keep the window title alongside caption content. A long title yields
+    // space to the controls at the right when the window becomes narrow.
+    void SetCaptionTitleVisible(bool visible) {
+        keepCaptionTitle_ = visible;
+        layoutDirty = true;
+        Invalidate();
+    }
+    float CaptionTitleEnd(float textLeft) const {
+        return textLeft + std::ceil(fonts.Measure(fonts.caption, Title())) + 8.f;
+    }
+    float CaptionContentLeft() const {
+        if (captionBelow_ || !keepCaptionTitle_) return captionLeft_;
+        const float limit = (std::max)(0.f, CaptionButtonsLeft() - captionDragSpace_ - 96.f);
+        return (std::max)(captionLeft_, (std::min)(limit,CaptionTitleEnd(appIcon ? 36.f : 12.f)));
+    }
     // A separate row keeps the ordinary title and uses the full client width.
     // The host layout reserves that row above its page, leaving the pane independent.
     void SetCaptionContentBelow(bool below) {
@@ -2005,6 +2020,7 @@ private:
     View *captionBody_ = nullptr;
     int captionUid_ = 0;
     bool captionBelow_ = false;
+    bool keepCaptionTitle_ = false;
     motion::Track captionHeight_{kCaptionH};
     TextAlign captionTitleAlign_ = TextAlign::Left;
     float captionLeft_ = 0, captionDragSpace_ = 32;
@@ -2016,7 +2032,7 @@ private:
             auto *body = win.captionBody_;
             body->drawn = body->rect = { 0, bottom, box.right, (std::max)(bottom, box.bottom) };
             if (auto *bar = win.CaptionContent()) {
-                const float left = win.captionLeft_;
+                const float left = win.CaptionContentLeft();
                 const bool below = win.captionBelow_;
                 const float right = (std::max)(left, below ? box.right :
                                                 win.CaptionButtonsLeft() - win.captionDragSpace_);
@@ -3061,9 +3077,11 @@ inline void Window::PaintCaption(const Painter &p) {
     const D2D1_COLOR_F fg = active ? c.textPrimary : c.textDisabled;
 
     const auto *bar = CaptionContent();
-    const bool showTitle = !bar || !bar->visible || captionBelow_;
+    const bool shared = bar && bar->visible && !captionBelow_;
+    const bool showTitle = !shared || keepCaptionTitle_;
+    const float titleRight = shared ? (std::min)(left,bar->rect.left) : left;
     if (showTitle) EnsureIconBitmap();
-    if (showTitle && iconBitmap && left >= 36.0f) {
+    if (showTitle && iconBitmap && titleRight >= 36.0f) {
         // The four-argument overload, which belongs to ID2D1DeviceContext. The
         // five-argument one with the D2D1_OPACITY_MASK_CONTENT enum is
         // ID2D1RenderTarget's, and it is only legal while the antialias mode is
@@ -3090,8 +3108,8 @@ inline void Window::PaintCaption(const Painter &p) {
 
     // Beside the icon when there is one, and at the icon's own inset when there is not.
     const float titleLeft = iconBitmap ? 36.0f : 12.0f;
-    if (showTitle && left - 8 > titleLeft) {
-        RectF box{titleLeft, 0, left - 8, CaptionHeight()};
+    if (showTitle && titleRight - 8 > titleLeft) {
+        RectF box{titleLeft, 0, titleRight - 8, CaptionHeight()};
         const std::wstring title = Title();
         p.AlignTitle(box, CaptionTitleAlign(), title, p.font->caption);
         p.Text(title, box, p.font->caption, fg);

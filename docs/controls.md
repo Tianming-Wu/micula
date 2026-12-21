@@ -234,6 +234,14 @@ index, and receives -1 when the last tab goes away. Update the page mapping firs
   heights, including 38 or 48 DIP. Visible windows animate height changes with
   the same timing as compact caption buttons. CaptionHeight() returns the current
   displayed height. Window buttons retain their 32 DIP height.
+* Call `window.SetCaptionTitleVisible(true)` to keep the window icon and title
+  beside caption content. The strip starts after the measured title or the
+  navigation pane, whichever extends farther. Title space remains draggable.
+  On narrow windows the title yields room to the strip. The default is off.
+* For a custom caption with a back button, `window.CaptionTitleEnd(textLeft)`
+  returns the end of the measured title plus padding. If the strip is nested
+  in that caption, call `PaintPageSurface(painter, activeStrip)` from the
+  navigation view's paint override. Pass null when no strip is visible.
 
 ### Caption tabs with NavigationView
 
