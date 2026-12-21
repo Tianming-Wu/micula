@@ -135,6 +135,9 @@ struct TabStrip : Widget {
     }
     int AccessibleType() const override { return UIA_TabControlTypeId; }
     int AccessibleItems() const override { return Count(); }
+    std::vector<int> AccessibleSelection() const override {
+        return SelectedIndex(selected_, AccessibleItems());
+    }
     bool AccessibleSelect(int i) override {
         if (!enabled || i < 0 || i >= Count()) return false;
         Select(i);

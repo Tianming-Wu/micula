@@ -130,6 +130,16 @@ int main(int argc, char **argv) {
     auto *moved = tree.At(0, group);
     run("move", 40, [&](int i) { Require(tree.Move(moved, group, i % 2 ? 0 : 999)); });
     Require(tree.VisibleCount() == groups * 1001);
+    tree.checkMode = TreeCheckMode::Independent;
+    window.UiaAnnounce();
+    run("toggle", 40, [&](int i) { first->SetChecked(i % 2 == 0); });
+    auto *nav = window.EnsureContent()->Add(new SideNav);
+    for (int i = 0; i < 1000; ++i)
+        nav->items.push_back({glyph::kHome, L"Page"});
+    window.UiaAnnounce();
+    auto navStart = Clock::now();
+    for (int i = 0; i < 100; ++i) window.UiaAnnounce();
+    std::printf("UIA with 1000 navigation rows: %.3f ms per unchanged frame\n", Ms(navStart, Clock::now()) / 100);
     dc->SetTarget(nullptr);
     DestroyWindow(window.hwnd);
 }

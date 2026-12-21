@@ -88,6 +88,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -1836,10 +1837,13 @@ public:
         int focusKey = -1, version = 0;
         std::vector<int> selection;
         bool reused = false;
-        std::vector<std::pair<int,int>> hierarchy;
-        std::unordered_map<int,int> expansion;
-        std::unordered_map<int,std::pair<std::wstring,int>> itemProperties;
-        std::vector<char> chosen;    // one per item, and whether it is the chosen one
+        Widget::HierarchySnapshot hierarchy;
+        struct Edit {
+            int index, toggle;
+            size_t name;
+        };
+        std::vector<Edit> edits;
+        bool hierarchical = false;
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
         // made of -- enough to tell a client that what it is holding is still there, and to say which
@@ -6321,20 +6325,14 @@ struct UiaElement : IRawElementProviderSimple,
     }
 
     // ---- which of a set is chosen -------------------------------------------------------------
-    // The set is the widget and the chosen thing is one of its items: one choice out of the rows of a
-    // list, the cells of a segmented control, the items of a pane. Choosing is `Select`, which goes
-    // through the control's own path, and `RemoveFromSelection` has nothing to do -- see below.
+    // Query selected keys without asking for the geometry of every item.
     HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY **out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return GetSelection(out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
         Widget *w = Target();
         if (!w) return UIA_E_ELEMENTNOTAVAILABLE;
-        std::vector<int> chosen;
-        Widget::Item it;
-        if (w->AccessibleHierarchy()) chosen = w->AccessibleSelection();
-        else for (int i = 0; i < w->AccessibleItems(); i++)
-            if (w->AccessibleItem(w->AccessibleKey(i), it) && it.selected) chosen.push_back(w->AccessibleKey(i));
+        const auto chosen = w->AccessibleSelection();
         SAFEARRAY *a = SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)chosen.size());
         if (!a) return E_OUTOFMEMORY;
         for (size_t k = 0; k < chosen.size(); k++) {
@@ -6639,6 +6637,7 @@ inline void Window::UiaAnnounce() {
 
     // One pass, and the only pass: what a control says is asked of the control, so there is nothing
     // kept in step and nothing a page can forget to tell.
+    const bool listening = uia.ClientsAreListening();
     uiaNow.clear();
     std::function<void(Widget *, int)> look = [&](Widget *w, int parentUid) {
         UiaSeen &s = uiaNow[w->uid];
@@ -6663,25 +6662,43 @@ inline void Window::UiaAnnounce() {
         s.version = w->AccessibleStructureVersion();
         auto previous = uiaSeen.find(w->uid);
         s.reused = s.version && previous != uiaSeen.end() && previous->second.version == s.version;
-        if (s.reused) {
-            s.hierarchy = std::move(previous->second.hierarchy);
-            s.expansion = std::move(previous->second.expansion);
-            s.itemProperties = std::move(previous->second.itemProperties);
-        }
-        s.selection = w->AccessibleSelection();
+        if (items) s.selection = w->AccessibleSelection();
         s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
-        s.chosen.resize(w->AccessibleHierarchy() ? 0 : (size_t)items);
-        for (int i = 0; !s.reused && i < items; i++) {
-            Widget::Item it;
-            if (w->AccessibleHierarchy()) {
-                int key = w->AccessibleKey(i);
-                if (!w->AccessibleItem(key, it)) continue;
-                s.hierarchy.emplace_back(key, w->AccessibleRelative(key, NavigateDirection_Parent));
-                s.expansion[key] = it.expanded;
-                s.itemProperties[key] = {it.name ? it.name : L"", it.toggle};
-                continue;
+        s.hierarchical = w->AccessibleHierarchy();
+        if (s.hierarchical) {
+            auto edits = w->TakeAccessibleChanges();
+            if (s.reused && previous->second.hierarchy.retired > previous->second.hierarchy.names.size() / 2)
+                s.reused = false;
+            // Keep a baseline even when no client is attached. Reuse its storage whenever
+            // the prior frame does not need to be compared with this one.
+            if (previous != uiaSeen.end() && (s.reused || !listening))
+                s.hierarchy = std::move(previous->second.hierarchy);
+            if (!s.reused) {
+                s.hierarchy.entries.clear();
+                s.hierarchy.names.clear();
+                s.hierarchy.retired = 0;
+                s.hierarchy.entries.reserve(items);
+                if (listening && previous != uiaSeen.end() && items >= previous->second.items / 2)
+                    s.hierarchy.names.reserve(previous->second.hierarchy.names.size() + 64);
+                w->AccessibleSnapshot(s.hierarchy);
+            } else for (int i : edits) {
+                if (i < 0 || size_t(i) >= s.hierarchy.entries.size()) continue;
+                auto &entry = s.hierarchy.entries[i];
+                Widget::Item item;
+                if (!w->AccessibleItem(entry.key, item)) continue;
+                const auto *before = s.hierarchy.names.c_str() + entry.name;
+                const auto *name = item.name ? item.name : L"";
+                const bool renamed = std::wcscmp(before, name) != 0;
+                if (!renamed && item.toggle == entry.toggle) continue;
+                if (listening) s.edits.push_back({i, entry.toggle, entry.name});
+                if (renamed) {
+                    s.hierarchy.retired += std::wcslen(before) + 1;
+                    entry.name = s.hierarchy.names.size();
+                    s.hierarchy.names.append(name);
+                    s.hierarchy.names.push_back(L'\0');
+                }
+                entry.toggle = item.toggle;
             }
-            s.chosen[(size_t)i] = (w->AccessibleItem(i, it) && it.selected) ? 1 : 0;
         }
         s.items = items;
         s.kids.clear();
@@ -6692,18 +6709,21 @@ inline void Window::UiaAnnounce() {
         }
     };
     look(content.get(), 0);
+    if (!listening) {
+        uiaSeeded = true;
+        uiaSeen.swap(uiaNow);
+        return;
+    }
 
     // The old value and the new one are handed over as they are made, and cleared here: a VARIANT
     // passed by value is the same string, so exactly one side of each of these frees it.
-    const bool listening = uia.ClientsAreListening();
     auto tell = [&](int uid, int item, PROPERTYID id, VARIANT was, VARIANT now) {
-        if (!listening || !uia.RaisePropertyChanged) return;
+        if (!uia.RaisePropertyChanged) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaisePropertyChanged(e, id, was, now);
         e->Release();
     };
     auto shout = [&](int uid, int item, EVENTID id) {
-        if (!listening) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaiseAutomationEvent(e, id);
         e->Release();
@@ -6713,7 +6733,7 @@ inline void Window::UiaAnnounce() {
     // `GetRuntimeId` hands out, because an id a client is told about has to be one it can have seen.
     // Without them a client is told that something changed and not what, which is worth very little.
     auto raise = [&](int parentUid, StructureChangeType kind, const std::vector<int> &who) {
-        if (!listening || !uia.RaiseStructureChanged) return;
+        if (!uia.RaiseStructureChanged) return;
         UiaElement *e = new UiaElement(this, parentUid, -1);
         std::vector<int> ids;
         for (int one : who) {
@@ -6758,7 +6778,13 @@ inline void Window::UiaAnnounce() {
                 if (!came.empty()) raise(uid, StructureChangeType_ChildAdded, came);
             }
         }
-        if (seeded && (a.items != b.items || (!b.reused && a.hierarchy != b.hierarchy))) {
+        const auto &oldRows = a.hierarchy.entries;
+        const auto &rows = b.hierarchy.entries;
+        const bool changed = !b.reused &&
+            !std::equal(oldRows.begin(), oldRows.end(), rows.begin(), rows.end(), [](const auto &x, const auto &y) {
+                return x.key == y.key && x.parent == y.parent;
+            });
+        if (seeded && (a.items != b.items || changed)) {
             // A list whose options were replaced is not a list with one option changed: every element
             // the client holds for it is the wrong one now, and there is no id that names a set that
             // replaced another. This is the event that says exactly that, and the only one that can.
@@ -6796,29 +6822,52 @@ inline void Window::UiaAnnounce() {
             VariantClear(&was);
             VariantClear(&now);
         }
-        if (!b.reused) for (const auto &entry : b.expansion) {
-            auto old = a.expansion.find(entry.first);
-            if (old != a.expansion.end() && old->second != entry.second) {
-                auto was = UiaVarInt(old->second), now = UiaVarInt(entry.second);
-                tell(uid, entry.first, UIA_ExpandCollapseExpandCollapseStatePropertyId, was, now);
-            }
-        }
         if (a.focusKey >= 0 && a.focusKey != b.focusKey && b.focusKey >= 0)
             shout(uid, b.focusKey, UIA_AutomationFocusChangedEventId);
-        if (listening && !b.reused) for (const auto &entry : b.itemProperties) {
-            auto old = a.itemProperties.find(entry.first);
-            if (old == a.itemProperties.end()) continue;
-            if (old->second.first != entry.second.first) {
-                auto was = UiaVarText(old->second.first), now = UiaVarText(entry.second.first);
-                tell(uid, entry.first, UIA_NamePropertyId, was, now);
+        auto properties = [&](const auto &row, const wchar_t *beforeName, int toggle) {
+            const auto *afterName = b.hierarchy.names.c_str() + row.name;
+            if (std::wcscmp(beforeName, afterName) != 0) {
+                auto was = UiaVarText(beforeName), now = UiaVarText(afterName);
+                tell(uid, row.key, UIA_NamePropertyId, was, now);
                 VariantClear(&was);
                 VariantClear(&now);
             }
-            if (old->second.second != entry.second.second && old->second.second >= 0 && entry.second.second >= 0)
-                tell(uid, entry.first, UIA_ToggleToggleStatePropertyId, UiaVarInt(old->second.second),
-                     UiaVarInt(entry.second.second));
+            if (toggle != row.toggle && toggle >= 0 && row.toggle >= 0)
+                tell(uid, row.key, UIA_ToggleToggleStatePropertyId, UiaVarInt(toggle), UiaVarInt(row.toggle));
+        };
+        for (const auto &edit : b.edits)
+            properties(rows[edit.index], b.hierarchy.names.c_str() + edit.name, edit.toggle);
+        if (b.hierarchical && !b.reused) {
+            using Entry = Widget::HierarchySnapshot::Entry;
+            // A single insertion, removal or fold shifts an otherwise identical suffix.
+            // Match both ends directly and index only the reordered middle by stable key.
+            size_t first = 0, oldEnd = oldRows.size(), end = rows.size();
+            while (first < oldEnd && first < end && oldRows[first].key == rows[first].key) ++first;
+            while (first < oldEnd && first < end && oldRows[oldEnd - 1].key == rows[end - 1].key) {
+                --oldEnd;
+                --end;
+            }
+            std::unordered_map<int, const Entry *> displaced;
+            if (first < end)
+                for (size_t i = first; i < oldEnd; ++i)
+                    displaced.emplace(oldRows[i].key, &oldRows[i]);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto &row = rows[i];
+                const Entry *old;
+                if (i < first) old = &oldRows[i];
+                else if (i >= end) old = &oldRows[oldEnd + (i - end)];
+                else {
+                    auto found = displaced.find(row.key);
+                    if (found == displaced.end()) continue;
+                    old = found->second;
+                }
+                if (old->expanded != row.expanded)
+                    tell(uid, row.key, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                         UiaVarInt(old->expanded), UiaVarInt(row.expanded));
+                properties(row, a.hierarchy.names.c_str() + old->name, old->toggle);
+            }
         }
-        if (listening && a.selection != b.selection) {
+        if (b.hierarchical && a.selection != b.selection) {
             std::unordered_map<int,int> delta;
             for (int key : a.selection) --delta[key];
             for (int key : b.selection) ++delta[key];
@@ -6830,27 +6879,35 @@ inline void Window::UiaAnnounce() {
                     b.selection.size() > 1 ? UIA_SelectionItem_ElementAddedToSelectionEventId :
                                              UIA_SelectionItem_ElementSelectedEventId);
             };
-            for (auto [key, change] : delta)
-                if (b.expansion.count(key)) announceSelection(key, change);
+            // A collapse can retire many selected fragments at once. Filter in one pass.
+            if (changed) {
+                for (const auto &row : rows) {
+                    auto it = delta.find(row.key);
+                    if (it != delta.end()) announceSelection(row.key, it->second);
+                }
+            } else {
+                for (auto [key, change] : delta) announceSelection(key, change);
+            }
             shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
-        const size_t count = a.chosen.size() < b.chosen.size() ? a.chosen.size() : b.chosen.size();
-        bool moved = false;
-        for (size_t i = 0; i < count; i++) {
-            if (a.chosen[i] == b.chosen[i]) continue;
-            VARIANT was = UiaVarBool(a.chosen[i] != 0);
-            VARIANT now = UiaVarBool(b.chosen[i] != 0);
-            tell(uid, (int)i, UIA_SelectionItemIsSelectedPropertyId, was, now);
-            VariantClear(&was);
-            VariantClear(&now);
-            // The event for the arriving half of it: a client that reads "4 of 6, selected" off the
-            // item's own properties wants to be told which item, and this is the one that says it.
-            if (b.chosen[i]) shout(uid, (int)i, UIA_SelectionItem_ElementSelectedEventId);
-            moved = true;
+        if (!b.hierarchical && a.selection != b.selection) {
+            // Flat controls return selected indices in display order.
+            const int count = (std::min)(a.items, b.items);
+            bool moved = false;
+            auto notify = [&](int key, bool selected) {
+                if (key < 0 || key >= count) return;
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, UiaVarBool(!selected), UiaVarBool(selected));
+                if (selected) shout(uid, key, UIA_SelectionItem_ElementSelectedEventId);
+                moved = true;
+            };
+            auto old = a.selection.begin(), now = b.selection.begin();
+            while (old != a.selection.end() || now != b.selection.end()) {
+                if (now == b.selection.end() || (old != a.selection.end() && *old < *now)) notify(*old++, false);
+                else if (old == a.selection.end() || *now < *old) notify(*now++, true);
+                else { ++old; ++now; }
+            }
+            if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
-        // And once for the set: which of them is chosen is not what it was, which is a sentence
-        // about the container and not about either row.
-        if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
     }
     uiaSeen.swap(uiaNow);
 }

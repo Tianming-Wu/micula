@@ -209,6 +209,101 @@ void Touch() {
     h.CancelCapture();
 }
 
+void SnapshotChanges(Window &window) {
+    if (!uiaapi::Get().Ready())
+        return;
+    struct CountingNav : SideNav {
+        mutable int queries = 0;
+        bool AccessibleItem(int i, Item &item) const override {
+            ++queries;
+            return SideNav::AccessibleItem(i, item);
+        }
+    };
+    auto *nav = window.EnsureContent()->Add(new CountingNav);
+    nav->items = {NavItem::Heading(L"Group"), {glyph::kHome, L"First"}};
+    nav->footer = {NavItem::Heading(L"Footer"), {glyph::kSettings, L"Settings"}};
+    nav->selected = 1;
+    window.UiaAnnounce();
+    CHECK(nav->AccessibleItems() == 4 && window.uiaSeen.at(nav->uid).selection == std::vector<int>{3});
+    nav->selected = 0;
+    window.UiaAnnounce();
+    CHECK(window.uiaSeen.at(nav->uid).selection == std::vector<int>{1});
+    // A listener may query the changed row in response to its notification.
+    nav->queries = 0;
+    window.UiaAnnounce();
+    CHECK(nav->queries == 0);
+    auto &tree = *window.EnsureContent()->Add(new TreeView);
+    tree.checkMode = TreeCheckMode::Independent;
+    auto *parent = tree.Add(L"Root");
+    auto *a = parent->Add(L"A"), *b = parent->Add(L"B");
+    auto *last = tree.Add(L"Last");
+    parent->Expand();
+    auto verify = [&](bool reused) {
+        window.UiaAnnounce();
+        const auto &seen = window.uiaSeen.at(tree.uid);
+        CHECK(seen.reused == reused);
+        CHECK(int(seen.hierarchy.entries.size()) == tree.VisibleCount());
+        for (int i = 0; i < tree.VisibleCount(); ++i) {
+            auto *node = tree.VisibleAt(i);
+            const auto &entry = seen.hierarchy.entries[i];
+            Widget::Item item;
+            CHECK(tree.AccessibleItem(node->id, item));
+            CHECK(entry.key == node->id && entry.parent == (node->Parent() ? node->Parent()->id : -1));
+            CHECK(entry.toggle == item.toggle && entry.expanded == item.expanded);
+            CHECK(node->text == seen.hierarchy.names.c_str() + entry.name);
+        }
+    };
+    verify(false);
+    a->SetHeight(48);
+    verify(true);
+    a->SetText(L"Intermediate");
+    a->SetText(L"Longer title");
+    a->SetChecked(true);
+    verify(true);
+    a->SetChecked(false);
+    verify(true);
+    tree.checkMode = TreeCheckMode::Cascade;
+    verify(false);
+    b->SetChecked(true);
+    verify(true);
+    CHECK(parent->Checked() == TreeCheck::Mixed);
+    a->SetChecked(true);
+    verify(true);
+    CHECK(parent->Checked() == TreeCheck::On);
+    tree.checkMode = TreeCheckMode::Independent;
+    verify(false);
+    auto *added = tree.Insert(parent, 1, L"Inserted");
+    last->SetText(L"Renamed");
+    verify(false);
+    tree.Remove(added);
+    b->SetChecked(true);
+    verify(false);
+    CHECK(tree.Move(b, parent, 0));
+    verify(false);
+    parent->Collapse();
+    verify(false);
+    parent->Expand();
+    verify(false);
+    tree.Select(a);
+    verify(true);
+    for (int i = 0; i < 20; ++i) {
+        a->SetText(std::wstring(100, wchar_t(L'a' + i)));
+        window.UiaAnnounce();
+        auto &snapshot = window.uiaSeen.at(tree.uid).hierarchy;
+        CHECK(snapshot.names.size() < 600);
+        CHECK(a->text == snapshot.names.c_str() + snapshot.entries[2].name);
+    }
+    tree.Clear();
+    verify(false);
+    tree.checkMode = TreeCheckMode::Cascade;
+    auto *bulk = tree.Add(L"Bulk");
+    for (int i = 0; i < 1100; ++i) bulk->Add(L"Child");
+    bulk->Expand();
+    verify(false);
+    bulk->SetChecked(true);
+    verify(false);
+}
+
 void Rendering() {
     struct TestWindow : Window {
         const wchar_t *ClassName() const override { return L"Micula.TreeTest"; }
@@ -318,6 +413,7 @@ void Rendering() {
         CHECK(drawn.top == y - 18 && depth == 1);
     }
     h.CancelCapture();
+    SnapshotChanges(window);
     DestroyWindow(window.hwnd);
 }
 

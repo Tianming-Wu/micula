@@ -121,6 +121,9 @@ struct Segmented : Widget {
     // is the page's to give it, and the words beside it are page text: what `Card::Set` puts on it.
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
     int AccessibleItems() const override { return (int)options.size(); }
+    std::vector<int> AccessibleSelection() const override {
+        return SelectedIndex(selected, AccessibleItems());
+    }
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= (int)options.size()) return false;
         out.name = options[i].c_str();

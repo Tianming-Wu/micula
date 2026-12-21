@@ -505,7 +505,19 @@ private:
         for (int i = start; i < int(list.size()); ++i)
             list[i]->slot_ = i;
     }
-    void Aggregate(TreeNode *n) {
+    // Bound the change list during bulk edits. A new structure version replaces the snapshot.
+    void AccessChanged(TreeNode *n) {
+        if (n->row_ < 0 || !trackingAccess_)
+            return;
+        if (accessRows_.size() >= 1024) {
+            ++accessVersion_;
+            trackingAccess_ = false;
+            accessRows_.clear();
+        } else {
+            accessRows_.insert(n->row_);
+        }
+    }
+    void Aggregate(TreeNode *n, bool notify = false) {
         for (; n; n = n->parent_) {
             auto state = n->children_.empty() ? (n->checked_ ? TreeCheck::On : TreeCheck::Off)
                                               : n->children_.front()->check_;
@@ -517,6 +529,7 @@ private:
             if (state == n->check_)
                 break;
             n->check_ = state;
+            if (notify) AccessChanged(n);
         }
     }
     void Check(TreeNode *n, bool checked) {
@@ -524,6 +537,8 @@ private:
         while (!work.empty()) {
             auto *row = work.back();
             work.pop_back();
+            if (checkMode != TreeCheckMode::None)
+                AccessChanged(row);
             row->checked_ = checked;
             if (checkMode == TreeCheckMode::Cascade || row->children_.empty())
                 row->check_ = checked ? TreeCheck::On : TreeCheck::Off;
@@ -531,12 +546,13 @@ private:
                 work.insert(work.end(), row->children_.begin(), row->children_.end());
         }
         if (checkMode == TreeCheckMode::Cascade || n->children_.empty())
-            Aggregate(n->parent_);
-        ++accessVersion_;
+            Aggregate(n->parent_, checkMode == TreeCheckMode::Cascade);
         Invalidate();
         if (onChecked)
             onChecked(*n);
     }
+    bool trackingAccess_ = false;
+    std::unordered_set<int> accessRows_;
     mutable TreeCheckMode accessMode_ = TreeCheckMode::None;
     mutable int accessVersion_ = 1;
     // Capture only rows near the viewport. Model edits never retain deleted nodes.
@@ -1264,6 +1280,18 @@ public:
         return n->Leaf() ? ExpandCollapseState_LeafNode
                          : n->open_ ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
     }
+    std::vector<int> TakeAccessibleChanges() override {
+        trackingAccess_ = true;
+        std::vector<int> indices(accessRows_.begin(), accessRows_.end());
+        accessRows_.clear();
+        return indices;
+    }
+    void AccessibleSnapshot(HierarchySnapshot &out) const override {
+        Rebuild();
+        for (auto *n : rows_)
+            out.Add(n->id, n->parent_ ? n->parent_->id : -1, ExpansionState(n),
+                    checkMode == TreeCheckMode::None ? -1 : int(n->Checked()), n->text.c_str());
+    }
     int AccessibleItems() const override {
         Rebuild();
         return int(rows_.size());
@@ -1715,7 +1743,7 @@ inline void TreeNode::Expand(bool open) {
 }
 inline void TreeNode::SetText(std::wstring value) {
     text = std::move(value);
-    ++owner_->accessVersion_;
+    owner_->AccessChanged(this);
     owner_->Invalidate();
 }
 

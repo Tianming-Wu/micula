@@ -12,6 +12,7 @@
 #include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
+#include <uiautomationcore.h>
 #include <uiautomationclient.h>     // the UIA_* control type ids
 
 #include <algorithm>
@@ -488,7 +489,46 @@ struct Widget {
     // Hierarchical items have stable keys independent of their display positions.
     virtual bool AccessibleHierarchy() const { return false; }
     virtual int AccessibleStructureVersion() const { return 0; }
-    virtual std::vector<int> AccessibleSelection() const { return {}; }
+    // Geometry is queried on demand. Store notification data in two contiguous buffers.
+    struct HierarchySnapshot {
+        struct Entry {
+            int key, parent, expanded, toggle;
+            size_t name;
+        };
+        std::vector<Entry> entries;
+        std::wstring names;
+        size_t retired = 0;
+        void Add(int key, int parent, int expanded, int toggle, const wchar_t *name) {
+            entries.push_back({key, parent, expanded, toggle, names.size()});
+            if (name) names.append(name);
+            names.push_back(L'\0');
+        }
+    };
+    virtual void AccessibleSnapshot(HierarchySnapshot &out) const {
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            const int key = AccessibleKey(i);
+            Item it;
+            if (AccessibleItem(key, it))
+                out.Add(key, AccessibleRelative(key, NavigateDirection_Parent), it.expanded, it.toggle, it.name);
+        }
+    }
+    // Indices whose names or toggle values changed without changing the hierarchy.
+    virtual std::vector<int> TakeAccessibleChanges() { return {}; }
+    virtual std::vector<int> AccessibleSelection() const {
+        std::vector<int> keys;
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            Item it;
+            const int key = AccessibleKey(i);
+            if (AccessibleItem(key, it) && it.selected) keys.push_back(key);
+        }
+        return keys;
+    }
+    static std::vector<int> SelectedIndex(int index, int count) {
+        if (index >= 0 && index < count) return {index};
+        return {};
+    }
     virtual bool AccessibleMultiple() const { return false; }
     virtual bool AccessibleChangeSelection(int, bool) { return false; }
     virtual Widget *AccessibleItemContent(int) const { return nullptr; }

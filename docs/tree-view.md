@@ -220,5 +220,8 @@ individual edits with a layout, UI Automation update and offscreen Direct2D draw
 per sample. Structural edits run with animations disabled. A hidden window and
 an 800 by 720 target exclude presentation and display synchronization. Times
 through EndDraw measure CPU submission and any driver waits, not GPU completion.
-The private memory delta includes allocator and graphics overhead. Peak counts
+The toggle case measures a single independent check. The final UI Automation
+measurement adds a 1,000-row navigation pane and averages 100 unchanged passes
+without drawing. Compare runs with the same listener state. The private memory
+delta includes allocator and graphics overhead. Peak counts
 refer to prepared rows. Creation counts are cumulative within each scenario.
