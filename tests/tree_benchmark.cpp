@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     int peak = 0, created = 0;
     tree.createRow = [&](TreeNode &node) -> Widget * {
         ++created;
-        return new Label(node.text);
+        return new Label(node.TextSource());
     };
     auto layout = [&] {
         tree.layout->Arrange(room, tree.rect);

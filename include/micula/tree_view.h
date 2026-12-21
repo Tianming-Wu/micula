@@ -32,27 +32,30 @@ struct TreeNode {
     TreeNode(const TreeNode &) = delete;
     TreeNode &operator=(const TreeNode &) = delete;
     const TreeNodeId id;
-    std::wstring text;
+    const std::wstring &GetText() const;
+    Text TextSource() const { return text_.Source(); }
     Icon icon, expandedIcon;
     std::any data;
     bool enabled = true, selectable = true;
-    std::wstring tooltip;
+    const std::wstring &GetTips() const;
+    void SetTips(Text value);
     void SetHeight(float dip);
     void SetHasUnrealizedChildren(bool value = true);
     bool HasUnrealizedChildren() const { return unrealized_; }
     TreeCheck Checked() const;
     void SetChecked(bool checked);
-    TreeNode *Add(std::wstring text, Icon icon = {}, std::any data = {});
+    TreeNode *Add(Text text, Icon icon = {}, std::any data = {});
     TreeNode *Parent() const { return parent_; }
     bool Expanded() const { return open_; }
     bool Leaf() const { return children_.empty() && !unrealized_; }
     void Expand(bool open = true);
     void Collapse() { Expand(false); }
-    void SetText(std::wstring value);
+    void SetText(Text value);
 
 private:
     friend struct TreeView;
     TreeNode(TreeView *owner, int key, TreeNode *container) : id(key), owner_(owner), parent_(container) {}
+    detail::ControlText text_, tips_;
     TreeView *owner_;
     TreeNode *parent_;
     std::vector<TreeNode *> children_;
@@ -137,6 +140,11 @@ struct TreeView : ScrollView {
         content->enabled = false;
         content->SetLayout(new Column(this));
     }
+    void OnLanguageChanged() override {
+        // The row model survives a switch. Only the search prefix and UIA names expire.
+        query_.clear();
+        ++accessVersion_;
+    }
     TreeNode *Find(int key) const {
         auto i = nodes_.find(key);
         return i == nodes_.end() ? nullptr : i->second.get();
@@ -152,10 +160,10 @@ struct TreeView : ScrollView {
     }
     TreeNode *Selected() const { return Find(selected_); }
     TreeNode *FocusedNode() const { return Find(focus_); }
-    TreeNode *Add(std::wstring text, Icon icon = {}, std::any data = {}) {
+    TreeNode *Add(Text text, Icon icon = {}, std::any data = {}) {
         return Insert(nullptr, -1, std::move(text), std::move(icon), std::move(data));
     }
-    TreeNode *Insert(TreeNode *container, int at, std::wstring text, Icon icon = {}, std::any data = {}) {
+    TreeNode *Insert(TreeNode *container, int at, Text text, Icon icon = {}, std::any data = {}) {
         if (container && container->owner_ != this)
             return nullptr;
         auto &list = Children(container);
@@ -163,7 +171,7 @@ struct TreeView : ScrollView {
             at = int(list.size());
         auto *n = new TreeNode(this, ++next_, container);
         nodes_[n->id].reset(n);
-        n->text = std::move(text);
+        n->text_.Set(std::move(text));
         n->icon = std::move(icon);
         n->data = std::move(data);
         list.insert(list.begin() + at, n);
@@ -965,7 +973,7 @@ private:
                     area.left += 24;
                 }
                 if (Width(area) > 0)
-                    p.Text(n->text, area, p.font->body, fg);
+                    p.Text(n->GetText(), area, p.font->body, fg);
             }
             p.PopClip();
         }
@@ -1049,7 +1057,11 @@ public:
     void OnActivate() override { OnKey(VK_SPACE); }
     Tip TipAt(float x, float y) const override {
         auto *n = Hit(x, y);
-        return n && !n->tooltip.empty() ? Tip{n->tooltip, Box(n), false} : Widget::TipAt(x, y);
+        if (n) {
+            const auto &tip = n->GetTips();
+            if (!tip.empty()) return {tip, Box(n), false};
+        }
+        return Widget::TipAt(x, y);
     }
     bool OnChar(wchar_t c) override {
         if (!prefixSearch || c <= 32 || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
@@ -1066,8 +1078,10 @@ public:
         int start = FocusedNode() ? FocusedNode()->row_ + (query_.size() == 1) : 0;
         for (int k = 0; k < int(rows_.size()); ++k) {
             auto *n = Row((start + k) % int(rows_.size()));
-            if (n && n->enabled && n->selectable && n->text.size() >= query_.size() &&
-                CompareStringOrdinal(n->text.data(), int(query_.size()), query_.data(), int(query_.size()), TRUE) ==
+            if (!n || !n->enabled || !n->selectable) continue;
+            const auto &name = n->GetText();
+            if (name.size() >= query_.size() &&
+                CompareStringOrdinal(name.data(), int(query_.size()), query_.data(), int(query_.size()), TRUE) ==
                     CSTR_EQUAL)
                 return Select(n, TreeSelectionReason::Keyboard);
         }
@@ -1290,7 +1304,7 @@ public:
         Rebuild();
         for (auto *n : rows_)
             out.Add(n->id, n->parent_ ? n->parent_->id : -1, ExpansionState(n),
-                    checkMode == TreeCheckMode::None ? -1 : int(n->Checked()), n->text.c_str());
+                    checkMode == TreeCheckMode::None ? -1 : int(n->Checked()), n->GetText().c_str());
     }
     int AccessibleItems() const override {
         Rebuild();
@@ -1348,7 +1362,7 @@ public:
         if (!n)
             return false;
         it.type = UIA_TreeItemControlTypeId;
-        it.name = n->text.c_str();
+        it.name = n->GetText().c_str();
         it.index = n->selectable ? key : -1;
         it.selected = IsSelected(n);
         it.enabled = n->enabled;
@@ -1560,7 +1574,7 @@ private:
             p.FillRound(Rect(x + 5, y - 1, r.right - x - 9, 2), 1, ink);
 
             // Repeat the parent's name at the trailing edge only while obscured.
-            const auto &name = Find(s->inside)->text;
+            const auto &name = Find(s->inside)->GetText();
             const float mid = y - H(Find(s->inside)) * .5f;
             if (!name.empty() && mid >= r.top && mid < outline.bottom && Width(r) >= 100) {
                 const float w = (std::min)(Width(r) * .46f, p.MeasureWidth(name, p.font->caption) + 20);
@@ -1718,7 +1732,7 @@ public:
     }
 };
 
-inline TreeNode *TreeNode::Add(std::wstring newText, Icon newIcon, std::any newData) {
+inline TreeNode *TreeNode::Add(Text newText, Icon newIcon, std::any newData) {
     return owner_->Insert(this, -1, std::move(newText), std::move(newIcon), std::move(newData));
 }
 inline void TreeNode::SetHeight(float dip) {
@@ -1741,8 +1755,18 @@ inline void TreeNode::SetChecked(bool checked) {
 inline void TreeNode::Expand(bool open) {
     owner_->SetExpanded(this, open);
 }
-inline void TreeNode::SetText(std::wstring value) {
-    text = std::move(value);
+inline const std::wstring &TreeNode::GetText() const {
+    return text_.Get(owner_->LanguageContext());
+}
+inline const std::wstring &TreeNode::GetTips() const {
+    return tips_.Get(owner_->LanguageContext());
+}
+inline void TreeNode::SetTips(Text value) {
+    tips_.Set(std::move(value));
+    owner_->Invalidate();
+}
+inline void TreeNode::SetText(Text value) {
+    text_.Set(std::move(value));
     owner_->AccessChanged(this);
     owner_->Invalidate();
 }

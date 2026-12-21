@@ -48,12 +48,12 @@ struct Demo : Window {
             for (int i = 1; i <= 10000; ++i) {
                 auto *item = node.Add(L"Record " + std::to_wstring(i), {}, true);
                 item->SetHeight(i % 2 ? 32.f : 48.f);
-                item->tooltip = item->text;
+                item->SetTips(item->TextSource());
             }
             node.SetHasUnrealizedChildren(false);
         };
         tree->createRow = [](TreeNode &node) -> Widget * {
-            return std::any_cast<bool>(&node.data) ? new Label(node.text) : nullptr;
+            return std::any_cast<bool>(&node.data) ? new Label(node.TextSource()) : nullptr;
         };
         tree->reorderMode = TreeReorderMode::Siblings;
         for (auto name : {L"Documents", L"Pictures", L"Projects", L"Archive"}) {

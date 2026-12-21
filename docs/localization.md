@@ -43,6 +43,7 @@ To use just the framework's Chinese strings with no application catalog, call
 | Card text and detail | GetText(), GetDetail() | SetText(value), SetDetail(value) |
 | DropZone, DragHandle label | GetLabel() | SetLabel(value) |
 | TextBox placeholder and clearLabel | GetPlaceholder(), GetClearLabel() | SetPlaceholder(value), SetClearLabel(value) |
+| TreeNode text and tooltip | GetText(), GetTips() | SetText(value), SetTips(value) |
 | Widget tips and accessibleName | GetTips(), GetAccessibleName() | SetTips(value), SetAccessibleName(value) |
 | TabStrip At(i).title | TitleAt(i) | SetTab(i, item) |
 | DropDown and Segmented options | Options() | Pass TextOptions to the constructor |

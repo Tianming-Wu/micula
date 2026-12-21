@@ -250,7 +250,7 @@ void SnapshotChanges(Window &window) {
             CHECK(tree.AccessibleItem(node->id, item));
             CHECK(entry.key == node->id && entry.parent == (node->Parent() ? node->Parent()->id : -1));
             CHECK(entry.toggle == item.toggle && entry.expanded == item.expanded);
-            CHECK(node->text == seen.hierarchy.names.c_str() + entry.name);
+            CHECK(node->GetText() == seen.hierarchy.names.c_str() + entry.name);
         }
     };
     verify(false);
@@ -291,7 +291,7 @@ void SnapshotChanges(Window &window) {
         window.UiaAnnounce();
         auto &snapshot = window.uiaSeen.at(tree.uid).hierarchy;
         CHECK(snapshot.names.size() < 600);
-        CHECK(a->text == snapshot.names.c_str() + snapshot.entries[2].name);
+        CHECK(a->GetText() == snapshot.names.c_str() + snapshot.entries[2].name);
     }
     tree.Clear();
     verify(false);
@@ -621,7 +621,7 @@ void Options() {
     auto *group = t.Add(L"Animals");
     group->selectable = false;
     auto *a = group->Add(L"Alpha"), *b = group->Add(L"Beta"), *c = group->Add(L"Bravo");
-    b->tooltip = L"Second";
+    b->SetTips(L"Second");
     group->Expand();
     t.checkMode = TreeCheckMode::Cascade;
     t.SetMultiSelect(true);

@@ -155,7 +155,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/micula-config-version.cmake"
 option(MICULA_BUILD_TESTS "Build control regression checks" OFF)
 if(MICULA_BUILD_TESTS)
     enable_testing()
-    foreach(_test IN ITEMS probe controls)
+    foreach(_test IN ITEMS probe controls tree)
         add_executable(micula-localization-${_test} tests/localization/${_test}.cpp)
         target_link_libraries(micula-localization-${_test} PRIVATE micula::micula)
         if(MSVC)

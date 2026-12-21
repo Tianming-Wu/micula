@@ -8,6 +8,10 @@ library can be: a minor version may break.
 
 ### Added
 
+- Added live localization with embedded catalogs, per-window and per-widget overrides,
+  deferred formatting, and an optional `micula-tr` tool for extracting and checking translations.
+  See the [migration table](docs/localization.md#migration) for text fields replaced by accessors.
+- TreeView labels, tips, prefix search and accessible names follow the active language.
 - Windows widgets can provide a native cursor by overriding `NativeCursor()`.
 
 - Added a Windows TreeView with keyboard navigation, accessible tree items, custom rows and touch reordering.

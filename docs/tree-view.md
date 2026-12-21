@@ -118,8 +118,23 @@ Rows default to 36 DIPs with a 20 DIP indent. Configure `rowHeight` and `indent`
 before layout. Each row reserves the chevron slot, including leaves.
 Use `onDrawContent` to draw inside `TreeRowContext::contentRect`. The control clips
 the callback to that area and handles the arrow, selection, focus and touch grip.
-Keep `node.text` meaningful for assistive technology. Use `SetText` for live updates.
+Use `node.GetText()` for the current label and `node.SetText(value)` for live updates.
+Keep the label meaningful for assistive technology even with a custom row renderer.
 Avoid changing the tree from drawing or drop validation callbacks.
+
+Node labels and tips accept [translatable text](localization.md). A language change
+clears the search prefix and refreshes accessible names. Node keys, selection, checks
+and expansion state stay intact. Use `TextSource()` to copy a binding into a custom row.
+
+```cpp
+using namespace micula::literals;
+auto *settings = tree->Add("ui.settings"_tr);
+settings->SetTips("ui.settings.hint"_tr);
+tree->createRow = [](TreeNode &node) { return new Label(node.TextSource()); };
+```
+
+A copied binding follows language changes. If you later replace the node's binding
+with `SetText`, update any existing custom label separately.
 
 Arrows expand and collapse independently of selection. Up and Down move through visible
 rows. Left collapses or moves to the parent. Right expands or enters the first child.
@@ -129,7 +144,7 @@ and Shift+F10 call `onContextRequested` with the node and a point in the widget'
 arranged coordinate space. Collapsing a selected descendant moves selection to its parent
 at the collapse boundary. A nonselectable parent can retain focus without selection.
 
-Set `enabled`, `selectable` and `tooltip` on individual nodes. `TreeGuide::OnHover`
+Configure `enabled`, `selectable` and `SetTips(value)` on individual nodes. `TreeGuide::OnHover`
 highlights the current ancestor path. Other guide options are `Always` and `None`.
 `iconSlot` accepts `TreeIconSlot::Auto`, `Always` or `Never`. Typing searches visible,
 enabled, selectable labels by case-insensitive prefix. Repeat a single character
