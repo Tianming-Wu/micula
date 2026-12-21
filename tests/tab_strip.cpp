@@ -363,8 +363,7 @@ int main() {
     w.ArrangeTree();
     CHECK(body->rect.top == 38 && tabs->rect.top == 6);
     CHECK(tabs->rect.right == w.ClientW()-3*32-32);
-    const auto style = GetWindowLongPtrW(w.hwnd,GWL_STYLE);
-    SetWindowLongPtrW(w.hwnd,GWL_STYLE,style | WS_VISIBLE);
+    w.animateCaptionWhenHidden = true;
     Animations(true);
     w.SetCaptionHeight(48);
     CHECK(w.CaptionHeight() == 38 && w.Animating());
@@ -382,7 +381,7 @@ int main() {
     w.SetCaptionHeight(48);
     w.ArrangeTree();
     CHECK(w.CaptionHeight() == 48 && tabs->drawn.top == 16);
-    SetWindowLongPtrW(w.hwnd,GWL_STYLE,style);
+    w.animateCaptionWhenHidden = false;
     w.SetCaptionContent(nullptr);
     w.ArrangeTree();
     CHECK(!w.CaptionContent() && hit(80,25) == HTCAPTION);
@@ -453,7 +452,7 @@ int main() {
     w.Tick(motion::kFast);
     nav->SetTabLayout(CaptionTabLayout::Dynamic,48);
     w.ArrangeTree();
-    SetWindowLongPtrW(w.hwnd,GWL_STYLE,style | WS_VISIBLE);
+    w.animateCaptionWhenHidden = true;
     const auto rail = w.DrawnBox(pane);
     CHECK(rail.top == 48);
     for (int page : {1,0,1,0}) {
@@ -501,7 +500,7 @@ int main() {
     CHECK(nav->Select(1));
     w.ArrangeTree();
     CHECK(w.DrawnBox(nav->content).top == 32 && w.DrawnBox(pane).top == 32);
-    SetWindowLongPtrW(w.hwnd,GWL_STYLE,style);
+    w.animateCaptionWhenHidden = false;
     w.SetCaptionContent(new View,17);
     w.ArrangeTree();
     w.Tick(0.016f);
