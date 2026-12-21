@@ -88,17 +88,18 @@ inline void StackLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
     inner.width = ColumnWidth(box.right - box.left - 2 * pad);
     inner.height = (std::max)(0.0f, box.bottom - box.top - 2 * padY);
 
-    // Two passes, because the children that fill need to know what the others left. Measuring is
-    // cheap -- a label's text is a cached measurement -- and it is what lets a wrapping line size
-    // itself against the width it is really being given rather than the one it was offered.
+    // Keep the measured size with its child so a sorting preview uses the same order in both passes.
+    struct Row { Widget *child; Want want; };
+    std::vector<Row> rows;
+    rows.reserve(host_->children.size());
     float used = 0.0f;
     float filling = 0.0f;
-    int count = 0;
-    for (const auto &child : host_->children) {
-        if (!child->visible || child->AsLayer()) continue;
-        if (gaps && count > 0) used += spec.gap;
-        count++;
-        const Want want = child->Measure(inner);
+    for (std::size_t index = 0; index < host_->children.size(); ++index) {
+        Widget *w = ArrangeChild(index);
+        if (!w->visible || w->AsLayer()) continue;
+        if (gaps && !rows.empty()) used += spec.gap;
+        const Want want = w->Measure(inner);
+        rows.push_back({w, want});
         if (want.h.how == Sizing::Fill) filling += 1.0f;
         else used += want.h.size;
     }
@@ -107,14 +108,10 @@ inline void StackLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
     const float available = (std::max)(0.0f, box.right - box.left - 2 * pad);
     const float left = box.left + pad + (available - inner.width) * 0.5f;
     float y = box.top + padY;
-    int i = 0;
-    for (std::size_t index = 0; index < host_->children.size(); ++index) {
-        Widget *w = ArrangeChild(index);
-        if (!w->visible || w->AsLayer()) continue;
-        if (gaps && i > 0) y += spec.gap;
-        i++;
-
-        const Want want = w->Measure(inner);
+    for (const auto &row : rows) {
+        if (gaps && &row != &rows.front()) y += spec.gap;
+        Widget *w = row.child;
+        const Want &want = row.want;
         float h = want.h.how == Sizing::Fill ? share : want.h.size;
         float width = want.w.size;
         float x = left;

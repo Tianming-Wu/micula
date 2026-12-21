@@ -88,6 +88,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -450,6 +451,17 @@ struct Painter {
     const Fonts   *font = nullptr;
     const Palette *pal  = nullptr;
 
+    // Ancestor clips in surface DIPs. A custom transform may rotate or scale the drawing.
+    RectF clipBounds = D2D1::InfiniteRect();
+    bool IntersectsClip(const RectF &r) const {
+        if (clipBounds.top == D2D1::InfiniteRect().top && clipBounds.left == D2D1::InfiniteRect().left)
+            return true;
+        const auto m = Save();
+        if (m._11 != 1 || m._22 != 1 || m._12 != 0 || m._21 != 0) return true;
+        return r.right + m._31 >= clipBounds.left && r.left + m._31 <= clipBounds.right &&
+               r.bottom + m._32 >= clipBounds.top && r.top + m._32 <= clipBounds.bottom;
+    }
+
     D2D1::Matrix3x2F Save() const { D2D1::Matrix3x2F m; rt->GetTransform(&m); return m; }
     void Restore(const D2D1_MATRIX_3X2_F &m) const { rt->SetTransform(m); }
     void PushClip(const RectF &r) const { rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
@@ -649,7 +661,7 @@ public:
     // of layout fault to see in a screenshot.
     void Text(const std::wstring &s, const D2D1_RECT_F &r, IDWriteTextFormat *fmt,
               const D2D1_COLOR_F &c) const {
-        if (s.empty()) return;
+        if (s.empty() || !IntersectsClip(r)) return;
         rt->DrawText(s.c_str(), (UINT32)s.size(), fmt, r, Brush(c),
                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -1026,6 +1038,7 @@ public:
     std::map<ImageKey, ImageEntry> images;
     std::size_t imageCacheLimit = 128;
     std::uint64_t imageCacheClock = 0;
+    std::uint64_t imageFrameStart = UINT64_MAX;
     void TrimImageCache(std::size_t limit);
     HRESULT lastImageResult = S_OK;
     ID2D1Bitmap1 *CachedImage(ImageKey key);
@@ -1039,6 +1052,7 @@ public:
     // because an arrangement is one walk from the root -- a widget whose parent has not been arranged
     // has no rectangle whose subtree could be arranged on its own.
     bool layoutDirty = true;
+    bool scrollPending = false;
     bool layerCleanupPending = false;
 
     // **How many times this surface's device-tied resources have been thrown away.** A widget that keeps
@@ -1058,6 +1072,19 @@ public:
     // True while the frame loop is the thing running, rather than GetMessage. Read by a page that needs
     // to know whether a value it was handed should animate or land when it lays itself out.
     bool animOn = false;
+    // Limit presentation only on consecutive frames driven by the same bounded animations.
+    bool fullPaint = true;
+    RectF *animationProbe = nullptr;
+    RectF previousAnimationBounds{};
+
+    RectF AnimationBounds() {
+        RectF region{};
+        if (!animOn || AnimationWanted() || localDrag || layerCleanupPending) return region;
+        animationProbe = &region;
+        const bool other = Animating();
+        animationProbe = nullptr;
+        return other ? RectF{} : region;
+    }
     bool alive = true;
 
     float scale() const { return dpi / 96.0f; }
@@ -1086,7 +1113,7 @@ public:
     // all. A surface nobody can see wants none -- which is why an animation in a minimised window
     // costs nothing, and why scrolling a control out of the viewport stops the frames it was using.
     bool WantsFrame() const {
-        return Visible() && (layoutDirty || layerCleanupPending || Animating() || AnimationWanted());
+        return Visible() && (layoutDirty || scrollPending || layerCleanupPending || Animating() || AnimationWanted());
     }
 
     // ---- input ------------------------------------------------------------------------------------
@@ -1464,7 +1491,10 @@ public:
     // *is* animating, invalidating as well buys nothing and costs a frame: the region it sets is handed
     // back by the next PeekMessage as a WM_PAINT, which draws the surface a second time in the same
     // frame, from the state before the tick. See `Paint` and the WM_PAINT case.
-    void Invalidate() { if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE); }
+    void Invalidate() {
+        fullPaint = true;
+        if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE);
+    }
 
     // ---- the tree -----------------------------------------------------------------------------------
     //
@@ -1482,6 +1512,7 @@ public:
     // Client space above the content overlays, for a surface whose root also draws the caption.
     virtual float PopupTopInset() const { return 0.0f; }
     void ArrangeTree() {
+        fullPaint = true;
         layoutDirty = false;
         SyncLanguage();
         if (!content) return;
@@ -1510,6 +1541,7 @@ public:
     // buttons and weighs them when the loop asks whether anything is moving -- which is what the
     // virtuals below are for, and all they are for.
     void Frame() {
+        scrollPending = false;
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         float dt = (float)((double)(now.QuadPart - qpcLast.QuadPart) /
@@ -1871,11 +1903,16 @@ public:
         int expanded = -1;
         bool hasScroll = false;
         float scroll = 0.0f;        // 0 to 100, which is what a client is told in
-        int focusKey = -1, choice = -1, version = 0;
+        int focusKey = -1, version = 0;
+        std::vector<int> selection;
         bool reused = false;
-        std::vector<std::pair<int,int>> hierarchy;
-        std::unordered_map<int,int> expansion;
-        std::vector<char> chosen;    // one per item, and whether it is the chosen one
+        Widget::HierarchySnapshot hierarchy;
+        struct Edit {
+            int index, toggle;
+            size_t name;
+        };
+        std::vector<Edit> edits;
+        bool hierarchical = false;
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
         // made of -- enough to tell a client that what it is holding is still there, and to say which
@@ -1983,6 +2020,21 @@ public:
     }
     // Owns the supplied widget. The original page keeps its layout, children and local origin.
     void SetCaptionContent(Widget *widget, float left = 0, float dragSpace = 32);
+    // Keep the window title alongside caption content. A long title yields
+    // space to the controls at the right when the window becomes narrow.
+    void SetCaptionTitleVisible(bool visible) {
+        keepCaptionTitle_ = visible;
+        layoutDirty = true;
+        Invalidate();
+    }
+    float CaptionTitleEnd(float textLeft) const {
+        return textLeft + std::ceil(fonts.Measure(fonts.caption, DisplayTitle())) + 8.f;
+    }
+    float CaptionContentLeft() const {
+        if (captionBelow_ || !keepCaptionTitle_) return captionLeft_;
+        const float limit = (std::max)(0.f, CaptionButtonsLeft() - captionDragSpace_ - 96.f);
+        return (std::max)(captionLeft_, (std::min)(limit,CaptionTitleEnd(appIcon ? 36.f : 12.f)));
+    }
     // A separate row keeps the ordinary title and uses the full client width.
     // The host layout reserves that row above its page, leaving the pane independent.
     void SetCaptionContentBelow(bool below) {
@@ -2006,6 +2058,7 @@ private:
     View *captionBody_ = nullptr;
     int captionUid_ = 0;
     bool captionBelow_ = false;
+    bool keepCaptionTitle_ = false;
     motion::Track captionHeight_{kCaptionH};
     TextAlign captionTitleAlign_ = TextAlign::Left;
     float captionLeft_ = 0, captionDragSpace_ = 32;
@@ -2017,7 +2070,7 @@ private:
             auto *body = win.captionBody_;
             body->drawn = body->rect = { 0, bottom, box.right, (std::max)(bottom, box.bottom) };
             if (auto *bar = win.CaptionContent()) {
-                const float left = win.captionLeft_;
+                const float left = win.CaptionContentLeft();
                 const bool below = win.captionBelow_;
                 const float right = (std::max)(left, below ? box.right :
                                                 win.CaptionButtonsLeft() - win.captionDragSpace_);
@@ -2256,6 +2309,8 @@ inline bool Surface::CreateSizedResources() {
 }
 
 inline void Surface::ReleaseSizedResources() {
+    fullPaint = true;
+    previousAnimationBounds = {};
     if (dc) dc->SetTarget(nullptr);
     if (target) { target->Release(); target = nullptr; }
 }
@@ -2390,7 +2445,7 @@ inline ID2D1PathGeometry *ChildRegionMask(const Painter &p, const std::vector<Re
     return path;
 }
 
-inline void PaintTree(const Painter &p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
+inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
                       bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
     if ((!w->visible && !paintHiddenRoot) || w == skip) return;
     const D2D1_RECT_F where = w->VisualBounds();
@@ -2429,6 +2484,19 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy, const Wid
     // sliding list drawn past the panel's edge, and the row at the other edge cut off. See
     // Widget::Clips.
     const bool clips = w->Clips();
+    if (clips) {
+        const auto box = w->ClipBox();
+        auto &clip = p.clipBounds;
+        clip.left = (std::max)(clip.left, box.left + ox + mx);
+        clip.top = (std::max)(clip.top, box.top + oy + my);
+        clip.right = (std::min)(clip.right, box.right + ox + mx);
+        clip.bottom = (std::min)(clip.bottom, box.bottom + oy + my);
+        if (clip.right <= clip.left || clip.bottom <= clip.top) {
+            if (fading) p.rt->PopLayer();
+            p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            return;
+        }
+    }
     ID2D1PathGeometry *mask = nullptr;
     if (clips) {
         const Corners radii = w->ClipCorners();
@@ -2578,6 +2646,19 @@ inline bool Surface::PresentDragFeedback(DragSession &session) {
 // while something is moving, and from a subclass's WM_PAINT when nothing is -- which is why the
 // arrangement is asked for again here: the loop is what normally arranges, and in that case there is
 // no loop. Idempotent either way: a paint that follows a frame finds the flag already clear.
+inline bool Widget::ContinuousAnimation(float width, float height) const {
+    auto *owner = surface();
+    if (!owner || !owner->animationProbe) return true;
+    auto &region = *owner->animationProbe;
+    const auto at = owner->DrawnBox(this);
+    auto box = Rect(at.left + (Width(rect) - width) * .5f, at.top + (Height(rect) - height) * .5f, width, height);
+    if (Width(region) <= 0) region = box;
+    else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
+                    (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    // Continue the normal animation walk to detect any unbounded animation.
+    return false;
+}
+
 inline void Surface::Paint() {
     if (!CreateDevice() || !target) {
         OnRenderFailure("CreateDevice", E_FAIL);
@@ -2598,7 +2679,26 @@ inline void Surface::Paint() {
     const bool onDesktop = drag && PresentDragOverlay(*drag, lifted, opacity);
     const bool feedbackOnDesktop = drag && PresentDragFeedback(*drag);
 
+    const auto bounds = AnimationBounds();
+    RECT dirty{};
+    bool partial = !fullPaint && Width(bounds) > 0 && Height(bounds) > 0 &&
+                   SameRect(bounds, previousAnimationBounds);
+    previousAnimationBounds = bounds;
+    fullPaint = false;
+    if (partial) {
+        const auto pixels = target->GetPixelSize();
+        const float s = scale();
+        dirty = { (std::max)(0L, LONG(std::floor(bounds.left * s)) - 2),
+                  (std::max)(0L, LONG(std::floor(bounds.top * s)) - 2),
+                  (std::min)(LONG(pixels.width), LONG(std::ceil(bounds.right * s)) + 2),
+                  (std::min)(LONG(pixels.height), LONG(std::ceil(bounds.bottom * s)) + 2) };
+        partial = dirty.right > dirty.left && dirty.bottom > dirty.top;
+        if (partial) p.clipBounds = {dirty.left / s, dirty.top / s, dirty.right / s, dirty.bottom / s};
+    }
+    imageFrameStart = imageCacheClock;
     dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (partial) p.PushClip(p.clipBounds);
     // Transparent when the material is there, opaque when it is not. This one call is the difference
     // between a Mica window and a grey one. See `Backdrop`.
     dc->Clear(Backdrop());
@@ -2617,11 +2717,20 @@ inline void Surface::Paint() {
         if (!feedbackOnDesktop && drag->source.feedback) drag->source.feedback(p, drag->position);
     }
     PaintFurniture(p);
+    if (partial) p.PopClip();
+    imageFrameStart = UINT64_MAX;
     const HRESULT hr = dc->EndDraw();
     if (SUCCEEDED(hr)) {
-        const auto present = swap->Present(1, 0);
+        DXGI_PRESENT_PARAMETERS params{};
+        params.DirtyRectsCount = 1;
+        params.pDirtyRects = &dirty;
+        const auto present = partial ? swap->Present1(1, 0, &params) : swap->Present(1, 0);
+        if (present != S_OK) fullPaint = true;
         if (FAILED(present)) OnRenderFailure("Present", present);
-    } else OnRenderFailure("EndDraw", hr);
+    } else {
+        fullPaint = true;
+        OnRenderFailure("EndDraw", hr);
+    }
 
     // The GPU went away -- a driver update, a remote session, a virtual display driver
     // being removed. Everything device-bound is thrown away and rebuilt on the next
@@ -2866,7 +2975,15 @@ inline ID2D1Bitmap1 *Surface::CachedImage(ImageKey key) {
                                            pixels->bytes.data(), pixels->width * 4, &props, &bitmap);
         if (FAILED(lastImageResult)) return nullptr;
     }
-    TrimImageCache(imageCacheLimit - 1);
+    if (images.size() >= imageCacheLimit) {
+        auto age = [](const auto &a, const auto &b) { return a.second.lastUsed < b.second.lastUsed; };
+        auto victim = std::min_element(images.begin(), images.end(), age);
+        // Once every entry has been drawn this frame, reuse one overflow slot. Evicting
+        // the oldest would invalidate the first image needed on the next identical pass.
+        if (victim->second.lastUsed > imageFrameStart)
+            victim = std::max_element(images.begin(), images.end(), age);
+        images.erase(victim);
+    }
     auto entry = images.emplace(std::move(key), ImageEntry{std::move(bitmap), ++imageCacheClock});
     return entry.first->second.bitmap.Get();
 }
@@ -2998,9 +3115,11 @@ inline void Window::PaintCaption(const Painter &p) {
     const D2D1_COLOR_F fg = active ? c.textPrimary : c.textDisabled;
 
     const auto *bar = CaptionContent();
-    const bool showTitle = !bar || !bar->visible || captionBelow_;
+    const bool shared = bar && bar->visible && !captionBelow_;
+    const bool showTitle = !shared || keepCaptionTitle_;
+    const float titleRight = shared ? (std::min)(left,bar->rect.left) : left;
     if (showTitle) EnsureIconBitmap();
-    if (showTitle && iconBitmap && left >= 36.0f) {
+    if (showTitle && iconBitmap && titleRight >= 36.0f) {
         // The four-argument overload, which belongs to ID2D1DeviceContext. The
         // five-argument one with the D2D1_OPACITY_MASK_CONTENT enum is
         // ID2D1RenderTarget's, and it is only legal while the antialias mode is
@@ -3027,8 +3146,8 @@ inline void Window::PaintCaption(const Painter &p) {
 
     // Beside the icon when there is one, and at the icon's own inset when there is not.
     const float titleLeft = iconBitmap ? 36.0f : 12.0f;
-    if (showTitle && left - 8 > titleLeft) {
-        RectF box{titleLeft, 0, left - 8, CaptionHeight()};
+    if (showTitle && titleRight - 8 > titleLeft) {
+        RectF box{titleLeft, 0, titleRight - 8, CaptionHeight()};
         const std::wstring title = DisplayTitle();
         p.AlignTitle(box, CaptionTitleAlign(), title, p.font->caption);
         p.Text(title, box, p.font->caption, fg);
@@ -3987,10 +4106,12 @@ inline Widget *Surface::PointerOver(float x, float y) {
     return capture ? capture : HitTest(x, y);
 }
 
-// The cursor for that widget, and the whole of what a control has to say about it. Three of them and
-// no more: the I-beam of a text field, the hand of something that is a link, and the arrow everything
-// else gets -- which is also what nothing under the pointer gets.
+// A widget can supply a cursor handle. Otherwise use the standard I-beam, pointing hand or arrow.
 inline void Surface::ApplyCursor(Widget *over) {
+    if (const auto cursor = over ? over->NativeCursor() : nullptr) {
+        SetCursor(cursor);
+        return;
+    }
     SetCursor(LoadCursorW(nullptr, !over             ? kCursorArrow
                                  : over->TextCursor() ? kCursorIBeam
                                  : over->HandCursor() ? kCursorHand
@@ -5232,6 +5353,7 @@ inline bool App::Moving() {
         // A surface that is not moving still has to keep its own flag honest: false means its
         // Invalidate() sets an update region and its WM_PAINT does the drawing, which is how a
         // surface that is not animating is meant to be repainted.
+        if (!on) w->previousAnimationBounds = {};
         w->animOn = on;
         if (on) any = true;
     }
@@ -5899,7 +6021,7 @@ struct UiaElement : IRawElementProviderSimple,
                     IExpandCollapseProvider,
                     IScrollProvider,
                     ISelectionProvider,
-                    ISelectionItemProvider {
+                    ISelectionItemProvider, IScrollItemProvider {
     // `uid` 0 is the window itself, which is the root of the tree; `item` is which of that widget's
     // items this element is, or -1 for the widget itself. See `Widget::AccessibleItems`.
     UiaElement(Surface *w, int uid, int item = -1) : win(w), widget(uid), item(item) {}
@@ -5928,6 +6050,8 @@ struct UiaElement : IRawElementProviderSimple,
             *out = static_cast<IScrollProvider *>(this);
         else if (iid == __uuidof(ISelectionProvider))
             *out = static_cast<ISelectionProvider *>(this);
+        else if (iid == __uuidof(IScrollItemProvider))
+            *out = static_cast<IScrollItemProvider *>(this);
         else if (iid == __uuidof(ISelectionItemProvider))
             *out = static_cast<ISelectionItemProvider *>(this);
         else
@@ -5968,7 +6092,11 @@ struct UiaElement : IRawElementProviderSimple,
         if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (IsItem()) {
             Widget::Item it;
-            if (id == UIA_ExpandCollapsePatternId && Item(&it) && it.expanded >= 0)
+            Item(&it);
+            if (id == UIA_ScrollItemPatternId && it.level) *out = static_cast<IScrollItemProvider *>(this);
+            if (id == UIA_InvokePatternId && it.invokable) *out = static_cast<IInvokeProvider *>(this);
+            if (id == UIA_TogglePatternId && it.toggle >= 0) *out = static_cast<IToggleProvider *>(this);
+            if (id == UIA_ExpandCollapsePatternId && it.expanded >= 0)
                 *out = static_cast<IExpandCollapseProvider *>(this);
             if (id == UIA_SelectionItemPatternId && SelectableItem())
                 *out = static_cast<ISelectionItemProvider *>(this);
@@ -6042,9 +6170,12 @@ struct UiaElement : IRawElementProviderSimple,
         case UIA_PositionInSetPropertyId: return isItem ? SmallInt(out, it.level ? it.position : item + 1) : S_OK;
         case UIA_SizeOfSetPropertyId:
             return isItem ? SmallInt(out, it.level ? it.siblings : w->AccessibleItems()) : S_OK;
-        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, !isItem && w->AccessibleActionable());
+        case UIA_IsScrollItemPatternAvailablePropertyId: return Flag(out, it.level > 0);
+        case UIA_SelectionCanSelectMultiplePropertyId: return Flag(out, !isItem && w->AccessibleMultiple());
+        case UIA_ToggleToggleStatePropertyId: return SmallInt(out, isItem ? it.toggle : w->AccessibleToggle());
+        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, isItem ? it.invokable : w->AccessibleActionable());
         case UIA_IsTogglePatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleToggle() >= 0);
+            return Flag(out, isItem ? it.toggle >= 0 : w->AccessibleToggle() >= 0);
         case UIA_IsValuePatternAvailablePropertyId:  return Flag(out, !isItem && HasText(*w));
         case UIA_IsRangeValuePatternAvailablePropertyId:
             return Flag(out, !isItem && HasRange(*w));
@@ -6094,6 +6225,18 @@ struct UiaElement : IRawElementProviderSimple,
             (item >= 0 || dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild)) {
             if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
             int key = w->AccessibleRelative(item, dir);
+            if (item >= 0) {
+                if (dir == NavigateDirection_FirstChild || (dir == NavigateDirection_LastChild && key < 0)) {
+                    if (auto *child = w->AccessibleItemContent(item)) {
+                        *out = new UiaElement(win, child->uid);
+                        return S_OK;
+                    }
+                }
+                if (dir == NavigateDirection_PreviousSibling && key < 0) {
+                    const int owner = w->AccessibleRelative(item, NavigateDirection_Parent);
+                    if (auto *child = w->AccessibleItemContent(owner)) *out = new UiaElement(win, child->uid);
+                }
+            }
             if (key >= 0 || dir == NavigateDirection_Parent) *out = new UiaElement(win, widget, key);
             return S_OK;
         }
@@ -6130,12 +6273,21 @@ struct UiaElement : IRawElementProviderSimple,
             // an element of its own, because the window already is one.
             Widget *p = Target();
             Widget *up = p ? p->parent : nullptr;
-            *out = new UiaElement(win, (up && up != win->content.get()) ? up->uid : 0);
+            *out = new UiaElement(win, (up && up != win->content.get()) ? up->uid : 0,
+                                  up ? up->AccessibleContentKey(p) : -1);
             return S_OK;
         }
         // A sibling is one of the *parent's* children, so the set to count and walk is the parent's.
         Widget *p = Target();
         Widget *parent = p ? p->parent : nullptr;
+        if (parent && parent->AccessibleHierarchy()) {
+            int owner = parent->AccessibleContentKey(p);
+            if (owner >= 0 && dir == NavigateDirection_NextSibling) {
+                int key = parent->AccessibleRelative(owner, NavigateDirection_FirstChild);
+                if (key >= 0) *out = new UiaElement(win, parent->uid, key);
+            }
+            return S_OK;
+        }
         const int at = SiblingIndex(p);
         const int among = VisibleChildren(parent ? parent : win->content.get());
         if (at < 0) return S_OK;
@@ -6265,9 +6417,20 @@ struct UiaElement : IRawElementProviderSimple,
     // Both are the keyboard's own action: `OnActivate` is Space, which presses a button and
     // switches a switch. A disabled control still answers and says it cannot, which is what a
     // client draws a greyed item from -- silence would look like a control without the pattern.
+    HRESULT STDMETHODCALLTYPE ScrollIntoView() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return ScrollIntoView(); });
+        auto *w = Target();
+        return w && w->AccessibleScrollKey(item) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
     HRESULT STDMETHODCALLTYPE Invoke() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Invoke(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleInvokeKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || !w->AccessibleActionable()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         w->OnActivate();
@@ -6278,6 +6441,12 @@ struct UiaElement : IRawElementProviderSimple,
     HRESULT STDMETHODCALLTYPE Toggle() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Toggle(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleToggleKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || w->AccessibleToggle() < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         // And a control that may not be changed says so -- the same refusal `SetValue` gives --
@@ -6292,7 +6461,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_ToggleState(out); });
         if (!out) return E_INVALIDARG;
         Widget *w = Target();
-        const int state = w ? w->AccessibleToggle() : -1;
+        Widget::Item it;
+        const int state = item >= 0 ? (Item(&it) ? it.toggle : -1) : w ? w->AccessibleToggle() : -1;
         if (state < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         *out = state == 1 ? ToggleState_On
              : state == 2 ? ToggleState_Indeterminate
@@ -6509,19 +6679,14 @@ struct UiaElement : IRawElementProviderSimple,
     }
 
     // ---- which of a set is chosen -------------------------------------------------------------
-    // The set is the widget and the chosen thing is one of its items: one choice out of the rows of a
-    // list, the cells of a segmented control, the items of a pane. Choosing is `Select`, which goes
-    // through the control's own path, and `RemoveFromSelection` has nothing to do -- see below.
+    // Query selected keys without asking for the geometry of every item.
     HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY **out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return GetSelection(out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
         Widget *w = Target();
         if (!w) return UIA_E_ELEMENTNOTAVAILABLE;
-        std::vector<int> chosen;
-        Widget::Item it;
-        for (int i = 0; i < w->AccessibleItems(); i++)
-            if (w->AccessibleItem(w->AccessibleKey(i), it) && it.selected) chosen.push_back(w->AccessibleKey(i));
+        const auto chosen = w->AccessibleSelection();
         SAFEARRAY *a = SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)chosen.size());
         if (!a) return E_OUTOFMEMORY;
         for (size_t k = 0; k < chosen.size(); k++) {
@@ -6537,11 +6702,10 @@ struct UiaElement : IRawElementProviderSimple,
         *out = a;
         return S_OK;
     }
-    // One choice, and the set is never empty: a drop-down always names something and a pane is always
-    // on something. A client that offers a "clear" would be offering a state the control cannot be in.
     HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL *out) override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return get_CanSelectMultiple(out); });
         if (!out) return E_INVALIDARG;
-        *out = FALSE;
+        *out = Target() && Target()->AccessibleMultiple();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL *out) override {
@@ -6565,16 +6729,19 @@ struct UiaElement : IRawElementProviderSimple,
         win->Invalidate();
         return S_OK;
     }
-    // The same thing here, because there is one of them: this control's set always has a choice in it
-    // and cannot have two. See `get_CanSelectMultiple`.
-    HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return AddToSelection(); });
+        if (!Item()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Target()->AccessibleHierarchy()) return Select();
+        return Target()->AccessibleChangeSelection(item, true) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
     // Optional selection is supported by hierarchical controls.
     HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return RemoveFromSelection(); });
         Widget::Item it;
         if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!Target()->AccessibleHierarchy()) return UIA_E_NOTSUPPORTED;
-        return !it.selected || Target()->AccessibleSelect(0) ? S_OK : UIA_E_NOTSUPPORTED;
+        return Target()->AccessibleChangeSelection(item, false) ? S_OK : UIA_E_NOTSUPPORTED;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelected(out); });
@@ -6824,6 +6991,7 @@ inline void Window::UiaAnnounce() {
 
     // One pass, and the only pass: what a control says is asked of the control, so there is nothing
     // kept in step and nothing a page can forget to tell.
+    const bool listening = uia.ClientsAreListening();
     uiaNow.clear();
     std::function<void(Widget *, int)> look = [&](Widget *w, int parentUid) {
         UiaSeen &s = uiaNow[w->uid];
@@ -6848,23 +7016,43 @@ inline void Window::UiaAnnounce() {
         s.version = w->AccessibleStructureVersion();
         auto previous = uiaSeen.find(w->uid);
         s.reused = s.version && previous != uiaSeen.end() && previous->second.version == s.version;
-        if (s.reused) {
-            s.hierarchy = std::move(previous->second.hierarchy);
-            s.expansion = std::move(previous->second.expansion);
-        }
-        s.choice = w->AccessibleSelectedKey();
+        if (items) s.selection = w->AccessibleSelection();
         s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
-        s.chosen.resize(w->AccessibleHierarchy() ? 0 : (size_t)items);
-        for (int i = 0; !s.reused && i < items; i++) {
-            Widget::Item it;
-            if (w->AccessibleHierarchy()) {
-                int key = w->AccessibleKey(i);
-                if (!w->AccessibleItem(key, it)) continue;
-                s.hierarchy.emplace_back(key, w->AccessibleRelative(key, NavigateDirection_Parent));
-                s.expansion[key] = it.expanded;
-                continue;
+        s.hierarchical = w->AccessibleHierarchy();
+        if (s.hierarchical) {
+            auto edits = w->TakeAccessibleChanges();
+            if (s.reused && previous->second.hierarchy.retired > previous->second.hierarchy.names.size() / 2)
+                s.reused = false;
+            // Keep a baseline even when no client is attached. Reuse its storage whenever
+            // the prior frame does not need to be compared with this one.
+            if (previous != uiaSeen.end() && (s.reused || !listening))
+                s.hierarchy = std::move(previous->second.hierarchy);
+            if (!s.reused) {
+                s.hierarchy.entries.clear();
+                s.hierarchy.names.clear();
+                s.hierarchy.retired = 0;
+                s.hierarchy.entries.reserve(items);
+                if (listening && previous != uiaSeen.end() && items >= previous->second.items / 2)
+                    s.hierarchy.names.reserve(previous->second.hierarchy.names.size() + 64);
+                w->AccessibleSnapshot(s.hierarchy);
+            } else for (int i : edits) {
+                if (i < 0 || size_t(i) >= s.hierarchy.entries.size()) continue;
+                auto &entry = s.hierarchy.entries[i];
+                Widget::Item item;
+                if (!w->AccessibleItem(entry.key, item)) continue;
+                const auto *before = s.hierarchy.names.c_str() + entry.name;
+                const auto *name = item.name ? item.name : L"";
+                const bool renamed = std::wcscmp(before, name) != 0;
+                if (!renamed && item.toggle == entry.toggle) continue;
+                if (listening) s.edits.push_back({i, entry.toggle, entry.name});
+                if (renamed) {
+                    s.hierarchy.retired += std::wcslen(before) + 1;
+                    entry.name = s.hierarchy.names.size();
+                    s.hierarchy.names.append(name);
+                    s.hierarchy.names.push_back(L'\0');
+                }
+                entry.toggle = item.toggle;
             }
-            s.chosen[(size_t)i] = (w->AccessibleItem(i, it) && it.selected) ? 1 : 0;
         }
         s.items = items;
         s.kids.clear();
@@ -6875,18 +7063,21 @@ inline void Window::UiaAnnounce() {
         }
     };
     look(content.get(), 0);
+    if (!listening) {
+        uiaSeeded = true;
+        uiaSeen.swap(uiaNow);
+        return;
+    }
 
     // The old value and the new one are handed over as they are made, and cleared here: a VARIANT
     // passed by value is the same string, so exactly one side of each of these frees it.
-    const bool listening = uia.ClientsAreListening();
     auto tell = [&](int uid, int item, PROPERTYID id, VARIANT was, VARIANT now) {
-        if (!listening || !uia.RaisePropertyChanged) return;
+        if (!uia.RaisePropertyChanged) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaisePropertyChanged(e, id, was, now);
         e->Release();
     };
     auto shout = [&](int uid, int item, EVENTID id) {
-        if (!listening) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaiseAutomationEvent(e, id);
         e->Release();
@@ -6896,7 +7087,7 @@ inline void Window::UiaAnnounce() {
     // `GetRuntimeId` hands out, because an id a client is told about has to be one it can have seen.
     // Without them a client is told that something changed and not what, which is worth very little.
     auto raise = [&](int parentUid, StructureChangeType kind, const std::vector<int> &who) {
-        if (!listening || !uia.RaiseStructureChanged) return;
+        if (!uia.RaiseStructureChanged) return;
         UiaElement *e = new UiaElement(this, parentUid, -1);
         std::vector<int> ids;
         for (int one : who) {
@@ -6941,7 +7132,13 @@ inline void Window::UiaAnnounce() {
                 if (!came.empty()) raise(uid, StructureChangeType_ChildAdded, came);
             }
         }
-        if (seeded && (a.items != b.items || (!b.reused && a.hierarchy != b.hierarchy))) {
+        const auto &oldRows = a.hierarchy.entries;
+        const auto &rows = b.hierarchy.entries;
+        const bool changed = !b.reused &&
+            !std::equal(oldRows.begin(), oldRows.end(), rows.begin(), rows.end(), [](const auto &x, const auto &y) {
+                return x.key == y.key && x.parent == y.parent;
+            });
+        if (seeded && (a.items != b.items || changed)) {
             // A list whose options were replaced is not a list with one option changed: every element
             // the client holds for it is the wrong one now, and there is no id that names a set that
             // replaced another. This is the event that says exactly that, and the only one that can.
@@ -6979,41 +7176,92 @@ inline void Window::UiaAnnounce() {
             VariantClear(&was);
             VariantClear(&now);
         }
-        if (!b.reused) for (const auto &entry : b.expansion) {
-            auto old = a.expansion.find(entry.first);
-            if (old != a.expansion.end() && old->second != entry.second) {
-                auto was = UiaVarInt(old->second), now = UiaVarInt(entry.second);
-                tell(uid, entry.first, UIA_ExpandCollapseExpandCollapseStatePropertyId, was, now);
-            }
-        }
         if (a.focusKey >= 0 && a.focusKey != b.focusKey && b.focusKey >= 0)
             shout(uid, b.focusKey, UIA_AutomationFocusChangedEventId);
-        if (a.choice != b.choice) {
-            for (int key : {a.choice, b.choice}) if (key >= 0 && b.expansion.count(key)) {
-                auto was = UiaVarBool(key == a.choice), now = UiaVarBool(key == b.choice);
+        auto properties = [&](const auto &row, const wchar_t *beforeName, int toggle) {
+            const auto *afterName = b.hierarchy.names.c_str() + row.name;
+            if (std::wcscmp(beforeName, afterName) != 0) {
+                auto was = UiaVarText(beforeName), now = UiaVarText(afterName);
+                tell(uid, row.key, UIA_NamePropertyId, was, now);
+                VariantClear(&was);
+                VariantClear(&now);
+            }
+            if (toggle != row.toggle && toggle >= 0 && row.toggle >= 0)
+                tell(uid, row.key, UIA_ToggleToggleStatePropertyId, UiaVarInt(toggle), UiaVarInt(row.toggle));
+        };
+        for (const auto &edit : b.edits)
+            properties(rows[edit.index], b.hierarchy.names.c_str() + edit.name, edit.toggle);
+        if (b.hierarchical && !b.reused) {
+            using Entry = Widget::HierarchySnapshot::Entry;
+            // A single insertion, removal or fold shifts an otherwise identical suffix.
+            // Match both ends directly and index only the reordered middle by stable key.
+            size_t first = 0, oldEnd = oldRows.size(), end = rows.size();
+            while (first < oldEnd && first < end && oldRows[first].key == rows[first].key) ++first;
+            while (first < oldEnd && first < end && oldRows[oldEnd - 1].key == rows[end - 1].key) {
+                --oldEnd;
+                --end;
+            }
+            std::unordered_map<int, const Entry *> displaced;
+            if (first < end)
+                for (size_t i = first; i < oldEnd; ++i)
+                    displaced.emplace(oldRows[i].key, &oldRows[i]);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto &row = rows[i];
+                const Entry *old;
+                if (i < first) old = &oldRows[i];
+                else if (i >= end) old = &oldRows[oldEnd + (i - end)];
+                else {
+                    auto found = displaced.find(row.key);
+                    if (found == displaced.end()) continue;
+                    old = found->second;
+                }
+                if (old->expanded != row.expanded)
+                    tell(uid, row.key, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                         UiaVarInt(old->expanded), UiaVarInt(row.expanded));
+                properties(row, a.hierarchy.names.c_str() + old->name, old->toggle);
+            }
+        }
+        if (b.hierarchical && a.selection != b.selection) {
+            std::unordered_map<int,int> delta;
+            for (int key : a.selection) --delta[key];
+            for (int key : b.selection) ++delta[key];
+            auto announceSelection = [&](int key, int change) {
+                if (!change) return;
+                auto was = UiaVarBool(change < 0), now = UiaVarBool(change > 0);
                 tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, was, now);
-                shout(uid, key, key == b.choice ? UIA_SelectionItem_ElementSelectedEventId :
-                                                  UIA_SelectionItem_ElementRemovedFromSelectionEventId);
+                shout(uid, key, change < 0 ? UIA_SelectionItem_ElementRemovedFromSelectionEventId :
+                    b.selection.size() > 1 ? UIA_SelectionItem_ElementAddedToSelectionEventId :
+                                             UIA_SelectionItem_ElementSelectedEventId);
+            };
+            // A collapse can retire many selected fragments at once. Filter in one pass.
+            if (changed) {
+                for (const auto &row : rows) {
+                    auto it = delta.find(row.key);
+                    if (it != delta.end()) announceSelection(row.key, it->second);
+                }
+            } else {
+                for (auto [key, change] : delta) announceSelection(key, change);
             }
             shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
-        const size_t count = a.chosen.size() < b.chosen.size() ? a.chosen.size() : b.chosen.size();
-        bool moved = false;
-        for (size_t i = 0; i < count; i++) {
-            if (a.chosen[i] == b.chosen[i]) continue;
-            VARIANT was = UiaVarBool(a.chosen[i] != 0);
-            VARIANT now = UiaVarBool(b.chosen[i] != 0);
-            tell(uid, (int)i, UIA_SelectionItemIsSelectedPropertyId, was, now);
-            VariantClear(&was);
-            VariantClear(&now);
-            // The event for the arriving half of it: a client that reads "4 of 6, selected" off the
-            // item's own properties wants to be told which item, and this is the one that says it.
-            if (b.chosen[i]) shout(uid, (int)i, UIA_SelectionItem_ElementSelectedEventId);
-            moved = true;
+        if (!b.hierarchical && a.selection != b.selection) {
+            // Flat controls return selected indices in display order.
+            const int count = (std::min)(a.items, b.items);
+            bool moved = false;
+            auto notify = [&](int key, bool selected) {
+                if (key < 0 || key >= count) return;
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, UiaVarBool(!selected), UiaVarBool(selected));
+                if (selected) shout(uid, key, UIA_SelectionItem_ElementSelectedEventId);
+                moved = true;
+            };
+            auto old = a.selection.begin(), now = b.selection.begin();
+            while (old != a.selection.end() || now != b.selection.end()) {
+                if (now == b.selection.end() || (old != a.selection.end() && *old < *now)) notify(*old++, false);
+                else if (old == a.selection.end() || *now < *old) notify(*now++, true);
+                else { ++old; ++now; }
+            }
+            if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
-        // And once for the set: which of them is chosen is not what it was, which is a sentence
-        // about the container and not about either row.
-        if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
     }
     uiaSeen.swap(uiaNow);
 }
@@ -7210,6 +7458,7 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // to happen or the window shows the size it had when the drag started.
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
+        self->fullPaint = true;
         if (!self->animOn || self->inSizeMove || self->oleDragOver) self->Paint();
         EndPaint(h, &ps);
         return 0;

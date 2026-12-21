@@ -102,6 +102,7 @@ struct MenuPanel : Widget {
     // same answer a list of countries gives. One element per row, and no widget per row.
     int AccessibleType() const override { return UIA_MenuControlTypeId; }
     int AccessibleItems() const override;
+    std::vector<int> AccessibleSelection() const override;
     bool AccessibleItem(int i, Item &out) const override;
 };
 
@@ -1301,6 +1302,13 @@ inline void MenuPanel::OnRelease() {
 }
 
 inline int MenuPanel::AccessibleItems() const { return menu ? (int)menu->rows.size() : 0; }
+
+inline std::vector<int> MenuPanel::AccessibleSelection() const {
+    std::vector<int> keys;
+    for (int i = 0; i < AccessibleItems(); ++i)
+        if (menu->rows[i].checked) keys.push_back(i);
+    return keys;
+}
 
 inline bool MenuPanel::AccessibleItem(int i, Item &out) const {
     if (!menu || i < 0 || i >= (int)menu->rows.size()) return false;

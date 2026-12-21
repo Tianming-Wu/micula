@@ -297,14 +297,17 @@ struct SideNav : Widget {
     // a client has to be able to read the group it labels, and it is not a place a choice can be: the
     // difference is the index, which a heading does not have. See `Widget::AccessibleItems`.
     int AccessibleType() const override { return UIA_ListControlTypeId; }
-    int AccessibleItems() const override {
-        // **Its own copy of the rows, never the frame's.** A screen reader asks from the thread
-        // UIAutomationCore made for it, and `Build` writes a member: a list shared with the frame would
-        // be one the frame cleared and refilled under it, which is a crash rather than a wrong answer.
-        // See `RowsInto`.
-        std::vector<Row> local;
-        RowsInto(local);
-        return (int)local.size();
+    int AccessibleItems() const override { return int(items.size() + footer.size()); }
+    std::vector<int> AccessibleSelection() const override {
+        // UIA includes headings in its row indices. Application selection skips them.
+        int key = 0, index = 0;
+        for (const auto *group : {&items, &footer}) {
+            for (const auto &item : *group) {
+                if (!item.header && index++ == selected) return {key};
+                ++key;
+            }
+        }
+        return {};
     }
     bool AccessibleItem(int i, Item &out) const override {
         std::vector<Row> local;

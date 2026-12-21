@@ -153,6 +153,8 @@ struct NavigationView : View {
         Invalidate();
     }
     void Paint(const Painter &p) override;
+    // Custom caption hosts can supply their currently visible nested strip.
+    void PaintPageSurface(const Painter &p, TabStrip *tabs);
 
     // A row was chosen. The pages have already followed it; this is the page's own, for a row that is
     // something other than a page, or for a page that wants to know it is back.
@@ -229,6 +231,10 @@ inline NavigationView::NavigationView() {
 }
 
 inline void NavigationView::Paint(const Painter &p) {
+    PaintPageSurface(p,CaptionTabs());
+}
+
+inline void NavigationView::PaintPageSurface(const Painter &p, TabStrip *tabs) {
     pane->overlayRadius_ = 0;
     pane->overlayPageTop_ = pane->OverlayTop();
     if (!pageSurface || !content) return;
@@ -239,10 +245,11 @@ inline void NavigationView::Paint(const Painter &p) {
     page.left += pane->BackdropOverlap();
     if (page.left >= page.right) return;
     pane->overlayPageTop_ = r.top;
-    if (auto *tabs = CaptionTabs(); tabs && tabs->visible) {
+    if (tabs && tabs->visible) {
         const auto box = surface()->DrawnBox(this);
-        if (std::fabs(box.top + content->rect.top - tabs->rect.bottom) < 0.01f) {
-            pane->overlayRadius_ = tabs->PaintJoinedPanel(p,page,rect.left+tabs->rect.left-box.left,
+        const auto strip = surface()->DrawnBox(tabs);
+        if (std::fabs(box.top + content->rect.top - strip.bottom) < 0.01f) {
+            pane->overlayRadius_ = tabs->PaintJoinedPanel(p,page,rect.left+strip.left-box.left,
                                                          edge::kTop | edge::kLeft);
             return;
         }
@@ -324,7 +331,8 @@ inline void NavigationView::Place(const D2D1_RECT_F &box) {
         // surfaces together, including intermediate frames of the width animation.
         const float inset = tabs->flushLeft ? 0.f : metric::kRadiusCard;
         const float origin = surface()->DrawnBox(this).left;
-        const float left = origin + content->rect.left + inset;
+        const float left = (std::max)(origin + content->rect.left + inset,
+                                      surface()->AsWindow()->CaptionContentLeft());
         tabs->coveredUntil_ = below && !pushes ? origin + pane->rect.left + pane->Width() : left;
         tabs->detachedUntil_ = !below && pageSurface && pane->BackdropOverlap() > 0
             ? origin + pane->rect.left + pane->Width() : 0.f;

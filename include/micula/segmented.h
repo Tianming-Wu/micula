@@ -124,6 +124,9 @@ public:
     // is the page's to give it, and the words beside it are page text: what `Card::Set` puts on it.
     int AccessibleType() const override { return UIA_GroupControlTypeId; }
     int AccessibleItems() const override { return (int)Options().size(); }
+    std::vector<int> AccessibleSelection() const override {
+        return SelectedIndex(selected, AccessibleItems());
+    }
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= (int)Options().size()) return false;
         out.name = Options()[i].c_str();

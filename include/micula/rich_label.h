@@ -32,7 +32,7 @@ struct RichLabel : Label {
             Label::Paint(p);
             return;
         }
-        if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
+        if (Width(rect) <= 0.0f || Height(rect) <= 0.0f || !p.IntersectsClip(rect) || GetText().empty()) return;
         const auto layout = MakeLayout(*p.font, Width(rect), Height(rect), &p);
         if (!layout) {
             Label::Paint(p);

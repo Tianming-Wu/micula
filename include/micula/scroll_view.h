@@ -149,12 +149,10 @@ struct ScrollView : View {
         if (at == scroll) return;
         scroll = at;
         instant = !glide;
-        InvalidateLayout();
+        UpdateOffset();
     }
 
-    // Move it, in DIPs. The arrangement follows on the next frame -- this marks the tree dirty and
-    // the window's own pass does the rest, so ten wheel notches inside one frame are one arrangement
-    // and one move.
+    // Child coordinates are local to the column. A scroll changes only its translation.
     void ScrollBy(float dip) { ScrollTo(scroll + dip, true); }
 
     // ---- a finger on the page ------------------------------------------------------------------------
@@ -188,7 +186,7 @@ struct ScrollView : View {
         if (at == scroll) return;
         scroll = at;
         instant = true;
-        InvalidateLayout();
+        UpdateOffset();
     }
     void PanRelease(float, float vy) override {
         held = false;
@@ -207,13 +205,15 @@ struct ScrollView : View {
     // a page bouncing at one end has already given up whatever the hand left it.
     void Tick(float dt) override {
         Widget::Tick(dt);
+        if (content->placed && layout.get() == viewportLayout_)
+            bar->drawn = -content->drawn.top;
         const float most = ScrollMax();
         if (scroll < 0.0f || scroll > most) {
             flingFor = 0.0f;
             const float edge = scroll < 0.0f ? 0.0f : most;
             const float at = edge + (scroll - edge) * (float)std::pow(kPanSpring, dt);
             scroll = std::fabs(at - edge) < 0.5f ? edge : at;
-            InvalidateLayout();
+            UpdateOffset();
             return;
         }
         if (flingFor <= 0.0f) return;
@@ -232,7 +232,7 @@ struct ScrollView : View {
             flingFor = 0.0f;
         }
         scroll = at;
-        InvalidateLayout();
+        UpdateOffset();
     }
     bool Animating() const override {
         if (Widget::Animating()) return true;
@@ -252,6 +252,26 @@ struct ScrollView : View {
         return true;
     }
 
+private:
+    void UpdateOffset() {
+        // Before initial placement or after a change of extent, layout owns the new geometry.
+        if (!content->placed || bar->extent != extent || bar->viewport != Height(rect) ||
+            layout.get() != viewportLayout_) {
+            InvalidateLayout();
+        } else {
+            content->rect.top = -scroll;
+            content->rect.bottom = extent - scroll;
+            if (instant || !Animations()) content->drawn = content->rect;
+            bar->value = scroll;
+            bar->drawn = -content->drawn.top;
+            if (auto *owner = surface()) owner->scrollPending = true;
+            instant = false;
+        }
+        Invalidate();
+    }
+    ScrollLayout *viewportLayout_ = nullptr;
+
+public:
     // Set for the one arrangement after a move that is not to be animated, and cleared by the layout
     // once the column has been placed at it.
     bool instant = false;
@@ -259,7 +279,8 @@ struct ScrollView : View {
 
 inline ScrollView::ScrollView() {
     // The viewport's own layout: the column where it is scrolled to, and the bar at the edge.
-    SetLayout(new ScrollLayout());
+    viewportLayout_ = new ScrollLayout();
+    SetLayout(viewportLayout_);
     // Qualified, because this class hides `Add`: these two are the view's own children rather than
     // things a page is putting in the column.
     content = Widget::Add(new View());
@@ -306,21 +327,7 @@ inline void ScrollLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
         // that there is nothing left for the glide to do. Every other move is the glide's.
         view->content->drawn = view->content->rect;
         view->content->placed = true;
-        for (auto &child : view->content->children) {
-            child->drawn = child->rect;
-            child->placed = true;
-        }
         view->instant = false;
-    }
-
-    // Where the column is *drawn*, which is what the bar's thumb follows: the offset, minus however
-    // much of the move the glide still owes. One child is enough to ask -- they all move together --
-    // and none at all means there is nothing to have moved.
-    float lag = 0.0f;
-    for (const auto &child : view->content->children) {
-        if (!child->visible || !child->placed) continue;
-        lag = child->drawn.top - child->rect.top;
-        break;
     }
 
     ScrollBar *bar = view->bar;
@@ -334,7 +341,7 @@ inline void ScrollLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
     bar->viewport = viewport;
     bar->extent = tall;
     bar->value = view->scroll;
-    bar->drawn = view->scroll - lag;
+    bar->drawn = view->content->placed ? box.top - view->content->drawn.top : view->scroll;
     bar->visible = tall > viewport;
     // The arrangement is the only moment either of them changes, so it is where the bar is told to
     // look at them. It also has to be here rather than left to the bar's own clock: a bar that is

@@ -13,6 +13,7 @@
 #include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
+#include <uiautomationcore.h>
 #include <uiautomationclient.h>     // the UIA_* control type ids
 
 #include <algorithm>
@@ -245,6 +246,8 @@ public:
     // The type is the *line* rather than the style because a member type and a member function cannot
     // share a name, and the question this asks is what the IME wants: the line under the caret.
     virtual bool CaretStyle(CaretLine * /*out*/) const { return false; }
+    // Borrowed native handle. Null leaves the standard cursor rules in effect.
+    virtual HCURSOR NativeCursor() const { return nullptr; }
     virtual bool HandCursor() const { return false; }
     virtual bool TextCursor() const { return false; }
     // This widget draws something that follows the pointer *inside* itself: an open flyout's hovered
@@ -377,6 +380,8 @@ public:
     //
     // The walk down is a big OR and is written as one: a layout that is gliding has already answered
     // for everything under it, so there is nothing to find by descending.
+    // A continuous animation confined to this widget's drawn box.
+    bool ContinuousAnimation(float width, float height) const;
     virtual bool Animating() const {
         if (hoverT != Want(hover) || pressT != Want(PressedVisual()) || focusT != Want(focus))
             return true;
@@ -511,7 +516,8 @@ public:
         D2D1_RECT_F box = {};
         bool onscreen = false;
         int level = 0, position = 0, siblings = 0;
-        int expanded = -1;
+        int expanded = -1, toggle = -1;
+        bool invokable = false;
         bool enabled = true;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
@@ -519,7 +525,53 @@ public:
     // Hierarchical items have stable keys independent of their display positions.
     virtual bool AccessibleHierarchy() const { return false; }
     virtual int AccessibleStructureVersion() const { return 0; }
-    virtual int AccessibleSelectedKey() const { return -1; }
+    // Geometry is queried on demand. Store notification data in two contiguous buffers.
+    struct HierarchySnapshot {
+        struct Entry {
+            int key, parent, expanded, toggle;
+            size_t name;
+        };
+        std::vector<Entry> entries;
+        std::wstring names;
+        size_t retired = 0;
+        void Add(int key, int parent, int expanded, int toggle, const wchar_t *name) {
+            entries.push_back({key, parent, expanded, toggle, names.size()});
+            if (name) names.append(name);
+            names.push_back(L'\0');
+        }
+    };
+    virtual void AccessibleSnapshot(HierarchySnapshot &out) const {
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            const int key = AccessibleKey(i);
+            Item it;
+            if (AccessibleItem(key, it))
+                out.Add(key, AccessibleRelative(key, NavigateDirection_Parent), it.expanded, it.toggle, it.name);
+        }
+    }
+    // Indices whose names or toggle values changed without changing the hierarchy.
+    virtual std::vector<int> TakeAccessibleChanges() { return {}; }
+    virtual std::vector<int> AccessibleSelection() const {
+        std::vector<int> keys;
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            Item it;
+            const int key = AccessibleKey(i);
+            if (AccessibleItem(key, it) && it.selected) keys.push_back(key);
+        }
+        return keys;
+    }
+    static std::vector<int> SelectedIndex(int index, int count) {
+        if (index >= 0 && index < count) return {index};
+        return {};
+    }
+    virtual bool AccessibleMultiple() const { return false; }
+    virtual bool AccessibleChangeSelection(int, bool) { return false; }
+    virtual Widget *AccessibleItemContent(int) const { return nullptr; }
+    virtual int AccessibleContentKey(const Widget *) const { return -1; }
+    virtual bool AccessibleScrollKey(int) { return false; }
+    virtual bool AccessibleInvokeKey(int) { return false; }
+    virtual bool AccessibleToggleKey(int) { return false; }
     virtual int AccessibleKey(int i) const { return i; }
     virtual int AccessibleRelative(int, int) const { return -1; }
     virtual int AccessibleFocusedKey() const { return -1; }
@@ -662,6 +714,7 @@ inline bool Layout::Glide(float dt) {
             w->OnGeometryChanged();
             continue;
         }
+        if (dt > 0 && SameRect(w->drawn, w->rect)) continue;
         if (!Animations()) {
             w->drawn = w->rect;
             w->OnGeometryChanged();

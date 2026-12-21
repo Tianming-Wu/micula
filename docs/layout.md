@@ -218,6 +218,35 @@ view's layout is what keeps it told: how much of the page there is, how much of 
 the page has been scrolled to, and where it is *drawn* -- which trails the target through a glide, so
 the thumb goes with the page instead of arriving before it.
 
+### Scrolling and repaint cost on Windows
+
+After initial layout, a change to the scroll offset translates the column and
+updates the thumb. Wheel, pan, fling and thumb tracking keep the existing child
+rectangles and request a frame without invalidating the surrounding page.
+A pending layout request still runs. Inserting a row, changing text or resizing
+the viewport can require a new measurement. Call `InvalidateLayout()` for
+changes that affect sizing and `Invalidate()` for visual changes.
+
+StackLayout measures each child once per Arrange pass. A separate request for
+the column's desired size can still measure it again. Label retains its last
+measurement with the text, font and wrapping width that produced it. Normal
+scroll views retain every widget and continue ticking them. TreeView's prepared
+row window remains useful for large models and costly content.
+
+PaintTree intersects container clips in surface coordinates. Clipped text and
+ImageView skip work outside that intersection, including image lookup. Custom
+paint code may use `p.IntersectsClip(bounds)` before expensive work if the bounds
+cover all its output. Include shadows and focus indicators in those bounds.
+The helper conservatively allows transformed drawing beyond simple translation.
+
+An indeterminate ProgressBar or ProgressRing keeps the frame loop active.
+When those are the only animations and their combined bounds remain stable,
+the surface clears, repaints and presents that region. Overlapping content is
+painted in the usual order. A layout change, explicit invalidation, another
+animation or a page returning true from `AnimationWanted()` requests a full
+frame. Applications changing visual state in `OnTick` must invalidate that state
+or report their own animation. The surface does not cache widget bitmaps.
+
 ## Motion
 
 A layout arranges a child into a target rectangle; the child is drawn at a rectangle that glides

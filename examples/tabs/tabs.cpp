@@ -88,6 +88,7 @@ struct TabsDemo : Window {
         set_main_window(false);
         tabs = new TabStrip;
         SetCaptionContent(tabs);
+        SetCaptionTitleVisible(true);
         auto *column = new StackLayout;
         column->padX = 0;
         SetLayout(column);
@@ -199,6 +200,8 @@ struct TabsDemo : Window {
                 if (allow) tabs->onDetachRequested = [this](int i, POINT pt) { Detach(i,pt); };
                 else tabs->onDetachRequested = {};
             }));
+        settings->Add(new Card(L"保留窗口标题",L"标题栏内的标签为窗口图标和标题留出空间。"))
+            ->Set(new ToggleSwitch(L"",true,[this](bool show) { SetCaptionTitleVisible(show); }));
         settings->Add(new Card(L"侧栏模式",L"悬停展开时覆盖页面，点击展开时推开页面。"))
             ->Set(new Segmented({L"推开",L"悬停展开"},1,[this](int mode) {
                 nav->pane->style = mode ? PaneStyle::Peek : PaneStyle::Toggle;

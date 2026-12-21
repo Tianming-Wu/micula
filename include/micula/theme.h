@@ -71,6 +71,7 @@
 #include <cmath>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #pragma comment(lib, "dwrite.lib")
 
@@ -760,15 +761,11 @@ struct Fonts {
     // so a control that centres its label by measuring pays for the same answer every frame it is
     // drawn: a pane of forty rows asks forty times a frame, a page of buttons once per button.
     //
-    // One map per format rather than one keyed by the format and the string together: that key
-    // would be a `std::pair`, and a lookup that has to build one allocates the very thing this is
-    // here to save. Ten small maps, and a string is only copied when an answer is added.
-    //
-    // Cleared by Create, which is where the formats are made again after the device was lost --
-    // an answer in here belongs to the format object it was measured with, and that object is not
-    // the same one afterwards. A DPI change does not come through here and does not need to: a
-    // format's size is in DIPs and its width comes back in DIPs too.
-    mutable std::unordered_map<std::wstring, float> widths[10];
+    // A collision replaces one entry. A scan longer than the cache must not clear all
+    // previously measured strings. Each format allocates its table on first use.
+    struct WidthEntry { std::wstring text; float width = 0; };
+    mutable std::vector<WidthEntry> widths[10];
+    unsigned formatGeneration = 0;
     // How wide `s` wants to be in `fmt`, measured once per pair. A format that is not one of the
     // ten is measured and not kept: there is nowhere to keep it, and a page that makes its own is
     // better off paying per call than this header growing a general-purpose layout cache.
@@ -830,6 +827,7 @@ inline bool HasFamily(IDWriteFactory *dw, const wchar_t *family) {
 inline bool Fonts::Create(IDWriteFactory *factory) {
     // The formats about to be replaced are what every width in here was measured with; see the
     // note over `widths`. Nothing measured against this factory is kept across a rebuild.
+    ++formatGeneration;
     for (auto &w : widths) w.clear();
     dw = factory;
     const wchar_t *display = HasFamily(dw, L"Segoe UI Variable Display")
@@ -1142,9 +1140,12 @@ inline float Fonts::Measure(IDWriteTextFormat *fmt, const std::wstring &s) const
                                        icon, iconLarge, iconSmall, iconTiny };
     int slot = -1;
     for (int i = 0; i < 10; i++) if (all[i] == fmt) { slot = i; break; }
+    WidthEntry *entry = nullptr;
     if (slot >= 0) {
-        const std::unordered_map<std::wstring, float>::const_iterator it = widths[slot].find(s);
-        if (it != widths[slot].end()) return it->second;
+        auto &table = widths[slot];
+        if (table.empty()) table.resize(256);
+        entry = &table[std::hash<std::wstring>{}(s) % table.size()];
+        if (entry->text == s) return entry->width;
     }
     IDWriteTextLayout *layout = nullptr;
     if (FAILED(dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), fmt, 100000.0f, 100.0f,
@@ -1153,13 +1154,10 @@ inline float Fonts::Measure(IDWriteTextFormat *fmt, const std::wstring &s) const
     DWRITE_TEXT_METRICS m = {};
     layout->GetMetrics(&m);
     layout->Release();
-    if (slot < 0) return m.width;
-    // A label that changes every frame -- a clock, a byte count, a path -- would add an entry
-    // every time and look none of them up. There is no telling one of those from a label that has
-    // merely not been seen yet, so the map is dropped whole when it gets silly: the next frame
-    // measures its labels again, which is what it was doing anyway.
-    if (widths[slot].size() > 256) widths[slot].clear();
-    widths[slot].emplace(s, m.width);
+    if (entry) {
+        entry->text = s;
+        entry->width = m.width;
+    }
     return m.width;
 }
 

@@ -631,6 +631,9 @@ struct DropDownList : Widget {
     // has to be able to read one at a time -- "Row 14, 15 of 40, selected" -- so the children of this
     // element are the rows rather than anything the tree happens to hold. See Widget::AccessibleItems.
     int AccessibleItems() const override { return Count(); }
+    std::vector<int> AccessibleSelection() const override {
+        return SelectedIndex(dd->selected, AccessibleItems());
+    }
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= Count()) return false;
         out.name = dd->Options()[i].c_str();

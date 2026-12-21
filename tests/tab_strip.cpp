@@ -8,7 +8,7 @@ using namespace micula;
 
 struct TestWindow : Window {
     const wchar_t *ClassName() const override { return L"Micula.TabsTest"; }
-    const wchar_t *Title() const override { return L"Tabs"; }
+    const wchar_t *Title() const override { return L"Micula Tabs"; }
 };
 
 // Paint over a red page. The area above the toggle should match the window
@@ -30,11 +30,15 @@ static void CheckPeekBackdrop(Window &w, NavigationView &nav, TabStrip &bar) {
     CHECK(SUCCEEDED(dc->CreateBitmap(size,nullptr,0,&props,&read)));
     const bool original = w.micaActive;
     pane.useWindowBackdrop = true;
-    auto paint = [&](bool scene, auto check) {
+    auto paint = [&](bool scene, auto check, TabStrip *nested = nullptr) {
         dc->SetTarget(target.Get());
         dc->BeginDraw();
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        if (scene) {
+        if (nested) {
+            dc->Clear(w.Backdrop());
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(0,48));
+            nav.PaintPageSurface(p,nested);
+        } else if (scene) {
             dc->Clear(w.Backdrop());
             PaintTree(p,w.content.get(),0,0);
         } else {
@@ -99,6 +103,24 @@ static void CheckPeekBackdrop(Window &w, NavigationView &nav, TabStrip &bar) {
     }
     CHECK(pane.dim.value == 0.f);
     paint(true,[&](auto pixel) { CHECK(pixel(90,47)[3] == pixel(90,46)[3]); });
+    // A custom caption can place its strip in a child next to a back button.
+    // Only the selected cell should open the page's top border.
+    View caption;
+    caption.host = &w;
+    caption.rect = caption.drawn = Rect(60,8,400,40);
+    auto *nested = caption.Add(new TabStrip);
+    nested->rect = nested->drawn = Rect(40,8,320,32);
+    nested->tabWidth = 80;
+    nested->AddTab(L"Images");
+    nested->AddTab(L"Stickers");
+    for (int index : {0,1}) {
+        nested->Select(index);
+        paint(true,[&](auto pixel) {
+            const int selected = 150 + index*80, other = 230 - index*80;
+            CHECK(pixel(selected,48)[3] == pixel(selected,50)[3]);
+            CHECK(pixel(other,48)[3] > pixel(other,50)[3]);
+        },nested);
+    }
     bar.fixedPrefix = 0;
     bar.fixedIconOnly = false;
     bar.Select(1);
@@ -391,6 +413,19 @@ int main() {
         CHECK(hit(bar->rect.left-10,32) == HTCAPTION);
         CHECK(hit(bar->rect.left+10,32) == HTCLIENT);
     }
+    CHECK(bar->rect.left == pane->compactW);
+    w.SetCaptionTitleVisible(true);
+    w.ArrangeTree();
+    CHECK(bar->rect.left == w.CaptionTitleEnd(12) && bar->rect.left > pane->compactW);
+    CHECK(hit(24,32) == HTCAPTION && hit(bar->rect.left+12,32) == HTCLIENT);
+    pane->SetOpen(true);
+    w.Tick(motion::kNormal);
+    CHECK(bar->rect.left == pane->openW);
+    pane->SetOpen(false);
+    w.Tick(motion::kNormal);
+    CHECK(bar->rect.left == w.CaptionTitleEnd(12));
+    w.SetCaptionTitleVisible(false);
+    w.ArrangeTree();
     CHECK(bar->rect.left == pane->compactW);
     pane->peekIn = 0;
     pane->hover = true;
