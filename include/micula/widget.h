@@ -479,7 +479,8 @@ struct Widget {
         D2D1_RECT_F box = {};
         bool onscreen = false;
         int level = 0, position = 0, siblings = 0;
-        int expanded = -1;
+        int expanded = -1, toggle = -1;
+        bool invokable = false;
         bool enabled = true;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
@@ -487,7 +488,14 @@ struct Widget {
     // Hierarchical items have stable keys independent of their display positions.
     virtual bool AccessibleHierarchy() const { return false; }
     virtual int AccessibleStructureVersion() const { return 0; }
-    virtual int AccessibleSelectedKey() const { return -1; }
+    virtual std::vector<int> AccessibleSelection() const { return {}; }
+    virtual bool AccessibleMultiple() const { return false; }
+    virtual bool AccessibleChangeSelection(int, bool) { return false; }
+    virtual Widget *AccessibleItemContent(int) const { return nullptr; }
+    virtual int AccessibleContentKey(const Widget *) const { return -1; }
+    virtual bool AccessibleScrollKey(int) { return false; }
+    virtual bool AccessibleInvokeKey(int) { return false; }
+    virtual bool AccessibleToggleKey(int) { return false; }
     virtual int AccessibleKey(int i) const { return i; }
     virtual int AccessibleRelative(int, int) const { return -1; }
     virtual int AccessibleFocusedKey() const { return -1; }

@@ -1,0 +1,96 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace micula {
+
+// Uniform lists need only a count and a stride. Allocate prefix offsets when heights differ.
+class VirtualRows {
+public:
+    void Reset(int count, float height) {
+        count_ = (std::max)(0, count);
+        stride_ = (std::max)(1.f, height);
+        offsets_.clear();
+    }
+    void Clear() { Reset(0, 1); }
+    void Append(float height) {
+        height = (std::max)(1.f, height);
+        if (!count_)
+            stride_ = height;
+        if (offsets_.empty() && height != stride_) {
+            offsets_.reserve(count_ + 2);
+            for (int i = 0; i <= count_; ++i)
+                offsets_.push_back(i * stride_);
+        }
+        if (!offsets_.empty())
+            offsets_.push_back(offsets_.back() + height);
+        ++count_;
+    }
+    int Count() const { return count_; }
+    float Top(int i) const { return offsets_.empty() ? i * stride_ : offsets_[i]; }
+    float Height(int i) const { return Top(i + 1) - Top(i); }
+    float Extent() const { return Top(count_); }
+    int At(float y) const {
+        if (y < 0)
+            return -1;
+        if (y >= Extent())
+            return count_;
+        if (offsets_.empty())
+            return int(y / stride_);
+        return int(std::upper_bound(offsets_.begin(), offsets_.end(), y) - offsets_.begin()) - 1;
+    }
+
+    // Visit the viewport, destination and nearby rows once each. Disjoint jumps skip the gap.
+    template <class Visit>
+    void Predict(float top, float target, float viewport, bool down, float ahead, float behind, Visit visit) const {
+        if (viewport <= 0 || !count_)
+            return;
+        struct Range {
+            int first, last;
+        };
+        auto range = [&](float start, float end) {
+            int last = At(end);
+            if (last < 0)
+                last = 0;
+            else if (last < count_ && Top(last) < end)
+                ++last;
+            return Range{(std::max)(0, At(start)), last};
+        };
+        auto current = range(top, top + viewport);
+        auto destination = range(target, target + viewport);
+        auto contains = [](Range r, int i) { return i >= r.first && i < r.last; };
+        for (int i = current.first; i < current.last; ++i)
+            visit(i);
+        for (int i = destination.first; i < destination.last; ++i)
+            if (!contains(current, i))
+                visit(i);
+        float lead = viewport * (std::max)(0.f, ahead), trail = viewport * (std::max)(0.f, behind);
+        auto buffer = range(top - (down ? trail : lead), top + viewport + (down ? lead : trail));
+        auto before = [&] {
+            for (int i = current.first - 1; i >= buffer.first; --i)
+                if (!contains(destination, i))
+                    visit(i);
+        };
+        auto after = [&] {
+            for (int i = current.last; i < buffer.last; ++i)
+                if (!contains(destination, i))
+                    visit(i);
+        };
+        if (down) {
+            after();
+            before();
+        } else {
+            before();
+            after();
+        }
+    }
+
+private:
+    int count_ = 0;
+    float stride_ = 1;
+    std::vector<float> offsets_;
+};
+
+} // namespace micula

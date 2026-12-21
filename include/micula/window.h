@@ -1833,10 +1833,12 @@ public:
         int expanded = -1;
         bool hasScroll = false;
         float scroll = 0.0f;        // 0 to 100, which is what a client is told in
-        int focusKey = -1, choice = -1, version = 0;
+        int focusKey = -1, version = 0;
+        std::vector<int> selection;
         bool reused = false;
         std::vector<std::pair<int,int>> hierarchy;
         std::unordered_map<int,int> expansion;
+        std::unordered_map<int,std::pair<std::wstring,int>> itemProperties;
         std::vector<char> chosen;    // one per item, and whether it is the chosen one
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
@@ -5661,7 +5663,7 @@ struct UiaElement : IRawElementProviderSimple,
                     IExpandCollapseProvider,
                     IScrollProvider,
                     ISelectionProvider,
-                    ISelectionItemProvider {
+                    ISelectionItemProvider, IScrollItemProvider {
     // `uid` 0 is the window itself, which is the root of the tree; `item` is which of that widget's
     // items this element is, or -1 for the widget itself. See `Widget::AccessibleItems`.
     UiaElement(Surface *w, int uid, int item = -1) : win(w), widget(uid), item(item) {}
@@ -5690,6 +5692,8 @@ struct UiaElement : IRawElementProviderSimple,
             *out = static_cast<IScrollProvider *>(this);
         else if (iid == __uuidof(ISelectionProvider))
             *out = static_cast<ISelectionProvider *>(this);
+        else if (iid == __uuidof(IScrollItemProvider))
+            *out = static_cast<IScrollItemProvider *>(this);
         else if (iid == __uuidof(ISelectionItemProvider))
             *out = static_cast<ISelectionItemProvider *>(this);
         else
@@ -5730,7 +5734,11 @@ struct UiaElement : IRawElementProviderSimple,
         if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (IsItem()) {
             Widget::Item it;
-            if (id == UIA_ExpandCollapsePatternId && Item(&it) && it.expanded >= 0)
+            Item(&it);
+            if (id == UIA_ScrollItemPatternId && it.level) *out = static_cast<IScrollItemProvider *>(this);
+            if (id == UIA_InvokePatternId && it.invokable) *out = static_cast<IInvokeProvider *>(this);
+            if (id == UIA_TogglePatternId && it.toggle >= 0) *out = static_cast<IToggleProvider *>(this);
+            if (id == UIA_ExpandCollapsePatternId && it.expanded >= 0)
                 *out = static_cast<IExpandCollapseProvider *>(this);
             if (id == UIA_SelectionItemPatternId && SelectableItem())
                 *out = static_cast<ISelectionItemProvider *>(this);
@@ -5804,9 +5812,12 @@ struct UiaElement : IRawElementProviderSimple,
         case UIA_PositionInSetPropertyId: return isItem ? SmallInt(out, it.level ? it.position : item + 1) : S_OK;
         case UIA_SizeOfSetPropertyId:
             return isItem ? SmallInt(out, it.level ? it.siblings : w->AccessibleItems()) : S_OK;
-        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, !isItem && w->AccessibleActionable());
+        case UIA_IsScrollItemPatternAvailablePropertyId: return Flag(out, it.level > 0);
+        case UIA_SelectionCanSelectMultiplePropertyId: return Flag(out, !isItem && w->AccessibleMultiple());
+        case UIA_ToggleToggleStatePropertyId: return SmallInt(out, isItem ? it.toggle : w->AccessibleToggle());
+        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, isItem ? it.invokable : w->AccessibleActionable());
         case UIA_IsTogglePatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleToggle() >= 0);
+            return Flag(out, isItem ? it.toggle >= 0 : w->AccessibleToggle() >= 0);
         case UIA_IsValuePatternAvailablePropertyId:  return Flag(out, !isItem && HasText(*w));
         case UIA_IsRangeValuePatternAvailablePropertyId:
             return Flag(out, !isItem && HasRange(*w));
@@ -5856,6 +5867,18 @@ struct UiaElement : IRawElementProviderSimple,
             (item >= 0 || dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild)) {
             if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
             int key = w->AccessibleRelative(item, dir);
+            if (item >= 0) {
+                if (dir == NavigateDirection_FirstChild || (dir == NavigateDirection_LastChild && key < 0)) {
+                    if (auto *child = w->AccessibleItemContent(item)) {
+                        *out = new UiaElement(win, child->uid);
+                        return S_OK;
+                    }
+                }
+                if (dir == NavigateDirection_PreviousSibling && key < 0) {
+                    const int owner = w->AccessibleRelative(item, NavigateDirection_Parent);
+                    if (auto *child = w->AccessibleItemContent(owner)) *out = new UiaElement(win, child->uid);
+                }
+            }
             if (key >= 0 || dir == NavigateDirection_Parent) *out = new UiaElement(win, widget, key);
             return S_OK;
         }
@@ -5892,12 +5915,21 @@ struct UiaElement : IRawElementProviderSimple,
             // an element of its own, because the window already is one.
             Widget *p = Target();
             Widget *up = p ? p->parent : nullptr;
-            *out = new UiaElement(win, (up && up != win->content.get()) ? up->uid : 0);
+            *out = new UiaElement(win, (up && up != win->content.get()) ? up->uid : 0,
+                                  up ? up->AccessibleContentKey(p) : -1);
             return S_OK;
         }
         // A sibling is one of the *parent's* children, so the set to count and walk is the parent's.
         Widget *p = Target();
         Widget *parent = p ? p->parent : nullptr;
+        if (parent && parent->AccessibleHierarchy()) {
+            int owner = parent->AccessibleContentKey(p);
+            if (owner >= 0 && dir == NavigateDirection_NextSibling) {
+                int key = parent->AccessibleRelative(owner, NavigateDirection_FirstChild);
+                if (key >= 0) *out = new UiaElement(win, parent->uid, key);
+            }
+            return S_OK;
+        }
         const int at = SiblingIndex(p);
         const int among = VisibleChildren(parent ? parent : win->content.get());
         if (at < 0) return S_OK;
@@ -6027,9 +6059,20 @@ struct UiaElement : IRawElementProviderSimple,
     // Both are the keyboard's own action: `OnActivate` is Space, which presses a button and
     // switches a switch. A disabled control still answers and says it cannot, which is what a
     // client draws a greyed item from -- silence would look like a control without the pattern.
+    HRESULT STDMETHODCALLTYPE ScrollIntoView() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return ScrollIntoView(); });
+        auto *w = Target();
+        return w && w->AccessibleScrollKey(item) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
     HRESULT STDMETHODCALLTYPE Invoke() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Invoke(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleInvokeKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || !w->AccessibleActionable()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         w->OnActivate();
@@ -6040,6 +6083,12 @@ struct UiaElement : IRawElementProviderSimple,
     HRESULT STDMETHODCALLTYPE Toggle() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Toggle(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleToggleKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || w->AccessibleToggle() < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         // And a control that may not be changed says so -- the same refusal `SetValue` gives --
@@ -6054,7 +6103,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_ToggleState(out); });
         if (!out) return E_INVALIDARG;
         Widget *w = Target();
-        const int state = w ? w->AccessibleToggle() : -1;
+        Widget::Item it;
+        const int state = item >= 0 ? (Item(&it) ? it.toggle : -1) : w ? w->AccessibleToggle() : -1;
         if (state < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         *out = state == 1 ? ToggleState_On
              : state == 2 ? ToggleState_Indeterminate
@@ -6282,7 +6332,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (!w) return UIA_E_ELEMENTNOTAVAILABLE;
         std::vector<int> chosen;
         Widget::Item it;
-        for (int i = 0; i < w->AccessibleItems(); i++)
+        if (w->AccessibleHierarchy()) chosen = w->AccessibleSelection();
+        else for (int i = 0; i < w->AccessibleItems(); i++)
             if (w->AccessibleItem(w->AccessibleKey(i), it) && it.selected) chosen.push_back(w->AccessibleKey(i));
         SAFEARRAY *a = SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)chosen.size());
         if (!a) return E_OUTOFMEMORY;
@@ -6299,11 +6350,10 @@ struct UiaElement : IRawElementProviderSimple,
         *out = a;
         return S_OK;
     }
-    // One choice, and the set is never empty: a drop-down always names something and a pane is always
-    // on something. A client that offers a "clear" would be offering a state the control cannot be in.
     HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL *out) override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return get_CanSelectMultiple(out); });
         if (!out) return E_INVALIDARG;
-        *out = FALSE;
+        *out = Target() && Target()->AccessibleMultiple();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL *out) override {
@@ -6327,16 +6377,19 @@ struct UiaElement : IRawElementProviderSimple,
         win->Invalidate();
         return S_OK;
     }
-    // The same thing here, because there is one of them: this control's set always has a choice in it
-    // and cannot have two. See `get_CanSelectMultiple`.
-    HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return AddToSelection(); });
+        if (!Item()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Target()->AccessibleHierarchy()) return Select();
+        return Target()->AccessibleChangeSelection(item, true) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
     // Optional selection is supported by hierarchical controls.
     HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return RemoveFromSelection(); });
         Widget::Item it;
         if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!Target()->AccessibleHierarchy()) return UIA_E_NOTSUPPORTED;
-        return !it.selected || Target()->AccessibleSelect(0) ? S_OK : UIA_E_NOTSUPPORTED;
+        return Target()->AccessibleChangeSelection(item, false) ? S_OK : UIA_E_NOTSUPPORTED;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelected(out); });
@@ -6613,8 +6666,9 @@ inline void Window::UiaAnnounce() {
         if (s.reused) {
             s.hierarchy = std::move(previous->second.hierarchy);
             s.expansion = std::move(previous->second.expansion);
+            s.itemProperties = std::move(previous->second.itemProperties);
         }
-        s.choice = w->AccessibleSelectedKey();
+        s.selection = w->AccessibleSelection();
         s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
         s.chosen.resize(w->AccessibleHierarchy() ? 0 : (size_t)items);
         for (int i = 0; !s.reused && i < items; i++) {
@@ -6624,6 +6678,7 @@ inline void Window::UiaAnnounce() {
                 if (!w->AccessibleItem(key, it)) continue;
                 s.hierarchy.emplace_back(key, w->AccessibleRelative(key, NavigateDirection_Parent));
                 s.expansion[key] = it.expanded;
+                s.itemProperties[key] = {it.name ? it.name : L"", it.toggle};
                 continue;
             }
             s.chosen[(size_t)i] = (w->AccessibleItem(i, it) && it.selected) ? 1 : 0;
@@ -6750,13 +6805,33 @@ inline void Window::UiaAnnounce() {
         }
         if (a.focusKey >= 0 && a.focusKey != b.focusKey && b.focusKey >= 0)
             shout(uid, b.focusKey, UIA_AutomationFocusChangedEventId);
-        if (a.choice != b.choice) {
-            for (int key : {a.choice, b.choice}) if (key >= 0 && b.expansion.count(key)) {
-                auto was = UiaVarBool(key == a.choice), now = UiaVarBool(key == b.choice);
-                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, was, now);
-                shout(uid, key, key == b.choice ? UIA_SelectionItem_ElementSelectedEventId :
-                                                  UIA_SelectionItem_ElementRemovedFromSelectionEventId);
+        if (listening && !b.reused) for (const auto &entry : b.itemProperties) {
+            auto old = a.itemProperties.find(entry.first);
+            if (old == a.itemProperties.end()) continue;
+            if (old->second.first != entry.second.first) {
+                auto was = UiaVarText(old->second.first), now = UiaVarText(entry.second.first);
+                tell(uid, entry.first, UIA_NamePropertyId, was, now);
+                VariantClear(&was);
+                VariantClear(&now);
             }
+            if (old->second.second != entry.second.second && old->second.second >= 0 && entry.second.second >= 0)
+                tell(uid, entry.first, UIA_ToggleToggleStatePropertyId, UiaVarInt(old->second.second),
+                     UiaVarInt(entry.second.second));
+        }
+        if (listening && a.selection != b.selection) {
+            std::unordered_map<int,int> delta;
+            for (int key : a.selection) --delta[key];
+            for (int key : b.selection) ++delta[key];
+            auto announceSelection = [&](int key, int change) {
+                if (!change) return;
+                auto was = UiaVarBool(change < 0), now = UiaVarBool(change > 0);
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, was, now);
+                shout(uid, key, change < 0 ? UIA_SelectionItem_ElementRemovedFromSelectionEventId :
+                    b.selection.size() > 1 ? UIA_SelectionItem_ElementAddedToSelectionEventId :
+                                             UIA_SelectionItem_ElementSelectedEventId);
+            };
+            for (auto [key, change] : delta)
+                if (b.expansion.count(key)) announceSelection(key, change);
             shout(uid, -1, UIA_Selection_InvalidatedEventId);
         }
         const size_t count = a.chosen.size() < b.chosen.size() ? a.chosen.size() : b.chosen.size();
