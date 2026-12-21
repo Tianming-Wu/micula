@@ -233,6 +233,8 @@ struct Widget {
     // The type is the *line* rather than the style because a member type and a member function cannot
     // share a name, and the question this asks is what the IME wants: the line under the caret.
     virtual bool CaretStyle(CaretLine * /*out*/) const { return false; }
+    // Borrowed native handle. Null leaves the standard cursor rules in effect.
+    virtual HCURSOR NativeCursor() const { return nullptr; }
     virtual bool HandCursor() const { return false; }
     virtual bool TextCursor() const { return false; }
     // This widget draws something that follows the pointer *inside* itself: an open flyout's hovered

@@ -4068,10 +4068,12 @@ inline Widget *Surface::PointerOver(float x, float y) {
     return capture ? capture : HitTest(x, y);
 }
 
-// The cursor for that widget, and the whole of what a control has to say about it. Three of them and
-// no more: the I-beam of a text field, the hand of something that is a link, and the arrow everything
-// else gets -- which is also what nothing under the pointer gets.
+// A widget can supply a cursor handle. Otherwise use the standard I-beam, pointing hand or arrow.
 inline void Surface::ApplyCursor(Widget *over) {
+    if (const auto cursor = over ? over->NativeCursor() : nullptr) {
+        SetCursor(cursor);
+        return;
+    }
     SetCursor(LoadCursorW(nullptr, !over             ? kCursorArrow
                                  : over->TextCursor() ? kCursorIBeam
                                  : over->HandCursor() ? kCursorHand
