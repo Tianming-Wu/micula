@@ -66,6 +66,11 @@ Update the source and its reverse lookup first, then notify the view.
 | Move rows | `NotifyMoved(from, to)` |
 | Replace, sort or filter | `SetItemCount(count)` |
 
+Once the list is laid out, inserting rows slides the visible rows below them aside
+and brings the new rows into view. Removing rows lets the remaining rows slide into
+the gap. This applies to owned edits and incremental external insert or remove
+notifications. The application animation setting controls the transition.
+
 For moves, `from` is one index or a sorted vector of distinct source indices.
 `to` is the insertion index after removing those rows. For example, moving
 indices 0 and 2 of A B C D to index 1 yields B A C D.
@@ -152,7 +157,9 @@ requests keep their own callbacks. Hit parts are `Content`, `CheckBox` and
 `DragHandle`. A custom painter can use `point` to distinguish its own regions.
 
 Set `reorder = true` to enable vertical drag with edge scrolling. Selected
-rows move together in source order. `canMove` can reject a destination.
+rows move together in source order and stay selected. Their drag preview carries the
+accent selection bar. When the list fits inside its viewport, the preview stays between
+the first and last insertion slots. `canMove` can reject a destination.
 Owned lists report completed moves through `onMoved`. To take over a move,
 supply `onMoveRequested`. External lists require this callback to reorder.
 Apply the change and call `NotifyMoved` as in the demo. A move request alone

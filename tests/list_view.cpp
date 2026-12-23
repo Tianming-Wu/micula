@@ -145,6 +145,7 @@ void Drag() {
     CHECK(h.DragState() && h.DragState()->target);
     h.ReleaseAt(Hand::Mouse);
     CHECK(l.At(0) == b && l.At(3) == a && l.At(4) == c);
+    CHECK(l.Selection() == ListView::Indices({3, 4}));
     l.dragBoundary = ListDragBoundary::CancelHorizontal;
     h.PressAt(70, 18, Hand::Mouse);
     h.MoveTo(320, 170, Hand::Mouse, true);
@@ -162,6 +163,74 @@ void Drag() {
     h.PressAt(80, 18, Hand::Finger);
     CHECK(!h.DragSource());
     h.CancelCapture();
+}
+void ShortDragBounds() {
+    Scene h;
+    auto &l = *h.list;
+    l.reorder = true;
+    l.dragBoundary = ListDragBoundary::CancelOutside;
+    auto *first = l.Add(L"Only row");
+    l.Select(0);
+    int moves = 0;
+    l.onMoved = [&](const auto &, int) { ++moves; };
+    h.Arrange();
+    h.PressAt(70, 18, Hand::Mouse);
+    h.MoveTo(70, 150, Hand::Mouse, true);
+    CHECK(h.DragState() && h.DragState()->target &&
+          h.DragState()->preview.top == h.DragState()->origin.top);
+    h.ReleaseAt(Hand::Mouse);
+    CHECK(l.At(0) == first && l.IsSelected(0) && moves == 0);
+
+    auto *second = l.Add(L"Tall row");
+    second->height = 54;
+    l.NotifyChanged(1);
+    h.Arrange();
+    const float lastTop = h.DrawnBox(&l).top + second->height;
+    h.PressAt(70, 18, Hand::Mouse);
+    h.MoveTo(70, 150, Hand::Mouse, true);
+    CHECK(h.DragState() && h.DragState()->target &&
+          h.DragState()->preview.top == lastTop && h.DragState()->target->bounds.top == lastTop);
+    h.ReleaseAt(Hand::Mouse);
+    CHECK(l.At(1) == first && l.IsSelected(1) && moves == 1);
+}
+void RowEditAnimation() {
+    Scene h;
+    auto &l = *h.list;
+    const auto animationMode = AnimationsSetting();
+    Animations(true);
+    l.Add(L"A");
+    const int lowerKey = l.Add(L"B")->id;
+    h.Arrange();
+    const auto top = [&](int key) {
+        Widget::Item row;
+        CHECK(l.AccessibleItem(key, row));
+        return row.box.top;
+    };
+    const float initial = top(lowerKey);
+    l.Insert(1, L"Inserted");
+    CHECK(top(lowerKey) == initial);
+    l.Tick(.02f);
+    const float duringInsert = top(lowerKey);
+    CHECK(duringInsert > initial && duringInsert < initial + l.rowHeight);
+    CHECK(l.Remove(1) && top(lowerKey) == duringInsert);
+    l.Tick(.02f);
+    CHECK(top(lowerKey) > initial && top(lowerKey) < duringInsert);
+    for (int frame = 0; frame < 60; ++frame) l.Tick(.016f);
+    CHECK(top(lowerKey) == initial && !l.Animating());
+
+    Scene e;
+    auto &external = *e.list;
+    external.SetItemCount(3);
+    e.Arrange();
+    CHECK(external.NotifyRemoved(0));
+    Widget::Item row;
+    CHECK(external.AccessibleItem(0, row) && row.box.top == external.rowHeight);
+    external.Tick(.02f);
+    CHECK(external.AccessibleItem(0, row) && row.box.top > 0 && row.box.top < external.rowHeight);
+    Animations(false);
+    external.Tick(.02f);
+    CHECK(external.AccessibleItem(0, row) && row.box.top == 0);
+    Animations(animationMode);
 }
 void ClickRouting() {
     Scene h;
@@ -594,10 +663,15 @@ void Rendering() {
     h.PressAt(245, 18, Hand::Finger);
     h.MoveTo(245, 26, Hand::Finger, true);
     CHECK(h.DragSource() && h.DragState()->phase == DragPhase::Dragging);
+    window.pal.accent = Rgb(0xff0000);
     paint(true);
     CHECK(SUCCEEDED(read->Map(D2D1_MAP_OPTIONS_READ, &pixels)));
     CHECK(red(120, 20) > 240);
+    const auto &preview = h.DragState()->preview;
+    const int middle = int((preview.top + preview.bottom) * .5f);
+    CHECK(red(5, middle) > 240 && pixels.bits[middle * pixels.pitch + 5 * 4 + 1] < 15);
     read->Unmap();
+    window.pal.accent = savedAccent;
     h.CancelCapture();
     if (uiaapi::Get().Ready()) {
         auto *large = window.EnsureContent()->Add(new ListView);
@@ -630,6 +704,8 @@ int main() {
     External();
     Automation();
     Drag();
+    ShortDragBounds();
+    RowEditAnimation();
     ClickRouting();
     RapidChecks();
     Density();

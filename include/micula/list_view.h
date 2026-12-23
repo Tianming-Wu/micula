@@ -108,23 +108,29 @@ struct ListView : ScrollView {
     ListItem *Insert(int i, Text name, Icon image = {}, std::any data = {}) {
         if (external_ || i < 0 || i > count_)
             return nullptr;
+        auto motion = CaptureRowEdit(i, 0, 1);
         auto p = std::make_unique<ListItem>(++next_, std::move(name), std::move(image), std::move(data));
         auto *item = p.get();
         items_.insert(items_.begin() + i, std::move(p));
         ++count_;
         Reindex(i);
         Changed();
+        BeginRowEdit(std::move(motion), i, 1);
         return item;
     }
     using Widget::Remove;
     bool Remove(int i) {
         if (!At(i))
             return false;
+        auto motion = CaptureRowEdit(i, 1, 0);
+        const int rev = revision_;
         positions_.erase(KeyAt(i));
         items_.erase(items_.begin() + i);
         --count_;
         Reindex(i);
         Reconcile([](int key) { return key; });
+        if (revision_ == rev + 1)
+            BeginRowEdit(std::move(motion), i, 0);
         return true;
     }
     void Clear() {
@@ -147,15 +153,23 @@ struct ListView : ScrollView {
     bool NotifyInserted(int i, int n = 1) {
         if (!external_ || i < 0 || i > count_ || n < 1 || n > INT_MAX - count_)
             return false;
+        auto motion = CaptureRowEdit(i, 0, n);
+        const int rev = revision_;
         count_ += n;
         Reconcile([&](int k) { return !keyAt && k >= i ? k + n : k; });
+        if (revision_ == rev + 1)
+            BeginRowEdit(std::move(motion), i, n);
         return true;
     }
     bool NotifyRemoved(int i, int n = 1) {
         if (!external_ || i < 0 || n < 1 || i > count_ - n)
             return false;
+        auto motion = CaptureRowEdit(i, n, 0);
+        const int rev = revision_;
         count_ -= n;
         Reconcile([&](int k) { return keyAt || k < i ? k : k < i + n ? -1 : k - n; });
+        if (revision_ == rev + 1)
+            BeginRowEdit(std::move(motion), i, 0);
         return true;
     }
     bool NotifyMoved(int from, int to) { return NotifyMoved(Indices{from}, to); }
@@ -468,6 +482,8 @@ struct ListView : ScrollView {
         density_.Set(rowHeight);
         ++revision_;
         visual_.clear();
+        appearing_.clear();
+        editingRows_ = false;
         checkMotion_.clear();
         shifting_ = false;
         first_ = last_ = -1;
@@ -527,6 +543,16 @@ struct ListView : ScrollView {
         Build();
         if (!Inside(rect, x, y))
             return -1;
+        if (editingRows_) {
+            const float local = y - rect.top - Offset();
+            auto order = VisibleEditRows();
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                const float top = VisualTop(*it);
+                if (local >= top && local < top + rows_.Height(*it) && RowOpacity(*it) >= .5f)
+                    return *it;
+            }
+            return -1;
+        }
         int i = rows_.At(y - rect.top - Offset());
         return Valid(i) ? i : -1;
     }
@@ -643,7 +669,7 @@ struct ListView : ScrollView {
         const bool handle = pressedPart_ == ListHitPart::DragHandle;
         if (touch && onContextRequested && !handle && (!reorder || TouchMode() != ListTouchReorder::Hold))
             contextAt_ = MonotonicSeconds() + .5;
-        if (reorder && (!external_ || onMoveRequested) &&
+        if (reorder && !editingRows_ && (!external_ || onMoveRequested) &&
             (!touch || handle || TouchMode() == ListTouchReorder::Hold))
             ArmRow(i);
     }
@@ -793,8 +819,23 @@ struct ListView : ScrollView {
         d.sourceOnly = true;
         d.relayout = true;
         d.autoScroll = autoScroll;
-        d.currentBounds = [this] { return surface()->DrawnBox(this); };
-        auto box = d.currentBounds();
+        d.currentBounds = [this, s] {
+            Build();
+            if (s->from.empty()) {
+                s->from = IsSelected(s->source) ? Selection() : Indices{s->source};
+                for (int i : s->from)
+                    s->removed.push_back(s->removed.back() + rows_.Height(i));
+            }
+            auto box = surface()->DrawnBox(this);
+            const float extent = rows_.Extent();
+            if (extent <= Height(box)) {
+                // The final insertion slot starts after the remaining rows.
+                box.top += Offset();
+                box.bottom = box.top + (extent - s->removed.back()) + rows_.Height(s->source);
+            }
+            return box;
+        };
+        auto box = surface()->DrawnBox(this);
         d.origin = Rect(box.left, box.top + Offset() + rows_.Top(i), Width(box), rows_.Height(i));
         d.valid = [this, s] { return reorder && revision_ == s->revision && Enabled(s->source); };
         d.feedback = [this, s](const Painter &p, const DragPosition &pos) {
@@ -813,6 +854,8 @@ struct ListView : ScrollView {
                 r.right -= 44;
             }
             Draw(p, s->source, r, true);
+            if (IsSelected(s->source))
+                PaintSelectionMarker(p, r.left, (r.top + r.bottom) * .5f);
             p.PopClip();
         };
         ArmDrag(std::move(d));
@@ -824,12 +867,9 @@ struct ListView : ScrollView {
         if (!s || !d.bounds)
             return {};
         Build();
-        if (s->from.empty()) {
-            s->from = IsSelected(s->source) ? Selection() : Indices{s->source};
-            for (int i : s->from)
-                s->removed.push_back(s->removed.back() + rows_.Height(i));
-        }
-        auto box = *d.bounds;
+        // Cancellation and rank use the viewport. The smaller drag bounds only
+        // constrain the preview; blank space inside the list remains a valid drop.
+        const auto box = surface()->DrawnBox(this);
         s->gap = -1;
         if ((dragBoundary == ListDragBoundary::CancelOutside && !Inside(box, pos.pointer.x, pos.pointer.y)) ||
             (dragBoundary == ListDragBoundary::CancelHorizontal &&
@@ -854,7 +894,9 @@ struct ListView : ScrollView {
                          slot,
                          {slot.left, slot.top},
                          [this, from = s->from, gap, rev = revision_](const auto &, const auto &) {
-                             if (rev == revision_)
+                             const bool sameOrder = gap == from.front() &&
+                                 from.back() - from.front() + 1 == static_cast<int>(from.size());
+                             if (rev == revision_ && !sameOrder)
                                  Move(from, gap);
                          }};
     }
@@ -871,8 +913,106 @@ struct ListView : ScrollView {
     bool downwards_ = true;
     int first_ = -1, last_ = -1, prepared_ = 0;
     std::unordered_map<int, float> visual_;
+    std::unordered_map<int, motion::Track> appearing_;
+    bool editingRows_ = false;
     bool shifting_ = false;
+
+    struct RowEdit {
+        std::unordered_map<int, float> tops;
+        std::unordered_map<int, motion::Track> appearing;
+    };
+
+    float VisualTop(int i) const {
+        auto it = visual_.find(i);
+        return it == visual_.end() ? rows_.Top(i) : it->second;
+    }
+
+    float RowOpacity(int i) const {
+        auto it = appearing_.find(i);
+        return it == appearing_.end() ? 1.0f : it->second.value;
+    }
+
+    std::optional<RowEdit> CaptureRowEdit(int first, int removed, int inserted) const {
+        if (!Animations() || !surface() || !content->placed || Height(rect) <= 0 || Sorting())
+            return {};
+        // The external model has already changed. Only the existing row geometry
+        // is safe to read until its new item count has been installed.
+        if (external_ && (dirty_ || rows_.Count() != count_)) return {};
+        if (!external_) Build();
+        if (!editingRows_ && rows_.Top(first) >= -Offset() + Height(rect)) return {};
+        RowEdit snapshot;
+        const auto save = [&](int old) {
+            if (old >= first && old < first + removed) return;
+            const int index = old < first ? old : old - removed + inserted;
+            snapshot.tops.emplace(index, VisualTop(old));
+            auto entry = appearing_.find(old);
+            if (entry != appearing_.end()) snapshot.appearing.emplace(index, entry->second);
+        };
+        const auto visitBand = [&](float top) {
+            for (int i = (std::max)(0, rows_.At(top)); i < count_ && rows_.Top(i) < top + Height(rect); ++i)
+                save(i);
+        };
+        visitBand(-Offset());
+        if (removed) visitBand(-Offset() + rows_.Top(first + removed) - rows_.Top(first));
+        if (editingRows_)
+            for (const auto &entry : visual_) save(entry.first);
+        return snapshot;
+    }
+
+    void BeginRowEdit(std::optional<RowEdit> snapshot, int first, int inserted) {
+        if (!snapshot) return;
+        Build();
+        const float top = -Offset();
+        const float bottom = top + Height(rect);
+        for (const auto &[i, y] : snapshot->tops) {
+            const float goal = rows_.Top(i), height = rows_.Height(i);
+            if (y != goal && (std::min)(y, goal) < bottom &&
+                (std::max)(y, goal) + height > top)
+                visual_.emplace(i, y);
+        }
+        appearing_ = std::move(snapshot->appearing);
+        for (int i = (std::max)(first, rows_.At(top)); i < first + inserted && rows_.Top(i) < bottom; ++i) {
+            const float y = rows_.Top(i);
+            visual_[i] = y - (std::min)(8.0f, rows_.Height(i) * 0.25f);
+            appearing_.try_emplace(i, 0.0f).first->second.To(1.0f);
+        }
+        editingRows_ = !visual_.empty() || !appearing_.empty();
+    }
+
+    Indices VisibleEditRows() const {
+        Indices order;
+        const float top = -Offset(), bottom = top + Height(rect);
+        const int first = (std::max)(0, rows_.At(top));
+        int end = first;
+        while (end < count_ && rows_.Top(end) < bottom) order.push_back(end++);
+        for (const auto &[i, y] : visual_)
+            if ((i < first || i >= end) && y < bottom && y + rows_.Height(i) > top)
+                order.push_back(i);
+        std::sort(order.begin(), order.end());
+        return order;
+    }
+
+    void StepRowEdit(float dt) {
+        for (auto it = visual_.begin(); it != visual_.end();) {
+            if (motion::Follow(it->second, rows_.Top(it->first), dt, layout->glideLag, layout->glideSnap))
+                ++it;
+            else
+                it = visual_.erase(it);
+        }
+        for (auto it = appearing_.begin(); it != appearing_.end();) {
+            if (it->second.Step(dt, motion::kFast))
+                ++it;
+            else
+                it = appearing_.erase(it);
+        }
+        editingRows_ = !visual_.empty() || !appearing_.empty();
+    }
+
     template <class F> void Visit(F visit) const {
+        if (editingRows_) {
+            for (int i : VisibleEditRows()) visit(i, VisualTop(i));
+            return;
+        }
         float top = -Offset();
         auto *s = Sorting();
         if (s && s->gap >= 0) {
@@ -927,6 +1067,9 @@ struct ListView : ScrollView {
                 order.push_back(i);
                 wanted.insert(i);
             });
+        if (editingRows_ && (createRow || onPrepareRow))
+            for (int i : VisibleEditRows())
+                if (wanted.insert(i).second) order.push_back(i);
         auto *w = surface();
         for (auto it = active_.begin(); it != active_.end();) {
             auto *row = it->second.widget;
@@ -980,7 +1123,8 @@ struct ListView : ScrollView {
                     return;
             }
             Build();
-            auto box = Area(i, Rect(4, rows_.Top(i) - top, Width(rect) - 8, rows_.Height(i)), false);
+            const float y = editingRows_ ? VisualTop(i) : rows_.Top(i);
+            auto box = Area(i, Rect(4, y - top, Width(rect) - 8, rows_.Height(i)), false);
             row->visible = !Sorting() && Width(box) > 0;
             row->enabled = Enabled(i);
             bool resize =
@@ -995,6 +1139,10 @@ struct ListView : ScrollView {
             pool_.pop_back();
         }
     }
+    static void PaintSelectionMarker(const Painter &p, float left, float mid) {
+        p.FillRound(Rect(left, mid - 8, 3, 16), 1.5f, p.pal->accent);
+    }
+
     void Draw(const Painter &p, int i, RectF r, bool preview, bool hot = false) const {
         auto &c = *p.pal;
         bool sel = IsSelected(i),
@@ -1013,7 +1161,7 @@ struct ListView : ScrollView {
             if (separators)
                 p.FillRound(Rect(r.left + 8, r.bottom - 1, Width(r) - 20, 1), 0, c.subtleHover);
             if (sel && AccessibleMultiple())
-                p.FillRound(Rect(r.left, mid - 8, 3, 16), 1.5f, c.accent);
+                PaintSelectionMarker(p, r.left, mid);
         }
         auto area = Area(i, r, preview);
         p.PushClip(r);
@@ -1073,6 +1221,7 @@ struct ListView : ScrollView {
   public:
     bool Animating() const override {
         return density_.Moving() || checkSpace_.Moving() || !checkMotion_.empty() || marker_ || shifting_ ||
+               editingRows_ ||
                Sorting() || contextAt_ || ScrollView::Animating();
     }
     void Tick(float dt) override {
@@ -1089,7 +1238,9 @@ struct ListView : ScrollView {
         Build();
         motion::Follow(marker_, 0, dt, layout->glideLag, layout->glideSnap);
         auto pt = Cursor();
-        if (Sorting() || !visual_.empty()) {
+        if (editingRows_) {
+            StepRowEdit(dt);
+        } else if (Sorting() || !visual_.empty()) {
             std::unordered_map<int, float> next;
             shifting_ = false;
             Visit([&](int i, float y) {
@@ -1129,8 +1280,14 @@ struct ListView : ScrollView {
             auto it = visual_.find(i);
             if (it != visual_.end())
                 y = it->second;
-            Draw(p, i, Rect(rect.left + 4, rect.top + Offset() + y, Width(rect) - 8, rows_.Height(i)), false,
-                 i == hot && Enabled(i));
+            const auto row = Rect(rect.left + 4, rect.top + Offset() + y, Width(rect) - 8, rows_.Height(i));
+            const float opacity = RowOpacity(i);
+            if (opacity <= 0) return;
+            if (opacity < 1)
+                p.rt->PushLayer(D2D1::LayerParameters(row, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                     D2D1::IdentityMatrix(), opacity), nullptr);
+            Draw(p, i, row, false, i == hot && Enabled(i));
+            if (opacity < 1) p.rt->PopLayer();
         });
         if (!Sorting() && !AccessibleMultiple() && current_ >= 0) {
             // Never search the backing collection on a paint. A selected item
@@ -1139,8 +1296,8 @@ struct ListView : ScrollView {
                 selectedRow = markerTarget_;
             if (Valid(selectedRow)) {
                 float mid =
-                    rect.top + Offset() + rows_.Top(selectedRow) + rows_.Height(selectedRow) * .5f + marker_;
-                p.FillRound(Rect(rect.left + 4, mid - 8, 3, 16), 1.5f, p.pal->accent);
+                    rect.top + Offset() + VisualTop(selectedRow) + rows_.Height(selectedRow) * .5f + marker_;
+                PaintSelectionMarker(p, rect.left + 4, mid);
             }
         }
         p.PopClip();
@@ -1260,7 +1417,7 @@ struct ListView : ScrollView {
         it.position = i + 1;
         it.invokable = bool(onInvoked);
         it.toggle = checks_ ? int(Checked(i)) : -1;
-        float y = rect.top + Offset() + rows_.Top(i);
+        float y = rect.top + Offset() + (editingRows_ ? VisualTop(i) : rows_.Top(i));
         it.box = {rect.left + 4, (std::max)(y, rect.top), rect.right - 4,
                   (std::min)(rect.bottom, y + rows_.Height(i))};
         it.onscreen = Height(it.box) > 0;
