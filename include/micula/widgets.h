@@ -62,6 +62,7 @@
 #include "segmented.h"
 #include "tab_strip.h"
 #include "tree_view.h"
+#include "list_view.h"
 #include "side_nav.h"
 #include "slider.h"
 #include "text.h"

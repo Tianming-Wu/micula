@@ -1,5 +1,7 @@
 # Controls
 
+See [ListView](list-view.md) for virtualized lists, reusable rows and multi-item reordering.
+
 See [TreeView](tree-view.md) for hierarchical selection, custom rows and touch reordering.
 
 In `micula/widgets.h`, which includes one header per control -- `button.h`, `text_box.h` and so
