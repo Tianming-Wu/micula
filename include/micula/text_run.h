@@ -13,13 +13,25 @@ struct Run {
     bool hasColor = false;
     D2D1_COLOR_F color = {};
     bool underline = false;
+    bool bold = false;
+    bool italic = false;
+    bool strike = false;
+    bool code = false; // RichLabel: use the window's mono font and a shaded background.
+
+    static Run Code(size_t at, size_t len) {
+        Run run;
+        run.at = at;
+        run.len = len;
+        run.code = true;
+        return run;
+    }
 };
 
 namespace detail {
 
-inline void ApplyRunFormat(IDWriteTextLayout *layout, const Run &run, DWRITE_TEXT_RANGE range) {
-    if (!run.font.Empty()) {
-        IDWriteTextFormat *typeface = run.font.Get();
+inline void ApplyRunFormat(IDWriteTextLayout *layout, const Run &run, DWRITE_TEXT_RANGE range,
+                           IDWriteTextFormat *fallback = nullptr) {
+    if (auto *typeface = run.font.Empty() ? fallback : run.font.Get()) {
         layout->SetFontSize(typeface->GetFontSize(), range);
         layout->SetFontWeight(typeface->GetFontWeight(), range);
         layout->SetFontStyle(typeface->GetFontStyle(), range);
@@ -30,6 +42,9 @@ inline void ApplyRunFormat(IDWriteTextLayout *layout, const Run &run, DWRITE_TEX
                 layout->SetFontFamilyName(family.c_str(), range);
         }
     }
+    if (run.bold) layout->SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range);
+    if (run.italic) layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range);
+    if (run.strike) layout->SetStrikethrough(TRUE, range);
     layout->SetUnderline(run.underline ? TRUE : FALSE, range);
 }
 

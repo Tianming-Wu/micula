@@ -23,6 +23,8 @@ Callbacks may call `Layout()`, except `Slider::onChange` during a drag (see
 | [DropDown](#dropdown) | 32 | `selected` | `onChange(int)` |
 | [TextBox](#textbox) | 32, or `lines` of them | `text` | `onChange(text)`, `onCommit(text)` |
 | [RichLabel](#richlabel) (Windows) | Fits formatted text | `text` | |
+| [MarkdownView](#markdownview) (Windows) | Fits document | Markdown source | |
+| [CodeBlock](#markdownview) (Windows) | Fits wrapped code | Literal text | |
 | [ProgressBar](#progressbar) | any | `value` | |
 | [ProgressRing](#progressring) | any, square | `value` | |
 | [ScrollBar](#scrollbar) | 12 wide | `value` | `onScroll(to, glide)` |
@@ -53,6 +55,70 @@ auto *label = Add(new micula::RichLabel(L"Status: Ready"));
 label->SetRuns({{8, 5, micula::Font::Make(L"Segoe UI", 14.0f, DWRITE_FONT_WEIGHT_BOLD),
                  true, D2D1::ColorF(0x168553)}});
 ```
+
+## MarkdownView
+
+Include `micula/markdown.h` or the usual `micula/micula.h`. A read-only
+`MarkdownView` sizes itself to the column. Put it inside a `ScrollView` to
+scroll it with other controls. Calling `SetMarkdown` replaces all its children.
+
+```cpp
+auto *page = Add(new micula::ScrollView());
+auto *doc = page->Add(new micula::MarkdownView(
+    L"## Build\n\nRun **CMake** in the `build` directory.\n\n"
+    L"```sh\ncmake --build .\n```"));
+doc->SetMarkdown(L"## Done\n\n- **Tests** passed\n- See `build.log`");
+```
+
+The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
+`**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
+(backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
+become spaces. Code blocks preserve indentation and wrap visually. The
+optional fence info string is a caption. HTML, links, tables and syntax
+highlighting are outside this subset.
+
+Use the pieces independently when only part of a page needs formatting.
+
+```cpp
+auto *hint = page->Add(new micula::RichLabel(L""));
+hint->wrap = true;
+micula::SetMarkdownInline(*hint, L"Press **Enter** to run `build`.");
+
+// Literal input, with UTF-16 offsets and no Markdown parsing.
+auto *path = page->Add(new micula::RichLabel(L"Open build.log"));
+path->SetRuns({micula::Run::Code(5, 9)});
+page->Add(new micula::CodeBlock(L"auto x = 42;", L"cpp"));
+```
+
+`SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
+label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Optional formulas
+
+Include `micula/markdown_math.h` and link the application's target to
+`miculaext-scl2::core` (C++23). Keep the loaded faces alive for the lifetime of
+the labels. Micula ships no math fonts. Pass the directory containing the
+seven KaTeX TTF files to `Load`.
+
+```cpp
+// Window member
+miculaext::MathFonts faces;
+
+// During page construction
+faces.Load(L"fonts");
+auto math = micula::MarkdownMathView(faces);
+page->Add(new micula::MarkdownView(
+    LR"(Inline $x^2$ and a display formula.
+
+$$x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}$$)", math));
+micula::SetMarkdownInline(*hint, LR"(Ratio $\frac{a}{b}$)", math);
+```
+
+A display formula may also use separate opening and closing `$$` lines.
+The source stays readable if the adapter is absent, fonts are incomplete,
+parsing fails or a formula is wider than its wrapping column. The base
+Markdown controls stay C++17. To run the optional integration test, configure
+with `-DMICULA_BUILD_TESTS=ON -DMICULA_MATH_EXTENSION=<miculaext-scl2 checkout>`.
 
 ## Button
 

@@ -1,0 +1,87 @@
+#include <micula/micula.h>
+#ifdef MICULA_TEST_MATH
+#include <micula/markdown_math.h>
+#include <filesystem>
+#endif
+#include <cstdio>
+#include <cstdlib>
+
+using namespace micula;
+#define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); std::exit(1); } } while (0)
+
+int main(int argc, char **argv) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    detail::MarkdownLine line;
+    line.Parse(L"\U0001F600 **a *b* c** ~~d~~ `` `**x**` `` \\* *open", {});
+    CHECK(line.text == L"\U0001F600 a b c d `**x**` * *open");
+    CHECK(line.runs.size() == 4);
+    CHECK(line.runs[0].italic && line.runs[1].bold && line.runs[1].at == 3);
+    CHECK(line.runs[2].strike && line.runs[3].code && line.runs[3].len == 7);
+    MarkdownView page(L"# Title\r\n\r\nHello\nworld\n- **item**\n````cpp\n  **x**\n\n```\n````");
+    CHECK(page.children.size() == 4);
+    auto *code = dynamic_cast<CodeBlock *>(page.children.back().get());
+    CHECK(code && code->LanguageTag() == L"cpp" && code->GetText() == L"  **x**\n\n```");
+    CHECK(std::wstring(page.children[1]->AccessibleName()) == L"Hello world");
+    page.SetMarkdown(L"~~~\n\tfoo");
+    CHECK(page.children.size() == 1 && std::wstring(page.children[0]->AccessibleName()) == L"\tfoo");
+    page.SetMarkdown(L"");
+    CHECK(page.children.empty());
+
+    auto &fonts = CurrentFonts();
+    Spec spec;
+    Room room{&fonts, &spec, 420};
+    RichLabel label(L"");
+    label.wrap = true;
+    SetMarkdownInline(label, L"Use `long code text that wraps` here");
+    const auto wide = label.Measure(room).h.size;
+    CHECK(wide > 0 && label.Measure({&fonts, &spec, 64}).h.size > wide);
+    MarkdownMath math;
+#ifdef MICULA_TEST_MATH
+    miculaext::MathFonts faces;
+    CHECK(argc >= 2);
+    math = MarkdownMathView(faces);
+    CHECK(!math(L"x", false));
+    CHECK(faces.Load(std::filesystem::path(argv[1]).wstring()));
+    CHECK(math(L"x", false));
+    CHECK(!math(L"\\unknowncommand", false));
+#endif
+    MarkdownView doc(L"## Markdown\nUse **bold**, *italic*, ~~old~~ and `code`.\n\n"
+                     L"Inline $\\frac{a}{b}$ here.\n\n$$\n\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n$$\n"
+                     L"```cpp\n  auto x = 42;\n```", math);
+    CHECK(doc.children.size() == 5);
+    doc.rect = Rect(0, 0, room.width, doc.Measure(room).h.size);
+    ArrangeSubtree(&doc, fonts);
+#ifdef MICULA_TEST_MATH
+    CHECK(Height(doc.children[2]->rect) > wide);
+#endif
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID2D1DeviceContext> dc;
+    CHECK(Device().d2dDevice);
+    CHECK(SUCCEEDED(Device().d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)));
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ComPtr<ID2D1Bitmap1> target, cpu;
+    CHECK(SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(420, 320), nullptr, 0, props, &target)));
+    dc->SetTarget(target.Get());
+    ComPtr<ID2D1SolidColorBrush> brush;
+    CHECK(SUCCEEDED(dc->CreateSolidColorBrush(Rgb(0), &brush)));
+    auto palette = MakePalette(false);
+    Painter painter{dc.Get(), brush.Get(), &fonts, &palette};
+    dc->BeginDraw();
+    dc->Clear(Rgb(0xffffff));
+    PaintTree(painter, &doc, 0, 0);
+    CHECK(SUCCEEDED(dc->EndDraw()));
+    dc->SetTarget(nullptr);
+    props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+    CHECK(SUCCEEDED(dc->CreateBitmap(target->GetPixelSize(), nullptr, 0, props, &cpu)));
+    CHECK(SUCCEEDED(cpu->CopyFromBitmap(nullptr, target.Get(), nullptr)));
+    D2D1_MAPPED_RECT map{};
+    CHECK(SUCCEEDED(cpu->Map(D2D1_MAP_OPTIONS_READ, &map)));
+    const auto r = doc.children[3]->rect;
+    unsigned ink = 0;
+    for (int y = int(r.top); y < int(r.bottom) && y < 320; ++y)
+        for (int x = 120; x < 300; ++x)
+            if (map.bits[y * map.pitch + x * 4] < 160) ++ink;
+    CHECK(ink > 30);
+    cpu->Unmap();
+}
