@@ -1610,8 +1610,8 @@ public:
                     const float edge = (std::min)(cfg.edge, Height(box) * 0.5f);
                     if (edge <= 0 || !localDrag->position.target || !localDrag->position.target->accepted) break;
                     const float up = pointerY - box.top, down = box.bottom - pointerY;
-                    const float t = std::clamp(1 - (std::min)(up, down) / edge, 0.f, 1.f);
-                    if (t > 0 && v->DragScroll((up < down ? -1 : 1) * cfg.maxSpeed * t * t * dt))
+                    const float speed = cfg.Speed((std::min)(up, down), edge);
+                    if (speed > 0 && v->DragScroll((up < down ? -speed : speed) * dt))
                         layoutDirty = true;
                     break;
                 }
@@ -1916,7 +1916,8 @@ public:
             size_t name;
         };
         std::vector<Edit> edits;
-        bool hierarchical = false;
+        bool hierarchical = false, virtualSource = false;
+        std::vector<std::pair<int,bool>> toggles;
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
         // made of -- enough to tell a client that what it is holding is still there, and to say which
@@ -7024,7 +7025,10 @@ inline void Window::UiaAnnounce() {
         if (items) s.selection = w->AccessibleSelection();
         s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
         s.hierarchical = w->AccessibleHierarchy();
-        if (s.hierarchical) {
+        s.virtualSource = w->AccessibleVirtualSource();
+        if (s.virtualSource) {
+            s.toggles = w->TakeAccessibleToggles();
+        } else if (s.hierarchical) {
             auto edits = w->TakeAccessibleChanges();
             if (s.reused && previous->second.hierarchy.retired > previous->second.hierarchy.names.size() / 2)
                 s.reused = false;
@@ -7139,10 +7143,10 @@ inline void Window::UiaAnnounce() {
         }
         const auto &oldRows = a.hierarchy.entries;
         const auto &rows = b.hierarchy.entries;
-        const bool changed = !b.reused &&
+        const bool changed = !b.reused && (b.virtualSource ||
             !std::equal(oldRows.begin(), oldRows.end(), rows.begin(), rows.end(), [](const auto &x, const auto &y) {
                 return x.key == y.key && x.parent == y.parent;
-            });
+            }));
         if (seeded && (a.items != b.items || changed)) {
             // A list whose options were replaced is not a list with one option changed: every element
             // the client holds for it is the wrong one now, and there is no id that names a set that
@@ -7194,6 +7198,8 @@ inline void Window::UiaAnnounce() {
             if (toggle != row.toggle && toggle >= 0 && row.toggle >= 0)
                 tell(uid, row.key, UIA_ToggleToggleStatePropertyId, UiaVarInt(toggle), UiaVarInt(row.toggle));
         };
+        for (auto [key, checked] : b.toggles)
+            tell(uid, key, UIA_ToggleToggleStatePropertyId, UiaVarInt(!checked), UiaVarInt(checked));
         for (const auto &edit : b.edits)
             properties(rows[edit.index], b.hierarchy.names.c_str() + edit.name, edit.toggle);
         if (b.hierarchical && !b.reused) {

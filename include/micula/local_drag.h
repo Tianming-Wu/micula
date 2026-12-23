@@ -16,7 +16,27 @@ enum class InputSource { Unknown, Mouse, Keyboard, Touch, Pen, Gamepad };
 
 struct DragAutoScroll {
     float edge = 40.0f;
-    float maxSpeed = 800.0f;
+    float maxSpeed = 800.0f; // DIPs per second at the viewport edge.
+
+    // Opt in only for very long lists. Rapid scrolling outside the viewport
+    // makes tracking individual rows uncomfortable and precise drops difficult.
+    bool accelerateOutside = false;
+
+    float Speed(float distance, float zone) const {
+        if (zone <= 0 || distance >= zone) return 0;
+        if (distance >= 0) {
+            const float t = 1 - distance / zone;
+            return maxSpeed * t * t;
+        }
+        // Keep a 16 DIP margin for fine control. Blend adjacent speed tiers
+        // so crossing a threshold in either direction never changes speed abruptly.
+        if (!accelerateOutside || distance >= -16) return maxSpeed;
+        const float step = (-distance - 16) / 32;
+        if (step < 1) return maxSpeed * (1 + 3 * step);
+        if (step < 2) return maxSpeed * (4 + 12 * (step - 1));
+        if (step < 3) return maxSpeed * (16 + 48 * (step - 2));
+        return maxSpeed * 64;
+    }
 };
 
 enum class DragAxis { Free, Horizontal, Vertical };

@@ -524,6 +524,9 @@ public:
     // then a client's children of it are its child widgets, which is the tree the page built.
     // Hierarchical items have stable keys independent of their display positions.
     virtual bool AccessibleHierarchy() const { return false; }
+    // A virtual source reports structural revisions without materializing every item name.
+    virtual bool AccessibleVirtualSource() const { return false; }
+    virtual std::vector<std::pair<int,bool>> TakeAccessibleToggles() { return {}; }
     virtual int AccessibleStructureVersion() const { return 0; }
     // Geometry is queried on demand. Store notification data in two contiguous buffers.
     struct HierarchySnapshot {
