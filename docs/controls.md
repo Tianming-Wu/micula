@@ -238,10 +238,26 @@ index, and receives -1 when the last tab goes away. Update the page mapping firs
   heights, including 38 or 48 DIP. Visible windows animate height changes with
   the same timing as compact caption buttons. CaptionHeight() returns the current
   displayed height. Window buttons retain their 32 DIP height.
+* `window.CaptionPadding()` returns the current left inset for the icon or
+  text-only title. It tracks the space above the centered 16 DIP icon, with
+  8 DIP between icon and title. Use `window.SetCaptionPadding(12)` for the
+  previous fixed inset or `window.SetCaptionPadding()` to restore automatic spacing.
 * Call `window.SetCaptionTitleVisible(true)` to keep the window icon and title
   beside caption content. The strip starts after the measured title or the
   navigation pane, whichever extends farther. Title space remains draggable.
   On narrow windows the title yields room to the strip. The default is off.
+* `window.SetBackButton(callback)` adds a subtle arrow before the icon and title.
+  Include `micula/button.h` or `micula/micula.h`. The returned button belongs
+  to the window. Use `SetTips` and `SetAccessibleName` to localize “Back”.
+  `SetBackButtonEnabled(false)` keeps the space. `SetBackButtonVisible(false)`
+  gives it back to the title or tabs. The application owns navigation history.
+* `window.SetCaptionLeading(widget, width, height)` replaces the same slot with
+  a custom control, for example a button with a history menu. The default
+  36 × 28 DIP control is centered in a 48 DIP column, aligned with the compact
+  navigation pane. The slot leaves 6 DIP on each side and follows caption height.
+  The visibility and enabled setters work on the custom control too.
+  Pass `nullptr` to remove it. Neither setter replaces `SetCaptionContent`.
+  A strip below the caption keeps its full width.
 * For a custom caption with a back button, `window.CaptionTitleEnd(textLeft)`
   returns the end of the measured title plus padding. If the strip is nested
   in that caption, call `PaintPageSurface(painter, activeStrip)` from the

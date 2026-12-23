@@ -767,6 +767,7 @@ public:
 // ---------------------------------------------------------------- Layer
 
 struct Window;
+struct Button;
 struct App;
 // A control that floats over the page. Forward-declared for Widget::AsLayer(), and defined here,
 // after the painter it draws its dim with.
@@ -2008,6 +2009,16 @@ public:
 
     // --- internals --------------------------------------------------------------
     float CaptionHeight() const { return Animations() ? captionHeight_.value : captionHeight_.to; }
+    // Match the space above and below the icon, even for a text-only title.
+    float CaptionPadding() const {
+        return captionPadding_ < 0 ? (CaptionHeight() - kCaptionIconSize) * 0.5f : captionPadding_;
+    }
+    void SetCaptionPadding(float left = -1.f) {
+        if (!std::isfinite(left)) return;
+        captionPadding_ = left;
+        layoutDirty = true;
+        Invalidate();
+    }
     TextAlign CaptionTitleAlign() const { return captionTitleAlign_; }
     void SetCaptionTitleAlign(TextAlign align) {
         captionTitleAlign_ = align;
@@ -2025,6 +2036,13 @@ public:
     }
     // Owns the supplied widget. The original page keeps its layout, children and local origin.
     void SetCaptionContent(Widget *widget, float left = 0, float dragSpace = 32);
+    // The leading slot is independent of the title and the main caption widget.
+    // SetBackButton is defined in button.h. Both setters own and replace this slot.
+    void SetCaptionLeading(Widget *widget, float width = 36.f, float height = 28.f);
+    Widget *CaptionLeading() const { return CaptionChild(leadingUid_); }
+    Button *SetBackButton(std::function<void()> back);
+    void SetBackButtonEnabled(bool enabled) { SetLeadingState(false,enabled); }
+    void SetBackButtonVisible(bool visible) { SetLeadingState(true,visible); }
     // Keep the window title alongside caption content. A long title yields
     // space to the controls at the right when the window becomes narrow.
     void SetCaptionTitleVisible(bool visible) {
@@ -2036,9 +2054,11 @@ public:
         return textLeft + std::ceil(fonts.Measure(fonts.caption, DisplayTitle())) + 8.f;
     }
     float CaptionContentLeft() const {
-        if (captionBelow_ || !keepCaptionTitle_) return captionLeft_;
+        if (captionBelow_) return captionLeft_;
+        const float start = (std::max)(captionLeft_,LeadingEnd());
+        if (!keepCaptionTitle_) return start;
         const float limit = (std::max)(0.f, CaptionButtonsLeft() - captionDragSpace_ - 96.f);
-        return (std::max)(captionLeft_, (std::min)(limit,CaptionTitleEnd(appIcon ? 36.f : 12.f)));
+        return (std::max)(start, (std::min)(limit,CaptionTitleEnd(TitleTextLeft(appIcon != nullptr))));
     }
     // A separate row keeps the ordinary title and uses the full client width.
     // The host layout reserves that row above its page, leaving the pane independent.
@@ -2049,23 +2069,38 @@ public:
         Invalidate();
     }
     bool CaptionContentBelow() const { return captionBelow_; }
-    Widget *CaptionContent() const {
-        if (captionUid_ && content)
-            for (const auto &child : content->children)
-                if (child->uid == captionUid_) return child.get();
-        return nullptr;
-    }
+    Widget *CaptionContent() const { return CaptionChild(captionUid_); }
     D2D1_RECT_F RootBox() const override {
         return { 0.0f, captionBody_ ? 0.f : CaptionHeight(), ClientW(), ClientH() };
     }
     float PopupTopInset() const override { return (std::max)(0.0f, CaptionHeight() - RootBox().top); }
 private:
     View *captionBody_ = nullptr;
+    void EnsureCaptionFrame();
+    Widget *CaptionChild(int uid) const {
+        if (uid && content)
+            for (const auto &child : content->children)
+                if (child->uid == uid) return child.get();
+        return nullptr;
+    }
+    int leadingUid_ = 0;
+    float leadingWidth_ = 0, leadingHeight_ = 0;
+    static constexpr float kLeadingInset = 6.f;
+    float LeadingEnd() const {
+        auto *item = CaptionLeading();
+        return item && item->visible ? leadingWidth_ + 2*kLeadingInset : 0.f;
+    }
+    void SetLeadingState(bool visibility, bool value);
     int captionUid_ = 0;
     bool captionBelow_ = false;
     bool keepCaptionTitle_ = false;
     motion::Track captionHeight_{kCaptionH};
     TextAlign captionTitleAlign_ = TextAlign::Left;
+    static constexpr float kCaptionIconSize = 16.f;
+    float captionPadding_ = -1.f;
+    float TitleTextLeft(bool icon) const {
+        return (std::max)(CaptionPadding(),LeadingEnd()) + (icon ? kCaptionIconSize + 8.f : 0.f);
+    }
     float captionLeft_ = 0, captionDragSpace_ = 32;
     struct CaptionLayout : Layout {
         Window &win;
@@ -2074,6 +2109,11 @@ private:
             const float bottom = win.CaptionHeight();
             auto *body = win.captionBody_;
             body->drawn = body->rect = { 0, bottom, box.right, (std::max)(bottom, box.bottom) };
+            if (auto *item = win.CaptionLeading()) {
+                const float width = std::clamp(win.CaptionButtonsLeft()-kLeadingInset,0.f,win.leadingWidth_);
+                const float height = (std::min)(bottom,win.leadingHeight_);
+                item->drawn = item->rect = Rect(kLeadingInset,(bottom-height)*0.5f,width,height);
+            }
             if (auto *bar = win.CaptionContent()) {
                 const float left = win.CaptionContentLeft();
                 const bool below = win.captionBelow_;
@@ -3090,9 +3130,8 @@ inline void Window::ClickCaptionButton(int index) {
     }
 }
 
-inline void Window::SetCaptionContent(Widget *widget, float left, float dragSpace) {
+inline void Window::EnsureCaptionFrame() {
     if (!captionBody_) {
-        if (!widget) return;
         captionBody_ = EnsureContent();
         auto frame = std::make_unique<View>();
         frame->host = this;
@@ -3100,6 +3139,46 @@ inline void Window::SetCaptionContent(Widget *widget, float left, float dragSpac
         frame->Add(content.release());
         content = std::move(frame);
     }
+}
+
+inline void Window::SetCaptionLeading(Widget *widget, float width, float height) {
+    if (!widget && !captionBody_) return;
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) return;
+    auto *old = CaptionLeading();
+    if (widget && widget != old && widget->parent) return;
+    EnsureCaptionFrame();
+    leadingWidth_ = width;
+    leadingHeight_ = height;
+    if (old != widget) {
+        if (old) content->Remove(old);
+        leadingUid_ = widget ? content->Add(widget)->uid : 0;
+    }
+    layoutDirty = true;
+    Invalidate();
+}
+
+inline void Window::SetLeadingState(bool visibility, bool value) {
+    auto *item = CaptionLeading();
+    if (!item) return;
+    bool &state = visibility ? item->visible : item->enabled;
+    if (state == value) return;
+    state = value;
+    if (!value) {
+        if (item->Holds(capture)) {
+            CancelCapture();
+            if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+        }
+        if (item->Holds(focused)) SetFocusTo(nullptr);
+        if (item->Holds(hovered)) HoverTo(nullptr);
+    }
+    if (visibility) layoutDirty = true;
+    Invalidate();
+}
+
+inline void Window::SetCaptionContent(Widget *widget, float left, float dragSpace) {
+    if (!widget && !captionBody_) return;
+    if (widget && widget == CaptionLeading()) return;
+    EnsureCaptionFrame();
     captionLeft_ = (std::max)(0.f, left);
     captionDragSpace_ = (std::max)(0.f, dragSpace);
     auto *old = CaptionContent();
@@ -3124,7 +3203,8 @@ inline void Window::PaintCaption(const Painter &p) {
     const bool showTitle = !shared || keepCaptionTitle_;
     const float titleRight = shared ? (std::min)(left,bar->rect.left) : left;
     if (showTitle) EnsureIconBitmap();
-    if (showTitle && iconBitmap && titleRight >= 36.0f) {
+    const float titleLeft = TitleTextLeft(iconBitmap != nullptr);
+    if (showTitle && iconBitmap && titleRight >= titleLeft) {
         // The four-argument overload, which belongs to ID2D1DeviceContext. The
         // five-argument one with the D2D1_OPACITY_MASK_CONTENT enum is
         // ID2D1RenderTarget's, and it is only legal while the antialias mode is
@@ -3133,8 +3213,8 @@ inline void Window::PaintCaption(const Painter &p) {
         // of bare Mica with nothing on it, and nothing in the code had moved except
         // this line.
         const D2D1_SIZE_F sz = iconBitmap->GetSize();
-        const float mid = CaptionHeight() * 0.5f;
-        const D2D1_RECT_F dst = D2D1::RectF(12, mid-8, 28, mid+8);
+        const float top = (CaptionHeight() - kCaptionIconSize) * 0.5f;
+        const auto dst = Rect(CaptionPadding(), top, kCaptionIconSize, kCaptionIconSize);
         const D2D1_RECT_F src = D2D1::RectF(0, 0, sz.width, sz.height);
         // ALIASED for the duration, and it is not optional: FillOpacityMask refuses in
         // per-primitive antialiasing mode and returns D2DERR_WRONG_STATE -- which
@@ -3150,7 +3230,6 @@ inline void Window::PaintCaption(const Painter &p) {
     }
 
     // Beside the icon when there is one, and at the icon's own inset when there is not.
-    const float titleLeft = iconBitmap ? 36.0f : 12.0f;
     if (showTitle && titleRight - 8 > titleLeft) {
         RectF box{titleLeft, 0, titleRight - 8, CaptionHeight()};
         const std::wstring title = DisplayTitle();
@@ -3251,6 +3330,8 @@ inline LRESULT Window::CaptionHitTest(POINT screen, int *button) const {
                 }
             }
         }
+        if (auto *item = CaptionLeading())
+            if (item->visible && item->Covers(cx, cy)) return HTCLIENT;
         if (auto *bar = CaptionContent())
             if (bar->visible && bar->enabled && bar->Covers(cx, cy)) return HTCLIENT;
         return HTCAPTION;
