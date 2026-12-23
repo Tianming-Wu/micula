@@ -15,6 +15,20 @@
 namespace micula {
 
 
+namespace detail {
+inline void PaintCheckMark(const Painter &p, RectF box, float k, bool enabled, D2D1_COLOR_F off,
+                           D2D1_COLOR_F on, D2D1_COLOR_F tick, float opacity = 1.0f) {
+    const auto &c = *p.pal;
+    p.FillRound(box, 3.0f, Fade(enabled ? Mix(off, on, k) : c.controlBg, opacity));
+    // Fade the outline as the fill appears to avoid a second edge.
+    if (k < 1.0f)
+        p.StrokeRound(box, 3.0f, Fade(enabled ? c.controlStroke : c.controlBg, (1.0f - k) * opacity));
+    if (k > 0.0f)
+        p.Text(glyph::kCheck, {box.left + 2, box.top, box.right, box.bottom},
+               p.font->icon, Fade(tick, k * opacity));
+}
+} // namespace detail
+
 struct CheckBox : Widget {
 private:
     detail::ControlText label_, detail_;
@@ -104,15 +118,7 @@ public:
             ? Mix(Mix(c.accent, c.accentHover, hoverT), c.accentPressed, pressT) : c.accentDisabled;
         const D2D1_COLOR_F tick = !enabled ? c.textDisabled
                                            : (readOnly ? c.accentTextDisabled : c.accentText);
-        const float k = checkT.value;
-        p.FillRound(box, 3.0f, !enabled ? c.controlBg : Mix(off, on, k));
-        // The empty box's border goes as the accent comes up behind it, or the two are
-        // both visible halfway through and the box reads as having gained a second edge.
-        if (k < 1.0f)
-            p.StrokeRound(box, 3.0f, Fade(enabled ? c.controlStroke : c.controlBg, 1.0f - k));
-        if (k > 0.0f)
-            p.Text(glyph::kCheck, { box.left + 2, box.top, box.right, box.bottom },
-                   p.font->icon, Fade(tick, k));
+        detail::PaintCheckMark(p, box, checkT.value, enabled, off, on, tick);
         if (ShowFocusRing()) {
             p.StrokeRound(FocusRingBox(rect, 2.0f, 1.0f), 5.0f, c.textPrimary, 2.0f);
         }

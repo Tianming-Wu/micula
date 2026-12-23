@@ -13,6 +13,8 @@ public:
         count_ = (std::max)(0, count);
         stride_ = (std::max)(1.f, height);
         offsets_.clear();
+        defaults_.clear();
+        extra_ = 0;
     }
     void Clear() { Reset(0, 1); }
     void Append(float height) {
@@ -26,10 +28,25 @@ public:
         }
         if (!offsets_.empty())
             offsets_.push_back(offsets_.back() + height);
+        if (!defaults_.empty())
+            defaults_.push_back(defaults_.back());
         ++count_;
     }
+    // Mixed lists store one DIP per flexible row in the base index. The
+    // prefix count supplies the rest without rebuilding offsets during a resize.
+    void AppendDefault() {
+        if (defaults_.empty())
+            defaults_.resize(count_ + 1);
+        Append(1);
+        ++defaults_.back();
+    }
+    void SetDefaultHeight(float height) { extra_ = (std::max)(1.f, height) - 1; }
+    bool UsesDefault(int i) const { return !defaults_.empty() && defaults_[i + 1] != defaults_[i]; }
     int Count() const { return count_; }
-    float Top(int i) const { return offsets_.empty() ? i * stride_ : offsets_[i]; }
+    float Top(int i) const {
+        float base = offsets_.empty() ? i * stride_ : offsets_[i];
+        return defaults_.empty() ? base : base + defaults_[i] * extra_;
+    }
     float Height(int i) const { return Top(i + 1) - Top(i); }
     float Extent() const { return Top(count_); }
     int At(float y) const {
@@ -37,6 +54,17 @@ public:
             return -1;
         if (y >= Extent())
             return count_;
+        if (!defaults_.empty()) {
+            int lo = 0, hi = count_;
+            while (hi - lo > 1) {
+                int mid = lo + (hi - lo) / 2;
+                if (Top(mid) <= y)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            return lo;
+        }
         if (offsets_.empty())
             return int(y / stride_);
         return int(std::upper_bound(offsets_.begin(), offsets_.end(), y) - offsets_.begin()) - 1;
@@ -91,6 +119,8 @@ private:
     int count_ = 0;
     float stride_ = 1;
     std::vector<float> offsets_;
+    std::vector<int> defaults_;
+    float extra_ = 0;
 };
 
 } // namespace micula

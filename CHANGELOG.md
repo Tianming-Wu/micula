@@ -14,6 +14,7 @@ library can be: a minor version may break.
 - TreeView labels, tips, prefix search and accessible names follow the active language.
 - Windows widgets can provide a native cursor by overriding `NativeCursor()`.
 
+- Added a Windows ListView with virtualized rows, external data sources, keyboard selection, touch reordering and UI Automation.
 - Added a Windows TreeView with keyboard navigation, accessible tree items, custom rows and touch reordering.
 - Added input source tracking and local drag edge scrolling for TreeView and SortableStack.
 - Windows surfaces can report rendering failures through `OnRenderFailure`, including swap-chain presentation and resize failures.

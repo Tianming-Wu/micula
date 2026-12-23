@@ -19,7 +19,45 @@ machine with nothing installed.
 ## Controls
 
 Button, CheckBox, ToggleSwitch, Segmented, Slider, ScrollBar, DropDown, SideNav,
-TextBox, ProgressBar, ProgressRing, ImageView.
+TextBox, ProgressBar, ProgressRing, ImageView, ColorPickerButton, ColorPicker, ColorPreview.
+
+The gallery uses a framed swatch that opens an HSV picker in a flyout. Click outside
+or press Escape to dismiss it and keep the current color. The second constructor
+argument enables the opacity bar. It defaults to false, which forces opaque colors.
+
+```cpp
+auto *swatch = page->Add(new ColorPickerButton(Rgb(0x0078D4, 0.8f), true));
+swatch->SetAccessibleName(L"Color");
+auto *exact = page->Add(new ColorPickerButton(Rgb(0x9055D6, .75f), true, ColorPickerVariant::WithInputs));
+```
+
+Both the button and the inline editor accept `ColorPickerVariant::WithInputs` as
+their third argument. The default is `Compact`. The input panel accepts HEX
+with an optional `#` and switches between RGB (0–255) and HSV (0–360°, 0–100%,
+0–100%). With opacity enabled, A uses 0–255 and HEX uses `#RRGGBBAA`.
+The copy button beside HEX puts the current color on the clipboard as `#RRGGBB`
+or `#RRGGBBAA` when opacity is enabled. The HEX field keeps the same width in both modes.
+Six hex digits keep the current alpha. Enter or leaving the field applies an
+edit. Invalid input reverts to the previous value. Tab cycles within the flyout.
+Disabling opacity reduces the flyout width by 36 DIPs and keeps the color plane
+and brightness bar the same size.
+
+For an inline editor, pair a `ColorPicker` with a separate `ColorPreview`.
+
+```cpp
+auto *picker = page->Add(new ColorPicker(Rgb(0x0078D4, 0.8f), true));
+auto *preview = page->Add(new ColorPreview(picker->Color()));
+picker->onChange = [preview](ColorF color) { preview->SetColor(color); };
+```
+
+Use `onChange` for live updates and `onCommit` to save after a changed drag or key step.
+`SetColor` and `SetAlphaEnabled` are silent. Disabling opacity resets alpha to 1.
+The color plane is 240 DIPs wide unless the available space is narrower.
+The compact inline editor defaults to 180 DIPs high (`preferredHeight`).
+Both editors reserve 12 DIPs around the gradients so the selection ring stays visible.
+With the color plane or a bar focused, Space or Enter moves the accent outline
+to the next region. Arrow keys adjust the selected
+region. Home and End set saturation or the selected bar to its minimum or maximum.
 
 `CardGroup` joins existing cards with coordinated corners, spacing and clipped row transitions; `CardExpander` reveals a group below
 a card header. `StackLayout::maxWidth` optionally centres a bounded content column. See
