@@ -268,6 +268,12 @@ struct Page {
         auto *fixed = page->Add(new Card(L"查看记录", L"此快捷键为只读。"));
         fixed->Set(new ShortcutButton(reserved));
 
+        auto *swatch = page->Add(new Card(L"颜色", L"点击色块选色，空格切换区域，方向键微调。"));
+        swatch->Set(new ColorPickerButton(Rgb(0x0078D4, 0.8f), true))->SetAccessibleName(L"颜色");
+        auto *exact = page->Add(new Card(L"精确选色", L"输入 HEX 或切换 RGB / HSV，按 Enter 应用。"));
+        exact->Set(new ColorPickerButton(Rgb(0x9055D6, .75f), true, ColorPickerVariant::WithInputs))
+            ->SetAccessibleName(L"精确选色");
+
         page->Add(new Label(L"这一页没有一处坐标：控件报告它们想要什么，布局决定它们在哪里。",
                             TextRole::Caption))->secondary = true;
         return page;

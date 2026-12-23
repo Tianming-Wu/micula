@@ -48,6 +48,7 @@
 #include "card.h"
 #include "card_group.h"
 #include "check_box.h"
+#include "color_picker.h"
 #include "dialog.h"
 #include "drag_controls.h"
 #include "drop_down.h"
