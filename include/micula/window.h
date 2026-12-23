@@ -68,6 +68,7 @@
 #include "view.h"                   // the root widget a page builds into, and what a card puts a control in
 #include "widget.h"                 // the tree: Widget, Layout, Spec -- see docs/layout.md
 #include "drag_drop.h"
+#include "icon.h"
 
 #include <d2d1_1.h>
 
@@ -764,6 +765,17 @@ public:
     }
 };
 
+inline void IconSet::Paint(const Painter &p, const RectF &box, const ColorF &colour,
+                           IDWriteTextFormat *format) const {
+    p.Text(Current(), box, format, colour);
+}
+
+inline void Icon::Paint(const Painter &p, const RectF &box, const ColorF &colour,
+                        IDWriteTextFormat *format) const {
+    if (shape_) shape_->Paint(p, box, colour, format);
+    else if (glyph_) p.Text(glyph_, box, format, colour);
+}
+
 // ---------------------------------------------------------------- Layer
 
 struct Window;
@@ -1077,7 +1089,7 @@ public:
     RectF *animationProbe = nullptr;
     RectF previousAnimationBounds{};
 
-    void IncludeAnimation(const RectF &box) {
+    void IncludeAnimation(const RectF &box) const {
         auto &region = *animationProbe;
         if (Width(region) <= 0) region = box;
         else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
@@ -1705,7 +1717,7 @@ enum class CaptionButtonSize { FollowWindow, Standard, Compact };
 struct CaptionButton {
     CaptionButtonRole role = CaptionButtonRole::Custom;
     bool visible = true;
-    Glyph icon;  // Empty uses the role's default icon.
+    Icon icon;  // Empty uses the role's default icon.
     std::function<void()> onClick;  // Empty uses the role's default action.
     bool checked = false;  // Set by the application for a toggle that is on.
     CaptionButtonSize size = CaptionButtonSize::FollowWindow;
@@ -1950,6 +1962,21 @@ public:
         for (int i = 0; i < static_cast<int>(captionMotion.size()); i++) {
             if (captionMotion[i].hover != (captionHot == i ? 1.0f : 0.0f) ||
                 captionMotion[i].checked != CaptionChecked(CaptionButtons()[i])) return true;
+        }
+        for (const auto &button : CaptionButtons()) {
+            if (!button.visible || !button.icon.AnimationWanted()) continue;
+            if (!animationProbe) return true;
+            float left = CaptionButtonsLeft();
+            for (const auto &entry : CaptionButtons()) {
+                if (!entry.visible) continue;
+                const auto r = CaptionButtonRect(entry, left);
+                if (!entry.icon.AnimationWanted()) continue;
+                RectF bounds{};
+                if (!entry.icon.AnimationBounds(entry.icon.Centered(r, fonts, fonts.iconSmall), bounds))
+                    return true;
+                if (Width(bounds) > 0 && Height(bounds) > 0) IncludeAnimation(bounds);
+            }
+            break;
         }
         return Surface::Animating();
     }
@@ -3183,7 +3210,7 @@ inline void Window::PaintCaption(const Painter &p) {
         const auto &button = buttons[i];
         if (!button.visible) continue;
         const auto r = CaptionButtonRect(button, left);
-        Glyph icon = button.icon;
+        Icon icon = button.icon;
         if (!icon) {
             switch (button.role) {
             case CaptionButtonRole::Minimize: icon = Glyph(L"\uE921"); break;
@@ -3210,11 +3237,8 @@ inline void Window::PaintCaption(const Painter &p) {
             p.FillRound(background, 5.0f, Fade(accent, checked));
             glyphColour = Mix(fg, c.accentText, checked);
         }
-        if (icon) {
-            const float gw = p.MeasureWidth(icon, p.font->iconSmall);
-            p.Text(icon, { (r.left + r.right) / 2 - gw / 2, 0, r.right, kCaptionH },
-                   p.font->iconSmall, glyphColour);
-        }
+        if (icon) icon.Paint(p, icon.Centered(r, *p.font, p.font->iconSmall),
+                             glyphColour, p.font->iconSmall);
     }
 }
 

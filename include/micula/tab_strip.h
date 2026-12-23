@@ -7,7 +7,7 @@ namespace micula {
 
 struct TabItem {
     detail::ControlText title;
-    Glyph icon;
+    Icon icon;
     bool closable = false;
 };
 
@@ -31,7 +31,7 @@ struct TabStrip : Widget {
     int Selected() const { return selected_; }
     const TabItem &At(int index) const { return items_.at(index); }
     const std::wstring &TitleAt(int i) const { return At(i).title.Get(LanguageContext()); }
-    int AddTab(micula::Text title, Glyph icon = {}, bool closable = false) {
+    int AddTab(micula::Text title, Icon icon = {}, bool closable = false) {
         ++revision_;
         const int at = MiddleEnd();
         items_.insert(items_.begin()+at,TabItem{std::move(title),icon,closable});
@@ -118,7 +118,23 @@ struct TabStrip : Widget {
         Invalidate();
     }
     bool Animating() const override {
-        return scroll_.Moving() || flingDuration_ > 0 || Widget::Animating();
+        if (scroll_.Moving() || flingDuration_ > 0 || Widget::Animating()) return true;
+        const auto g = Geometry();
+        bool moving = false;
+        VisibleSlots(g, [&](int i) {
+            if (moving || !At(i).icon.AnimationWanted()) return;
+            if (!surface()) { moving = true; return; }
+            auto clip = VisibleCell(g,i);
+            clip.left = (std::max)(clip.left,coveredUntil_);
+            if (Width(clip) <= 0) return;
+            Painter measure{};
+            measure.font = &surface()->fonts;
+            auto cell = Cell(g,i);
+            const auto slot = LayoutIcon(measure,g,i,cell);
+            if (Width(slot) > 0)
+                moving = At(i).icon.AnimatingIn(*this,[&]{ return slot; },&clip);
+        });
+        return moving;
     }
     void Tick(float dt) override;
     bool OnKey(WPARAM key) override {
@@ -243,6 +259,22 @@ private:
     }
     void RequestClose(int i) {
         if (i >= 0 && i < Count() && At(i).closable && onCloseRequested) onCloseRequested(i);
+    }
+    // Return the icon slot and leave the remaining title box in r.
+    RectF LayoutIcon(const Painter &p, const Metrics &g, int i, RectF &r) const {
+        const auto &item = At(i);
+        if (g.Fixed(i) && fixedIconOnly && item.icon)
+            return item.icon.Centered(r,*p.font,p.font->icon);
+        r.left += 10;
+        r.right -= ShowClose(g,i) ? 30.f : 10.f;
+        const float width = item.icon ? item.icon.Width(*p.font,p.font->icon) : 0.f;
+        const float advance = (std::max)(16.f,width) + 8.f;
+        const bool show = width > 0 && Width(r) >= advance + 20.f;
+        p.AlignTitle(r,titleAlign,item.title.Get(LanguageContext()),p.font->body,show ? advance : 0.f);
+        if (!show) return {};
+        const RectF slot{r.left,r.top,r.left+width,r.bottom};
+        r.left += advance;
+        return slot;
     }
     float CellTop() const { return rect.top + 1; }
     RectF Cell(const Metrics &g, int i) const {
@@ -554,21 +586,12 @@ inline void TabStrip::Paint(const Painter &p) {
             p.Line(r.left,r.top+7,r.left,r.bottom-7,c.controlStroke);
         if (ShowFocusRing() && i == selected_)
             p.StrokeRound({r.left+3,r.top+1,r.right-3,r.bottom-2},5,fg,1.5f);
-        if (g.Fixed(i) && fixedIconOnly && item.icon) {
-            r.left += (Width(r)-p.MeasureWidth(item.icon,p.font->icon))/2;
-            p.Text(item.icon,r,p.font->icon,enabled ? c.accent : fg);
-            return;
-        }
-        const bool close = ShowClose(g,i);
-        if (close) action(Close,glyph::kClose,bool(onCloseRequested),i,r.left-Cell(g,i).left);
-        r.left += 10;
-        r.right -= close ? 30.f : 10.f;
-        const bool showIcon = item.icon && Width(r) >= 44;
-        p.AlignTitle(r,titleAlign,item.title.Get(LanguageContext()),p.font->body,showIcon ? 24.f : 0.f);
-        if (showIcon) {
-            p.Text(item.icon,r,p.font->icon,enabled ? c.accent : fg);
-            r.left += 24;
-        }
+        const bool only = g.Fixed(i) && fixedIconOnly && item.icon;
+        if (!only && ShowClose(g,i))
+            action(Close,glyph::kClose,bool(onCloseRequested),i,r.left-Cell(g,i).left);
+        const auto slot = LayoutIcon(p,g,i,r);
+        if (Width(slot)>0) item.icon.Paint(p,slot,enabled ? c.accent : fg,p.font->icon);
+        if (only) return;
         if (Width(r)>0) p.Text(item.title.Get(LanguageContext()),r,p.font->body,fg);
     };
     // Preview the insertion without changing the page model until a successful drop.

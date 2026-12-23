@@ -1169,8 +1169,25 @@ public:
         return true;
     }
     bool Animating() const override {
-        return !reveals_.empty() || !displacement_.empty() || hoverAmount_ != (hot_ ? 1.f : 0.f) || knock_ ||
-               marker_ || contextAt_ || Sorting() || ScrollView::Animating();
+        if (!reveals_.empty() || !displacement_.empty() || hoverAmount_ != (hot_ ? 1.f : 0.f) || knock_ ||
+            marker_ || contextAt_ || Sorting() || ScrollView::Animating()) return true;
+        if (dirty_ || onDrawContent || iconSlot == TreeIconSlot::Never || !icons_ ||
+            Width(rect) <= 8 || Height(rect) <= 0) return false;
+        bool moving = false;
+        VisitViewport([&](TreeNode *n, RectF row, float) {
+            if (moving) return;
+            const auto &icon = n->open_ && n->expandedIcon ? n->expandedIcon : n->icon;
+            if (!icon.AnimationWanted()) return;
+            const auto entry = realized_.find(n->id);
+            if (entry != realized_.end() && entry->second && entry->second->visible) return;
+            RectF area{ArrowX(n)+24+(checkMode != TreeCheckMode::None ? 24.f : 0.f), row.top,
+                       row.right-12-(Handle(n) ? 36.f : 0.f), row.bottom};
+            if (Width(area) <= 0) return;
+            moving = icon.AnimatingIn(*this, [&] {
+                return Rect(area.left, (row.top+row.bottom)*.5f-8, 16, 16);
+            }, &area);
+        });
+        return moving;
     }
     void Tick(float dt) override {
         ScrollView::Tick(dt);

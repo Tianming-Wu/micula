@@ -8,6 +8,10 @@ library can be: a minor version may break.
 
 ### Added
 
+- Added optional C++17 vector path icons, time-sampled strokes and bounded icon repainting.
+  Tabs, caption buttons and text clear buttons accept custom icons. Navigation rows can
+  play a short selection effect with `NavItem::Animated`.
+
 - Added live localization with embedded catalogs, per-window and per-widget overrides,
   deferred formatting, and an optional `micula-tr` tool for extracting and checking translations.
   See the [migration table](docs/localization.md#migration) for text fields replaced by accessors.

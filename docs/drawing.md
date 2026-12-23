@@ -245,13 +245,46 @@ handed over a set at all.
 The families are named exactly as Microsoft names them -- `battery`, `mobBattery`,
 `verticalBattery`, `bandBattery` -- because the drawings really do differ (a heavier weight, a
 quarter turn) and the names are the only thing that says which is which. An icon that moves by
-itself will answer `AnimationWanted()`, which `Card` and `Button` forward into their own
-`Animating()`; nothing answers it yet.
+itself answers `AnimationWanted()`. Implement `IconShape::AnimationBounds` to declare a
+stable damage region in the slot's coordinate system. Without a bound the window repaints
+in full. When a custom widget draws an icon, forward `icon.AnimatingIn(*this, slotLambda)`
+from its `Animating()` alongside `Widget::Animating()`.
 
 The header is the list, and it is the one header of the library a page is expected to add to:
 an icon that is not in it belongs there, beside the others, with the icon's own name in a
 trailing comment. The font has well over a thousand; the header carries the ones a desktop
 page reaches for.
+
+## Vector icons
+
+Include `<micula/vector_icon.h>` explicitly for C++17 path literals on Windows.
+The compiled path must have static storage. These paths use a square view box.
+
+```cpp
+namespace vi = micula::vector_icon;
+inline constexpr auto steps = vi::CompilePath("M1 13 H5 V9 H10 V4 H15");
+inline constexpr auto ring = vi::CompilePath("M12 2 A10 10 0 0 1 12 22 A10 10 0 0 1 12 2 Z");
+
+void SetIcons(micula::Button &button, micula::Card &card) {
+    button.glyph = vi::Static<steps>(16);
+    card.icon = vi::Animated<ring>(24, [](double seconds, micula::ColorF) {
+        vi::Frame f;
+        f.start = float(std::fmod(seconds, 1.0));
+        f.duty = .35f;
+        return f;
+    });
+}
+```
+
+The sampler may capture state. Keep its captures valid for the lifetime of every icon copy.
+Use [selection motion](controls.md#play-an-icon-once-when-a-page-is-selected) for finite
+navigation effects. A continuous sampler requests frames as long as the icon remains visible
+and animations are enabled. See [path syntax and limits](../examples/vector_icon/README.md).
+
+`TabItem::icon`, `TabStrip::AddTab`, `CaptionButton::icon` and `TextBox::clearGlyph` now
+accept `Icon`. Existing glyph assignments work unchanged. Code reading these members
+as raw glyphs must keep its own glyph value or use the icon's measurement and painting API.
+Rebuild consumers that exchange these structures across binary boundaries.
 
 ## Motion
 

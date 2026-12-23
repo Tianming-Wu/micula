@@ -449,6 +449,39 @@ box -- `ClipRect()` or, on a page that does not scroll, the client area below th
 
 ## SideNav
 
+### Play an icon once when a page is selected
+
+```cpp
+nav->AddPage(NavItem::Animated(glyph::kHome, L"Home", IconMotion::Hop()), new View);
+nav->AddPage(NavItem::Animated(favorite, L"Favorites", IconMotion::Pulse()), new View);
+nav->AddFooter(NavItem::Animated(glyph::kSettings, L"Settings", IconMotion::Tilt()), new View);
+```
+
+Use any `Icon` for `favorite`, including a [compiled path](drawing.md#vector-icons).
+The pane owns the clock. Selecting a different row through `Select`, input or accessibility
+starts the new effect and restores the previous row immediately. Initial construction,
+assigning `selected` directly and selecting the same row do not start playback.
+`SideNav::IconPlaying()` reports the selection effect only. Continuous icons have their own clocks.
+
+For custom motion, supply seconds and a callable sampling normalized time.
+`IconPose` holds uniform scale, clockwise degrees and horizontal and vertical offsets in DIPs.
+The control paints the ordinary icon at both endpoints. Use a continuous curve that returns
+to the identity pose. The animated area is clipped to 32 DIPs across and the visible row height.
+
+```cpp
+IconMotion sway{.48f, [](float t) {
+    const float wave = std::sin(6.2831853f * t);
+    return IconPose{1.f, 12.f * wave, 2.f * wave, 0.f};
+}};
+nav->AddPage(NavItem::Animated(glyph::kMail, L"Inbox", sway), new View);
+```
+
+The system motion setting and `Animations(false)` suppress playback. See
+[the runnable example](../examples/vector_icon/demo.cpp) for a pane with a mix of
+one-shot effects and a page containing continuous indicators.
+
+### Members
+
 ```cpp
 SideNav();
 ```

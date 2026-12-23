@@ -1,6 +1,6 @@
 # Time-sampled path icons
 
-Opt in with `<micula/vector_icon.h>` on Windows with C++17. The regular build and umbrella header do not import either optional vector header. Button, Card, Icon, Widget and Surface now support bounded icon redraw. This directory is a separate CMake project. Run from the worktree root.
+Opt in with `<micula/vector_icon.h>` on Windows with C++17. The regular build and umbrella header do not import either optional vector header. The main build exposes the micula-vector-icons example and two icon tests. This directory is also a standalone CMake project. Run from the worktree root.
 
 ```powershell
 cmake -S examples/vector_icon -B build-probe/msvc -G "Visual Studio 17 2022" -A x64
@@ -13,15 +13,22 @@ cmake --build build-probe/mingw
 ctest --test-dir build-probe/mingw --output-on-failure
 ```
 
+## Navigation demo
+
+Switch between Home, Favorites and Settings to try the single-play hop, pulse and tilt.
+Activity shows two continuous strokes. The caption heart jumps to Favorites, which
+also uses custom tab icons and a path for the clear button. Run `demo.exe --check`
+to switch between all four pages in a hidden window and verify idle behavior.
+
 ## Path and time model
 
 See [icons.h](icons.h) for a stepped polyline and two animated styles sharing one circle. In [demo.cpp](demo.cpp) the same icons are displayed at control size and enlarged.
 
 - Declare an inline constexpr path at namespace scope. Each absolute command M L H V Q C A Z must be written explicitly. Use ordinary decimal numbers, positive arc radii and separate arc flags. After Z start with M. Relative commands, implicit repetitions, exponents, XML and SVG document semantics are outside this subset. A malformed constant expression fails compilation.
 - Source retains the used command prefix. Each Shape lazily builds Direct2D geometry and measures its length once per factory. The square view is centered and scaled to fit the requested DIP size and available box. Fill uses the default alternate rule.
-- Animated takes a function of monotonic seconds and foreground color. Its result describes the paint at that instant. Disabled animations sample time zero and stop requesting frames. Copies share the shape and absolute clock. Use Button or Card for automatic frame requests. Custom hosts can call Icon::AnimatingIn with a lazy slot rectangle as in demo.cpp.
+- Animated takes a function of monotonic seconds and foreground color. Its result describes the paint at that instant. Disabled animations sample time zero and stop requesting frames. Copies share the shape and absolute clock. Built-in icon hosts request frames automatically. ListView and TreeView check visible rows with default content. Custom hosts can call Icon::AnimatingIn with a lazy slot rectangle as in demo.cpp.
 - For one contour, start is a fraction of total length, duty is the on fraction within each repeated interval. A clockwise circle starting at twelve uses start = degrees / 360. Dash lengths use path length divided by stroke width and repeat count. Caps extend past both geometric endpoints. Very short gaps can disappear. Multi-figure dash timing, arbitrary trim across subpaths and path morphs are unimplemented.
-- The gradient runs horizontally across the view, independent of the dash. Fill and stroke are separate choices. Brushes, gradient stops and stroke styles are created during paint. Measure cost with many icons before production use. Keep shapes on a single UI thread.
+- The gradient runs horizontally across the view, independent of the dash. Fill and stroke are separate choices. Gradient brushes and stops are created during paint. The last compatible stroke style is retained per shape. Measure cost with many icons before production use. Keep shapes on a single UI thread.
 
 ## Partial presentation and idle
 
@@ -33,14 +40,14 @@ The vector renderer clips strokes to the same square used in the probe. A custom
 
 [verify.cpp](verify.cpp) reads back 120 x 120 Direct2D pixels. It checks fill, lines, arc coverage over time, direction, round cap, gradient, periodicity, dash count, transform restoration, animation policy and distinct consecutive samples at 60, 144 and 240 Hz. Fixed-time sampling does not measure actual monitor presentation or sustainable throughput.
 
-[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 at base 9cf1566.
+[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 after integrating navigation motion on base 50c5be6.
 
 | Toolchain | baseline | unused | used |
 |---|---:|---:|---:|
-| MSVC 19.44 /Gy /Gw /OPT:REF /OPT:ICF | 60928 | 60928 | 68096 |
-| MinGW GCC 13.2 default Release | 588349 | 585329 | 602160 |
+| MSVC 19.44 /Gy /Gw /OPT:REF /OPT:ICF | 60416 | 60416 | 69632 |
+| MinGW GCC 13.2 default Release | 595070 | 595070 | 616741 |
 
-Before adding bounded redraw the MSVC baseline was 59904 bytes. Shared scheduling now costs 1024 bytes in this probe, even for a glyph. Including the unused vector headers adds no further MSVC file size. Executable sizes include linker metadata. These results cover this prototype only.
+Both baselines already include the common icon scheduling code. Including unused vector headers adds no further file size in these builds. Executable sizes include linker metadata. These results cover this prototype only.
 
 For future SVG import, test real documents against SCL2 XML2 before integration. Its standalone marker describes independence. Namespace URI resolution and custom entities are among its declared limitations. Fix missing XML syntax support upstream in SCL2 before relying on it here.
 

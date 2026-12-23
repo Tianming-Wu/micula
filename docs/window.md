@@ -66,7 +66,7 @@ close buttons in left-to-right order. `CaptionButtons()` returns a const referen
 current list. Copy either list, edit it, and pass it to `SetCaptionButtons()` on the
 window's UI thread. This works before `Create()` and while the window is open.
 
-Each `CaptionButton` has a `role`, a `visible` flag, a `Glyph icon`, an `onClick`
+Each `CaptionButton` has a `role`, a `visible` flag, an `Icon icon`, an `onClick`
 callback, and a `checked` flag. Visible entries are packed against the right edge in list order, with no
 space reserved for hidden entries. An empty list leaves the title bar without buttons.
 For standard roles, an empty icon or callback uses that role's standard icon or action.

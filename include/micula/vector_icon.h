@@ -2,6 +2,7 @@
 #include "icon.h"
 #include "path_literal.h"
 #include <cmath>
+#include <functional>
 
 namespace micula::vector_icon {
 using Microsoft::WRL::ComPtr;
@@ -15,7 +16,7 @@ struct Frame {
     bool round = true, fill = false, gradient = false;
     ColorF from{}, to{};
 };
-using Sample = Frame (*)(double seconds, ColorF foreground);
+using Sample = std::function<Frame(double seconds, ColorF foreground)>;
 
 namespace detail {
 inline bool build(ID2D1Factory *factory, const Command *commands, size_t count,
@@ -76,12 +77,17 @@ class Shape final : public IconShape {
     mutable ComPtr<ID2D1Factory> factory_;
     mutable ComPtr<ID2D1PathGeometry> path_;
     mutable float length_ = 0;
+    // Stroke styles belong to the factory. Keep only the most recent one,
+    // even when a moving dash produces a new combination on every frame.
+    mutable ComPtr<ID2D1StrokeStyle> stroke_;
+    mutable float dash_ = 0, gap_ = 0, offset_ = 0;
+    mutable bool round_ = false;
 
 public:
     template<auto &path>
     Shape(Source<path>, float view, float size, Frame still, Sample sample)
         : commands_(Source<path>::data.data()), count_(Source<path>::data.size()), view_(view), size_(size),
-          still_(still), sample_(sample) {}
+          still_(still), sample_(std::move(sample)) {}
     float Width(const Fonts &, IDWriteTextFormat *) const override { return size_; }
     bool AnimationWanted() const override { return sample_ && Animations(); }
     bool AnimationBounds(const RectF &box, RectF &bounds) const override {
@@ -102,6 +108,7 @@ public:
         p.rt->GetFactory(&factory);
         if (factory.Get()!=factory_.Get() || !path_) {
             path_.Reset();
+            stroke_.Reset();
             factory_=factory;
             if (!detail::build(factory.Get(),commands_,count_,&path_)) return;
             if (FAILED(path_->ComputeLength(nullptr,.01f,&length_))) { path_.Reset(); return; }
@@ -118,7 +125,6 @@ public:
             brush=gradient.Get();
         } else brush=p.Brush(ink);
 
-        ComPtr<ID2D1StrokeStyle> stroke;
         if (!f.fill) {
             auto props=D2D1::StrokeStyleProperties();
             if (f.round) {
@@ -134,8 +140,17 @@ public:
                 props.dashStyle=D2D1_DASH_STYLE_CUSTOM;
                 props.dashOffset=(std::ceil(f.start)-f.start)*period*f.repeat;
             }
-            if (FAILED(factory->CreateStrokeStyle(props,f.duty<1 ? pattern : nullptr,
-                                                  f.duty<1 ? 2 : 0,&stroke))) return;
+            if (!stroke_ || round_!=f.round || dash_!=pattern[0] || gap_!=pattern[1] ||
+                offset_!=props.dashOffset) {
+                ComPtr<ID2D1StrokeStyle> next;
+                if (FAILED(factory->CreateStrokeStyle(props,f.duty<1 ? pattern : nullptr,
+                                                      f.duty<1 ? 2 : 0,&next))) return;
+                stroke_=std::move(next);
+                round_=f.round;
+                dash_=pattern[0];
+                gap_=pattern[1];
+                offset_=props.dashOffset;
+            }
         }
         // A wide stroke or out-of-view path must never escape the promised damage box.
         p.PushClip(bounds);
@@ -143,7 +158,7 @@ public:
         p.Restore(D2D1::Matrix3x2F::Scale(side/view_,side/view_) *
                   D2D1::Matrix3x2F::Translation(bounds.left,bounds.top) * saved);
         if (f.fill) p.rt->FillGeometry(path_.Get(),brush);
-        else p.rt->DrawGeometry(path_.Get(),brush,f.width,stroke.Get());
+        else p.rt->DrawGeometry(path_.Get(),brush,f.width,stroke_.Get());
         p.Restore(saved);
         p.PopClip();
     }
@@ -156,6 +171,6 @@ Icon Static(float view, Frame frame={}, float size=16) {
 }
 template<auto &path>
 Icon Animated(float view, Sample sample, float size=16) {
-    return Icon{std::make_shared<Shape>(Source<path>{},view,size,Frame{},sample)};
+    return Icon{std::make_shared<Shape>(Source<path>{},view,size,Frame{},std::move(sample))};
 }
 } // namespace micula::vector_icon

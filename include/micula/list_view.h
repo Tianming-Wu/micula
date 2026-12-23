@@ -1220,9 +1220,24 @@ struct ListView : ScrollView {
 
   public:
     bool Animating() const override {
-        return density_.Moving() || checkSpace_.Moving() || !checkMotion_.empty() || marker_ || shifting_ ||
-               editingRows_ ||
-               Sorting() || contextAt_ || ScrollView::Animating();
+        if (density_.Moving() || checkSpace_.Moving() || !checkMotion_.empty() || marker_ || shifting_ ||
+            editingRows_ || Sorting() || contextAt_ || ScrollView::Animating()) return true;
+        if (external_ || dirty_ || onDrawItem || Width(rect) <= 8 || Height(rect) <= 0) return false;
+        bool moving = false;
+        Visit([&](int i, float y) {
+            if (moving) return;
+            const auto *item = At(i);
+            if (!item || !item->icon.AnimationWanted()) return;
+            const auto entry = active_.find(i);
+            if (entry != active_.end() && entry->second.widget && entry->second.widget->visible) return;
+            const auto row = Rect(rect.left+4, rect.top+Offset()+y, Width(rect)-8, rows_.Height(i));
+            const auto area = Area(i,row,false);
+            if (Width(area) <= 0) return;
+            moving = item->icon.AnimatingIn(*this, [&] {
+                return Rect(area.left, (row.top+row.bottom)*.5f-8, 16, 16);
+            }, &area);
+        });
+        return moving;
     }
     void Tick(float dt) override {
         checkSpace_.Step(dt, motion::kFast);

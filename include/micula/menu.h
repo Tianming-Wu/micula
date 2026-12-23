@@ -86,6 +86,7 @@ struct Menu;
 // them to a client. Its box is the panel, which is what `Menu::OnPlaced` gives it.
 struct MenuPanel : Widget {
     Menu *menu = nullptr;
+    bool Animating() const override;
 
     void Paint(const Painter &p) override;
     void OnPointerMove(float x, float y) override;
@@ -1157,6 +1158,24 @@ private:
 inline Menu::~Menu() = default;
 
 // ---------------------------------------------------------------- the panel
+
+inline bool MenuPanel::Animating() const {
+    if (Widget::Animating()) return true;
+    if (!menu || !menu->iconColumn) return false;
+    const auto clip = Rect(rect.left, rect.top+Menu::kPad, Width(rect), menu->viewH);
+    for (const auto &row : menu->rows) {
+        const float y = rect.top+row.top;
+        if (y >= clip.bottom) break;
+        if (y+row.h <= clip.top || row.kind == Menu::Row::Kind::Check ||
+            row.kind == Menu::Row::Kind::Separator) continue;
+        if (row.icon.AnimatingIn(*this, [&] {
+            const auto &fonts = surface()->fonts;
+            return row.icon.Centered(Rect(rect.left+Menu::kPad+Menu::kRowPad, y, Menu::kIconW, row.h),
+                                     fonts, fonts.icon);
+        }, &clip)) return true;
+    }
+    return false;
+}
 
 inline void MenuPanel::Paint(const Painter &p) {
     if (!menu) return;
