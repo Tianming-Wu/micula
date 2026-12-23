@@ -1077,6 +1077,13 @@ public:
     RectF *animationProbe = nullptr;
     RectF previousAnimationBounds{};
 
+    void IncludeAnimation(const RectF &box) {
+        auto &region = *animationProbe;
+        if (Width(region) <= 0) region = box;
+        else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
+                        (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    }
+
     RectF AnimationBounds() {
         RectF region{};
         if (!animOn || AnimationWanted() || localDrag || layerCleanupPending) return region;
@@ -2653,13 +2660,26 @@ inline bool Surface::PresentDragFeedback(DragSession &session) {
 inline bool Widget::ContinuousAnimation(float width, float height) const {
     auto *owner = surface();
     if (!owner || !owner->animationProbe) return true;
-    auto &region = *owner->animationProbe;
     const auto at = owner->DrawnBox(this);
-    auto box = Rect(at.left + (Width(rect) - width) * .5f, at.top + (Height(rect) - height) * .5f, width, height);
-    if (Width(region) <= 0) region = box;
-    else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
-                    (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    owner->IncludeAnimation(Rect(at.left + (Width(rect) - width) * .5f,
+                                 at.top + (Height(rect) - height) * .5f, width, height));
     // Continue the normal animation walk to detect any unbounded animation.
+    return false;
+}
+
+inline bool Widget::ContinuousAnimation(const D2D1_RECT_F &part) const {
+    auto *owner = surface();
+    if (!owner) return true;
+    // The host can still be visible after the animated part has scrolled out.
+    const auto shown = VisualBounds();
+    const auto clip = VisibleArea();
+    const float dx = shown.left - rect.left, dy = shown.top - rect.top;
+    RectF box{(std::max)(part.left + dx, clip.left), (std::max)(part.top + dy, clip.top),
+              (std::min)(part.right + dx, clip.right), (std::min)(part.bottom + dy, clip.bottom)};
+    if (Width(box) <= 0 || Height(box) <= 0) return false;
+    if (!owner->animationProbe) return true;
+    const auto origin = owner->OriginOf(this);
+    owner->IncludeAnimation(Rect(box.left + origin.x, box.top + origin.y, Width(box), Height(box)));
     return false;
 }
 

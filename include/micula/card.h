@@ -113,7 +113,14 @@ public:
     // in a field rather than a widget in the tree, so the control holding it is the only thing that
     // can ask the window for the next frame -- the window walks `Widget::Animating`, and this is
     // what puts the icon's answer into it. Everything else a card draws is still.
-    bool Animating() const override { return icon.AnimationWanted() || Widget::Animating(); }
+    bool Animating() const override {
+        return Widget::Animating() || icon.AnimatingIn(*this, [this] { return IconBox(); });
+    }
+
+    RectF IconBox() const {
+        const float left = rect.left + layout->spec.cardPad;
+        return {left, rect.top, left + 20, rect.bottom};
+    }
 
     // Takes the control, adds it, and hands it back:
     //     auto *t = card->Set(new ToggleSwitch(on));
@@ -203,8 +210,7 @@ public:
         }
 
         if (!icon.empty())
-            icon.Paint(p, { rect.left + sp.cardPad, rect.top, rect.left + sp.cardPad + 20,
-                            rect.bottom }, c.textPrimary, p.font->icon);
+            icon.Paint(p, IconBox(), c.textPrimary, p.font->icon);
 
         const Text t = Wording(*p.font, sp);
         if (t.hasValue) {

@@ -61,6 +61,9 @@ struct IconShape {
     // Whether the next frame would look different. A control's `Animating()` asks this, and it is
     // what keeps the frame loop turning while a face of a set is on its way from one to the next.
     virtual bool AnimationWanted() const { return false; }
+    // Opt in only when every frame stays inside a stable box. Existing custom
+    // shapes may paint outside their slot, so keep the full frame by default.
+    virtual bool AnimationBounds(const RectF & /*slot*/, RectF & /*bounds*/) const { return false; }
 };
 
 // A `Set` with a face: what a slot holds when its icon is one of several -- the battery it is
@@ -139,6 +142,16 @@ public:
     // Ask the one a control forwards to its own `Animating()`: it is the seam a set that moves by
     // itself will use, and it answers false for everything that is drawn still.
     bool AnimationWanted() const { return shape_ && shape_->AnimationWanted(); }
+
+    // Evaluate slot geometry only for a moving icon. During the window's
+    // bounds probe a bounded icon contributes its region and lets the walk continue.
+    template<class Slot>
+    bool AnimatingIn(const Widget &host, Slot slot) const {
+        if (!AnimationWanted()) return false;
+        if (!host.surface()) return true;
+        RectF bounds{};
+        return !shape_->AnimationBounds(slot(), bounds) || host.ContinuousAnimation(bounds);
+    }
 
 private:
     Glyph glyph_{};
