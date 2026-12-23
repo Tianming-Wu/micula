@@ -1,4 +1,5 @@
 #include <micula/drag_controls.h>
+#include <micula/text_box.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +27,51 @@ struct TestZone : DropZone {
     }
 };
 
+static float FieldX(TextBox &field, size_t index) {
+    return field.TextOrigin(field.LineH()).x + field.XOf(index);
+}
+
+static void CheckLocalTextDrag() {
+    Surface surface;
+    surface.content = std::make_unique<View>();
+    surface.content->host = &surface;
+    surface.content->rect = Rect(0, 0, 400, 140);
+    auto *source = surface.content->Add(new TextBox());
+    auto *target = surface.content->Add(new TextBox());
+    source->rect = Rect(0, 0, 380, 32);
+    target->rect = Rect(0, 54, 380, 32);
+    source->textDragDrop = target->textDragDrop = TextDragDrop::Local;
+    source->SetText(L"abcdef");
+    auto select = [&] {
+        source->anchor = 1;
+        source->caret = 3;
+        source->lastPressTime = 0;
+        return (FieldX(*source, 1) + FieldX(*source, 2)) / 2.0f;
+    };
+    const auto hand = Surface::Hand::Mouse;
+    surface.PressAt(select(), 16, hand);
+    Check(surface.DragSource() && source->Selected() == L"bc", "selection survives the press");
+    surface.ReleaseAt(hand);
+    Check(!source->HasSelection() && source->text == L"abcdef", "short press remains a click");
+    surface.PressAt(select(), 16, hand);
+    surface.MoveTo(FieldX(*source, 6) + 10.0f, 16, hand, true);
+    Check(surface.DragTarget() == source && source->text == L"abcdef", "hover leaves text unchanged");
+    surface.ReleaseAt(hand);
+    Check(source->text == L"adefbc" && source->Selected() == L"bc", "same-field move adjusts the insertion index");
+
+    source->SetText(L"abcdef");
+    target->SetText(L"12");
+    target->anchor = 0;
+    target->maxLength = 3;
+    surface.PressAt(select(), 16, hand);
+    surface.MoveTo(FieldX(*target, 1), 70, hand, true);
+    surface.ReleaseAt(hand);
+    Check(source->text == L"abcdef" && target->text == L"1b2",
+          "cross-field copy honors the limit without replacing the old selection");
+}
+
 int main() {
+    CheckLocalTextDrag();
     const auto actions = DropAction::Copy | DropAction::Move | DropAction::Link;
     DragData payload;
     payload.files = {L"C:\\test\\\u4e2d\u6587.txt", L"C:\\test\\folder"};
@@ -161,6 +206,109 @@ int main() {
     Check(target->DragEnter(object.Get(), 0, point, &effect) == S_OK
           && effect == DROPEFFECT_NONE, "clearing the instance handler disables the target");
     target->DragLeave();
+    auto *field = window.content->Add(new TextBox());
+    field->rect = Rect(0, 100, 270, 32);
+    field->SetText(L"AB");
+    POINT fieldPoint{static_cast<LONG>(std::lround(FieldX(*field, 1))), 116};
+    ClientToScreen(window.hwnd, &fieldPoint);
+    const POINTL fieldScreen{fieldPoint.x, fieldPoint.y};
+    effect = DROPEFFECT_COPY;
+    Check(target->DragEnter(object.Get(), 0, fieldScreen, &effect) == S_OK
+          && effect == DROPEFFECT_NONE, "window registration alone leaves the text box disabled");
+    target->DragLeave();
+    field->anchor = 0;
+    window.PressAt((FieldX(*field, 0) + FieldX(*field, 1)) / 2.0f, 116, Surface::Hand::Mouse);
+    Check(!window.localDrag, "default text selection does not arm a drag");
+    window.ReleaseAt(Surface::Hand::Mouse);
+    field->lastPressTime = 0;
+    field->textDragDrop = TextDragDrop::Ole;
+    effect = DROPEFFECT_COPY;
+    Check(target->DragEnter(object.Get(), 0, fieldScreen, &effect) == S_OK
+          && effect == DROPEFFECT_COPY && field->text == L"AB", "OLE hover offers Copy without editing");
+    effect = DROPEFFECT_COPY;
+    Check(target->Drop(object.Get(), 0, fieldScreen, &effect) == S_OK
+          && effect == DROPEFFECT_COPY && field->text == L"A" + *payload.text + L"B",
+          "OLE drop inserts Unicode at the pointer");
+    DragData emoji;
+    emoji.text = L"\U0001f642";
+    Microsoft::WRL::ComPtr<detail::DragDataObject> emojiSource;
+    emojiSource.Attach(new detail::DragDataObject(emoji, DropAction::Copy));
+    field->maxLength = field->text.size() + 1;
+    effect = DROPEFFECT_COPY;
+    Check(target->Drop(emojiSource.Get(), 0, fieldScreen, &effect) == S_OK
+          && effect == DROPEFFECT_NONE && field->text == L"A" + *payload.text + L"B",
+          "a length limit cannot insert half a surrogate pair");
+    field->maxLength = 0;
+    field->readOnly = true;
+    effect = DROPEFFECT_COPY;
+    Check(target->DragEnter(object.Get(), 0, fieldScreen, &effect) == S_OK
+          && effect == DROPEFFECT_NONE, "read-only text box declines OLE input");
+    target->DragLeave();
+    field->SetText(L"selected");
+    field->anchor = 0;
+    window.PressAt((FieldX(*field, 0) + FieldX(*field, 1)) / 2.0f, 116, Surface::Hand::Mouse);
+    Check(window.localDrag && window.localDrag->ole && !window.DragSource(),
+          "OLE text selection offers the system gesture");
+    const auto &textSource = *window.localDrag->ole;
+    Check(textSource.allowed == DropAction::Copy && textSource.prepare()->text == L"selected",
+          "read-only selection exports plain text with Copy only");
+    window.CancelCapture();
+
+    field->SetReadOnly(false);
+    auto *other = window.content->Add(new TextBox());
+    other->rect = Rect(0, 150, 270, 32);
+    other->textDragDrop = TextDragDrop::Ole;
+    const DWORD textEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    const auto startText = [&] {
+        field->SetText(L"abcdef");
+        field->anchor = 1;
+        field->caret = 3;
+        field->lastPressTime = 0;
+        window.PressAt((FieldX(*field, 1) + FieldX(*field, 2)) / 2.0f, 116, Surface::Hand::Mouse);
+        Check(window.localDrag && window.localDrag->ole, "explicitly enabled field arms an OLE drag");
+        auto drag = *window.localDrag->ole;
+        window.CancelCapture();
+        Check(drag.preferred == DropAction::Move && static_cast<DWORD>(drag.allowed) == textEffects,
+              "writable source prefers Move and offers Copy");
+        return drag;
+    };
+    const auto dropText = [&](OleDrag &drag, float x, LONG y, DWORD keys, DWORD expected) {
+        auto data = drag.prepare();
+        Check(data.has_value(), "source selection is still valid");
+        Microsoft::WRL::ComPtr<detail::DragDataObject> offeredText;
+        offeredText.Attach(new detail::DragDataObject(*data, drag.preferred));
+        POINT where{static_cast<LONG>(std::lround(x)), y};
+        ClientToScreen(window.hwnd, &where);
+        const POINTL dropPoint{where.x, where.y};
+        DWORD result = textEffects;
+        Check(target->DragEnter(offeredText.Get(), keys, dropPoint, &result) == S_OK,
+              "target can inspect the selection");
+        result = textEffects;
+        Check(target->Drop(offeredText.Get(), keys, dropPoint, &result) == S_OK && result == expected,
+              "target returns the requested action only after a valid edit");
+        drag.onFinished({static_cast<DropAction>(result),
+                         result ? DRAGDROP_S_DROP : DRAGDROP_S_CANCEL, {}});
+    };
+    auto sameMove = startText();
+    dropText(sameMove, FieldX(*field, 6) + 10, 116, 0, DROPEFFECT_MOVE);
+    Check(field->text == L"adefbc" && field->Selected() == L"bc",
+          "same-field OLE move edits once and selects the moved text");
+    auto sameCopy = startText();
+    dropText(sameCopy, FieldX(*field, 6) + 10, 116, MK_CONTROL, DROPEFFECT_COPY);
+    Check(field->text == L"abcdefbc", "Ctrl+drag duplicates the selection");
+    auto unchanged = startText();
+    dropText(unchanged, FieldX(*field, 2), 116, 0, DROPEFFECT_NONE);
+    Check(field->text == L"abcdef", "a move into its own selection leaves it unchanged");
+    auto otherMove = startText();
+    other->SetText(L"12");
+    dropText(otherMove, FieldX(*other, 1), 166, 0, DROPEFFECT_MOVE);
+    Check(other->text == L"1bc2" && field->text == L"adef", "cross-field move inserts then removes");
+    auto rejected = startText();
+    other->SetText(L"12");
+    other->maxLength = 3;
+    dropText(rejected, FieldX(*other, 1), 166, 0, DROPEFFECT_NONE);
+    Check(other->text == L"12" && field->text == L"abcdef", "partial acceptance cannot delete the source");
+
     Check(window.EnableDropTarget(false) == S_OK && window.EnableDropTarget(false) == S_FALSE,
           "native unregistration is idempotent");
     Check(RegisterDragDrop(window.hwnd, target.Get()) == S_OK, "native registration was revoked");

@@ -737,7 +737,12 @@ t->rect = micula::Rect(24, y, 320, micula::metric::kControlH);
 Supported: caret and selection with mouse and keyboard, double-click to select a word, Shift+click,
 the keys above, cut, copy, paste, and input methods.
 
-Not built: undo, a context menu, drag and drop, right-to-left text, and `RichText`.
+Text drag and drop is disabled by default. Set `field->textDragDrop = micula::TextDragDrop::Ole`
+on each field that should participate. For incoming drops, also call
+`window.EnableDropTarget()` once after creating the window. A writable source prefers Move.
+Hold Ctrl to copy.
+[Text drag and drop with the cross-window demo](drag-drop.md#textbox-text-drag-and-drop)
+Undo, a context menu, right-to-left text, and `RichText` remain future work.
 
 ## ProgressBar
 

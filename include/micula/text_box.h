@@ -31,9 +31,7 @@ namespace micula {
 // `ScrollBar` of its own, laid over its right-hand edge the way WinUI's own bar lies
 // over the page it belongs to.
 //
-// It does not reimplement undo, drag-and-drop, right-click, spell checking or rich
-// text, and it should not grow them -- a dialog that needs those wants a redirected
-// window with a real edit control, not a bigger version of this.
+// Text selection can be transferred through Micula's local or OLE drag path.
 //
 // The layout object is kept rather than rebuilt per paint. Both things this needs --
 // where the caret goes for a character index, and which character index a click landed
@@ -71,6 +69,8 @@ enum class TextMode {
     RichText,     // not built -- see above
 };
 
+enum class TextDragDrop { Disabled, Local, Ole };
+
 struct TextBox;
 struct ClearButton;
 
@@ -85,6 +85,7 @@ struct FieldLayout : Layout {
 };
 
 struct TextBox : Widget {
+    TextDragDrop textDragDrop = TextDragDrop::Disabled;
     std::wstring text;
     size_t caret  = 0;      // index into `text`
     size_t anchor = 0;      // the other end of the selection; equal to caret when none
@@ -611,10 +612,13 @@ public:
     // character: what a page needs to know is that an attempt was refused, and roughly why.
     std::wstring Admitted(const std::wstring &in, size_t base, bool raw) const {
         if (raw) return in;
+        return Admit(in, base, maxLines ? BreaksIn(BaseText()) : 0);
+    }
+
+    std::wstring Admit(const std::wstring &in, size_t base, size_t breaks) const {
         std::wstring out;
         out.reserve(in.size());
         bool refusedChar = false, refusedLen = false, refusedLine = false;
-        size_t breaks = maxLines ? BreaksIn(BaseText()) : 0;
         for (wchar_t ch : in) {
             if (filter && !filter(ch)) { refusedChar = true; continue; }
             if (maxLength && base + out.size() >= maxLength) { refusedLen = true; continue; }
@@ -855,9 +859,9 @@ public:
     float XOfIn(IDWriteTextLayout *into, size_t index) const { return CaretAtIn(into, index).x; }
     // A point in the field's own space, turned into a place in the text: the origin above has to come
     // off both halves of it, which is what a field with more than one line cannot avoid asking.
-    size_t IndexAtPoint(float x, float y, size_t *under = nullptr) const {
+    size_t IndexAtPoint(float x, float y, size_t *under = nullptr, bool *inside = nullptr) const {
         const D2D1_POINT_2F at = TextOrigin(LineH());
-        return IndexAt(x - at.x, Wraps() ? y - at.y : 0.0f, under);
+        return IndexAt(x - at.x, Wraps() ? y - at.y : 0.0f, under, inside);
     }
     // The row height, asked of the surface's fonts -- the same place `Measure` takes it from, so the
     // box and the caret agree about where a line ends. Zero before there is a surface to ask.
@@ -1031,15 +1035,17 @@ public:
     // `localY` is in the layout's own space, which is what a field with more than one line has to
     // hand over: a click on the second line is a click on the second line. A single-line field
     // passes zero and means it, because there is nowhere else for the point to be.
-    size_t IndexAt(float localX, float localY, size_t *under = nullptr) const {
+    size_t IndexAt(float localX, float localY, size_t *under = nullptr, bool *insideText = nullptr) const {
         Ensure();
         if (under) *under = 0;
+        if (insideText) *insideText = false;
         if (!layout) return 0;
         BOOL trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m = {};
         layout->HitTestPoint(localX, localY, &trailing, &inside, &m);
         if (under) *under = (size_t)m.textPosition;
-        return (size_t)m.textPosition + (trailing ? 1u : 0u);
+        if (insideText) *insideText = inside && m.isText;
+        return (size_t)m.textPosition + (trailing ? m.length : 0u);
     }
     float SingleLineTop() const { return InnerTop() + (InnerHeight() - TextHeight()) * 0.5f; }
 
@@ -1068,6 +1074,202 @@ public:
         Reformat();
         ClearState();
         if (onChange) onChange(text);
+    }
+
+private:
+    struct SelectionDrag {
+        const TextBox *source;
+        size_t first, last;
+        std::wstring selected;
+        std::wstring original;
+    };
+
+    struct OleSelectionDrag {
+        SelectionDrag selection;
+        std::vector<unsigned char> id;
+        bool movedHere = false;
+    };
+
+    static constexpr auto OleSelectionFormat = L"Micula.TextBox.Selection";
+    std::optional<size_t> dragClick_;
+    std::optional<size_t> oleDropIndex_;
+    std::weak_ptr<OleSelectionDrag> oleSelection_;
+
+    static bool CompleteDragText(const std::wstring &value) {
+        for (size_t i = 0; i < value.size(); ++i) {
+            const auto ch = value[i];
+            if (ch == 0 || (ch >= 0xdc00 && ch <= 0xdfff)) return false;
+            if (ch >= 0xd800 && ch <= 0xdbff) {
+                if (++i == value.size() || value[i] < 0xdc00 || value[i] > 0xdfff)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static std::wstring WindowsDragText(const std::wstring &input) {
+        std::wstring output;
+        output.reserve(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            const auto ch = input[i];
+            if (ch == L'\n' && (i == 0 || input[i - 1] != L'\r')) output.push_back(L'\r');
+            output.push_back(ch);
+            if (ch == L'\r' && (i + 1 == input.size() || input[i + 1] != L'\n'))
+                output.push_back(L'\n');
+        }
+        return output;
+    }
+
+    std::optional<DragData> PrepareOleSelection(const std::wstring &wireText,
+                                               const std::shared_ptr<OleSelectionDrag> &move) {
+        DragData data;
+        data.text = wireText;
+        if (move) {
+            if (!CanDropText() || text != move->selection.original) return {};
+            data.formats[OleSelectionFormat] = move->id;
+            oleSelection_ = move;
+        }
+        return data;
+    }
+
+    bool ArmSelectionDrag() {
+        if (textDragDrop == TextDragDrop::Disabled) return false;
+        auto selected = Selected();
+        if (!CompleteDragText(selected)) return false;
+        if (textDragDrop == TextDragDrop::Local) {
+            LocalDrag drag;
+            drag.data = SelectionDrag{this, SelLo(), SelHi(), std::move(selected), text};
+            return ArmDrag(std::move(drag));
+        }
+        if (textDragDrop == TextDragDrop::Ole) {
+            OleDrag drag;
+            std::shared_ptr<OleSelectionDrag> move;
+            if (!readOnly) {
+                GUID id{};
+                if (FAILED(CoCreateGuid(&id))) return false;
+                const auto *bytes = reinterpret_cast<const unsigned char *>(&id);
+                move = std::make_shared<OleSelectionDrag>(OleSelectionDrag{
+                    {this, SelLo(), SelHi(), selected, text}, {bytes, bytes + sizeof(id)}});
+                drag.allowed = DropAction::Copy | DropAction::Move;
+                drag.preferred = DropAction::Move;
+                drag.onFinished = [this, move](const DragResult &result) {
+                    if (oleSelection_.lock() == move) oleSelection_.reset();
+                    if (result.status != DRAGDROP_S_DROP || result.action != DropAction::Move
+                        || move->movedHere || !CanDropText() || text != move->selection.original)
+                        return;
+                    const auto &selection = move->selection;
+                    text.erase(selection.first, selection.last - selection.first);
+                    caret = anchor = selection.first;
+                    preferredX = -1.0f;
+                    Changed();
+                    ScrollToCaret();
+                    Invalidate();
+                };
+            }
+            const auto wireText = WindowsDragText(selected);
+            drag.prepare = [this, move, wireText] {
+                return this->PrepareOleSelection(wireText, move);
+            };
+            return ArmOleDrag(std::move(drag));
+        }
+        return false;
+    }
+
+    bool CanDropText() const { return enabled && !readOnly && !ComposedIsDrawn(); }
+
+    std::shared_ptr<OleSelectionDrag> SameOleSelection(const DropDataView &data) const {
+        auto selection = oleSelection_.lock();
+        return selection && data.Format(OleSelectionFormat) == selection->id ? selection : nullptr;
+    }
+
+    bool DropTextAt(size_t at, const std::wstring &input, const SelectionDrag *move = nullptr,
+                    bool requireWholeText = false) {
+        if (!CanDropText() || at > text.size()) return false;
+        if (move && (move->source != this || text != move->original ||
+                     (at >= move->first && at <= move->last))) return false;
+        const auto original = text;
+        auto *owner = surface();
+        auto result = original;
+        if (move) {
+            result.erase(move->first, move->last - move->first);
+            if (at > move->last) at -= move->last - move->first;
+        }
+        const auto inputText = move ? input : Pasted(input);
+        const auto admitted = Admit(inputText, result.size(), maxLines ? BreaksIn(result) : 0);
+        if ((owner && !owner->DragWidgetAttached(this)) || admitted.empty() || !CompleteDragText(admitted)
+            || ((move || requireWholeText) && admitted != input) || text != original || !CanDropText())
+            return false;
+        result.insert(at, admitted);
+        text = std::move(result);
+        preferredX = -1.0f;
+        anchor = at;
+        caret = at + admitted.size();
+        Changed();
+        ScrollToCaret();
+        Invalidate();
+        return true;
+    }
+
+public:
+    std::optional<LocalDrop> QueryDrop(const LocalDrag &drag, const DragPosition &position) override {
+        const auto *selection = std::any_cast<SelectionDrag>(&drag.data);
+        auto *w = surface();
+        if (!selection || !w || textDragDrop != TextDragDrop::Local || !CanDropText())
+            return {};
+        const auto point = w->LocalPoint(this, position.pointer.x, position.pointer.y);
+        const auto index = IndexAtPoint(point.x, point.y);
+        const bool move = selection->source == this && !(GetKeyState(VK_CONTROL) & 0x8000);
+        LocalDrop offer{static_cast<std::uint64_t>(uid), w->DrawnBox(this), position.pointer, {}};
+        if (!move || (selection->original == text && (index < selection->first || index > selection->last))) {
+            offer.commit = [this, index, move](const LocalDrag &source, const DragPosition &) {
+                const auto &selection = std::any_cast<const SelectionDrag &>(source.data);
+                DropTextAt(index, selection.selected, move ? &selection : nullptr);
+            };
+        }
+        return offer;
+    }
+
+    bool AcceptsDrops() const override {
+        return Widget::AcceptsDrops() || (textDragDrop == TextDragDrop::Ole && CanDropText());
+    }
+
+    DropAction OnDropOver(const DropEvent &event) override {
+        if (Widget::AcceptsDrops()) return Widget::OnDropOver(event);
+        if (textDragDrop != TextDragDrop::Ole || !CanDropText() || !event.data.HasText()
+            || (event.proposed != DropAction::Copy && event.proposed != DropAction::Move))
+            return DropAction::None;
+        const auto index = IndexAtPoint(event.position.x, event.position.y);
+        if (event.proposed == DropAction::Move) {
+            if (auto origin = SameOleSelection(event.data)) {
+                const auto &selection = origin->selection;
+                if (text != selection.original || (index >= selection.first && index <= selection.last))
+                    return DropAction::None;
+            }
+        }
+        oleDropIndex_ = index;
+        return event.proposed;
+    }
+
+    void OnDropHoverChanged(bool inside) override {
+        if (!inside) oleDropIndex_.reset();
+        Widget::OnDropHoverChanged(inside);
+    }
+
+    bool OnDrop(const DropEvent &event, DropAction action) override {
+        if (Widget::AcceptsDrops()) return Widget::OnDrop(event, action);
+        oleDropIndex_.reset();
+        if (textDragDrop != TextDragDrop::Ole || !CanDropText()
+            || (action != DropAction::Copy && action != DropAction::Move))
+            return false;
+        const auto index = IndexAtPoint(event.position.x, event.position.y);
+        if (action == DropAction::Move) {
+            if (auto origin = SameOleSelection(event.data)) {
+                origin->movedHere = DropTextAt(index, origin->selection.selected, &origin->selection);
+                return origin->movedHere;
+            }
+        }
+        const auto data = event.data.Text();
+        return data && DropTextAt(index, WindowsDragText(*data), nullptr, action == DropAction::Move);
     }
 
     // Keep the caret in view. Without this a path longer than the field types itself
@@ -1124,8 +1326,10 @@ public:
     bool Dragging() const override { return selecting; }
 
     void OnPress(float x, float y) override {
+        dragClick_.reset();
         size_t under = 0;
-        const size_t at = IndexAtPoint(x, y, &under);
+        bool insideText = false;
+        const size_t at = IndexAtPoint(x, y, &under, &insideText);
         const DWORD now = (DWORD)GetMessageTime();
         Surface *w = surface();
         const float slop = (float)GetSystemMetrics(SM_CXDOUBLECLK) / 2.0f /
@@ -1140,6 +1344,13 @@ public:
             selecting = false;
         } else {
             lastPressTime = now;
+            if (!shift && insideText && w && w->capturing == Surface::Hand::Mouse
+                && w->captureButton == MouseButton::Left && !ComposedIsDrawn()
+                && under >= SelLo() && under < SelHi() && ArmSelectionDrag()) {
+                selecting = false;
+                dragClick_ = at;
+                return;
+            }
             caret = at;
             if (!shift) anchor = at;
             selecting = true;
@@ -1151,7 +1362,18 @@ public:
         caret = IndexAtPoint(x, y);
         ScrollToCaret();
     }
-    void OnRelease() override { selecting = false; }
+    void OnRelease() override {
+        selecting = false;
+        if (dragClick_) {
+            caret = anchor = (std::min)(*dragClick_, text.size());
+            dragClick_.reset();
+            ScrollToCaret();
+        }
+    }
+    void OnPressCanceled() override {
+        dragClick_.reset();
+        selecting = false;
+    }
 
     // Nothing left to do: the press has placed the caret. This used to place it from
     // GetCursorPos, and Space reaches OnClick from the keyboard -- so every space typed
@@ -1599,7 +1821,19 @@ public:
             }
         }
 
-        if (showCaret && hasKeyboard && enabled) {
+        auto dropIndex = textDragDrop == TextDragDrop::Ole ? oleDropIndex_ : std::nullopt;
+        if (auto *w = surface(); textDragDrop == TextDragDrop::Local && w && w->DragTarget() == this) {
+            const auto *drag = w->DragState();
+            if (drag && drag->target && drag->target->accepted) {
+                const auto point = w->LocalPoint(this, drag->pointer.x, drag->pointer.y);
+                dropIndex = IndexAtPoint(point.x, point.y);
+            }
+        }
+        if (dropIndex && CanDropText()) {
+            const auto at = CaretAt((std::min)(*dropIndex, text.size()));
+            const float x = originX + at.x;
+            p.Line(x, originY + at.y, x, originY + at.y + row, c.accent, 2.0f);
+        } else if (showCaret && hasKeyboard && enabled) {
             Surface *w = surface();
             if (w && w->caretOn) {
                 // **The caret is the drawn one**, which is inside the composition while one is up. What the

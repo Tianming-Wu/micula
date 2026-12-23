@@ -94,16 +94,61 @@ text, and named memory formats. Touch and pen initiation, custom drag images, vi
 files delivered as streams, and automatic scrolling during an OLE drag are outside this
 implementation.
 
-## TextBox follow-up
+## TextBox text drag and drop
 
-Unicode text is already available through `DropDataView::Text()` and `DragData::text`.
-Native editing behavior needs a TextBox-specific target and source. On receipt, resolve
-the drop position to a text insertion index, show the insertion caret while hovering, and
-honor read-only state. On export, capture the selected range and its text, then offer Copy
-and optionally Move. A confirmed Move needs to remove the original range only if it still
-matches the drag snapshot. A move inside the same field also needs to account for the original
-range when resolving the insertion index. Verify both directions with Notepad, plus a move
-within the same field.
+Text boxes default to `TextDragDrop::Disabled`. Enable drag and drop per field.
+Pick up text by pressing the left mouse button inside an existing selection and
+crossing the drag threshold. A short press places the caret. Press and drag outside the
+selection to select more text.
+
+For OLE, set the field's mode. To accept incoming drops, register the window once
+after `Create()` succeeds.
+
+```cpp
+field->textDragDrop = micula::TextDragDrop::Ole;
+const HRESULT status = window.EnableDropTarget();
+if (FAILED(status)) {
+    // Report that this window could not register for incoming drops.
+}
+```
+
+The field setting alone enables dragging out. Window registration allows incoming
+drops only on controls that accept them.
+
+- `TextDragDrop::Local` moves text within the same field. Hold Ctrl for a same-field
+  copy. A drop in another participating field on the same surface copies the selection.
+- OLE transfers plain Unicode text. A writable Micula field prefers Move, and Ctrl requests
+  Copy. A read-only source offers Copy. A drop shows an insertion caret during
+  hover and inserts at the pointer. An explicitly installed `SetDropHandler()` takes
+  precedence over the field's built-in OLE receiver.
+
+Both modes apply the field's text limits at the insertion point. Move accepts the entire
+selection or refuses the drop. An OLE source removes the original range only after a
+confirmed Move and while the original text still matches. A move back into the same field
+edits it once.
+
+### Test across windows
+
+Build the [text drag demo](../examples/text-drag/text_drag.cpp) from the repository root
+in PowerShell and start two separate processes.
+
+```powershell
+cmake -S . -B build -DMICULA_BUILD_EXAMPLES=ON
+cmake --build build --config Debug --target micula-text-drag
+Start-Process .\build\Debug\micula-text-drag.exe A
+Start-Process .\build\Debug\micula-text-drag.exe B
+```
+
+With a single-configuration generator such as Ninja, use `build\micula-text-drag.exe`.
+
+1. Place the A and B windows side by side. In A, select part of the sample text.
+2. Release the mouse, then press again inside the highlighted selection and drag to the
+   middle of a line in B. The insertion caret should follow the pointer in B. Release
+   to move the selected text from A to B. Repeat while holding Ctrl to copy it.
+3. Test both actions within a single text field. Then repeat both directions with a blank Notepad document or
+   another editor that supports OLE text drag and drop. Use the same privilege level for
+   both applications. Include Chinese characters, the emoji, and a line break in one
+   of the selections to check Unicode and multiline handling.
 
 ## Android follow-up
 
