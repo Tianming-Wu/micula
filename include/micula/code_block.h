@@ -87,7 +87,7 @@ private:
     }
 
     void PaintCaption(const Painter &p, const RectF &box) const {
-        static const std::wstring plain = L"plain text";
+        static const std::wstring plain = L"text";
         const auto &caption = language_.empty() ? plain : language_;
         auto *mono = p.font->mono;
         if (p.MeasureWidth(caption, mono) <= Width(box)) {

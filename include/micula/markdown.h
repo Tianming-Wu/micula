@@ -1,18 +1,164 @@
 #pragma once
 
 #include "code_block.h"
+#include "image_view.h"
 #include "rich_label.h"
 #include "stack_layout.h"
 #include "view.h"
 
+#include <map>
 #include <string_view>
 
 namespace micula {
 
+namespace detail {
+
+// DirectWrite owns each inline object for the lifetime of one RichLabel layout.
+// The widget is a detached drawing object, never a child or a hit-test target.
+class InlineWidget final : public IDWriteInlineObject {
+    LONG refs_ = 1;
+    std::shared_ptr<Widget> view_;
+    const Painter *painter_;
+    Surface *surface_;
+    DWRITE_INLINE_OBJECT_METRICS metrics_;
+    float pad_;
+
+public:
+    InlineWidget(std::shared_ptr<Widget> view, const Painter *painter, Surface *surface,
+                 DWRITE_INLINE_OBJECT_METRICS metrics, float pad)
+        : view_(std::move(view)), painter_(painter), surface_(surface), metrics_(metrics), pad_(pad) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IDWriteInlineObject)) return E_NOINTERFACE;
+        *out = static_cast<IDWriteInlineObject *>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs_);
+        if (!left) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS *m) override {
+        *m = metrics_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS *m) override {
+        *m = {};
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION *before,
+                                                  DWRITE_BREAK_CONDITION *after) override {
+        *before = *after = DWRITE_BREAK_CONDITION_CAN_BREAK;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Draw(void *, IDWriteTextRenderer *, FLOAT x, FLOAT y,
+                                   BOOL, BOOL rtl, IUnknown *) override {
+        if (!painter_) return S_OK;
+        if (rtl) x -= metrics_.width;
+        view_->rect = Rect(x + pad_, y + pad_, metrics_.width - 2 * pad_, metrics_.height - 2 * pad_);
+        view_->host = surface_;
+        const auto old = painter_->br->GetColor();
+        view_->Paint(*painter_);
+        view_->host = nullptr;
+        painter_->br->SetColor(old);
+        return S_OK;
+    }
+};
+
+inline Microsoft::WRL::ComPtr<IDWriteInlineObject> MakeInlineWidget(
+    const std::shared_ptr<Widget> &view, const Painter *p, Surface *surface,
+    float width, float height, float baseline, float pad = 0) {
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> object;
+    object.Attach(new InlineWidget(view, p, surface,
+        {width + 2 * pad, height + 2 * pad, baseline + pad, FALSE}, pad));
+    return object;
+}
+
+} // namespace detail
+
 // An empty factory leaves the original delimiters and formula readable.
 using MarkdownMath = std::function<RichLabel::InlineFactory(std::wstring, bool display)>;
 
+// Destinations are exact, application-provided keys. They are never opened as URLs or files.
+using MarkdownImages = std::map<std::wstring, std::shared_ptr<const ImagePixels>, std::less<>>;
+
+using MarkdownImageReady = std::function<void(std::shared_ptr<const ImagePixels>)>;
+using MarkdownImageLoader = std::function<void(std::wstring, MarkdownImageReady)>;
+
 namespace detail {
+
+struct ImageSlot {
+    std::shared_ptr<const ImagePixels> pixels;
+};
+using ImageRequests = std::map<std::wstring, std::shared_ptr<ImageSlot>>;
+
+inline bool ValidPixels(const std::shared_ptr<const ImagePixels> &p) {
+    return p && p->width && p->height && p->bytes.size() / (std::uint64_t(p->width) * 4) >= p->height;
+}
+
+struct MarkdownImage {
+    std::wstring_view alt, key;
+    size_t length = 0;
+
+    static MarkdownImage Read(std::wstring_view s) {
+        if (s.substr(0, 2) != L"![") return {};
+        const size_t close = s.find(L']', 2);
+        if (close == s.npos || s.substr(close, 2) != L"](") return {};
+        const auto start = close + 2;
+        size_t depth = 1;
+        for (size_t i = start; i < s.size(); ++i) {
+            if (s[i] == L'(') ++depth;
+            if (s[i] == L')' && --depth == 0) {
+                if (i == start) return {};
+                return {s.substr(2, close - 2), s.substr(start, i - start), i + 1};
+            }
+        }
+        return {};
+    }
+
+    std::wstring_view Description() const { return alt.empty() ? key : alt; }
+
+    std::shared_ptr<ImageSlot> Resolve(const MarkdownImages &images, ImageRequests *requests) const {
+        const auto found = images.find(key);
+        if (found != images.end()) {
+            if (!ValidPixels(found->second)) return {};
+            return std::make_shared<ImageSlot>(ImageSlot{found->second});
+        }
+        if (!requests) return {};
+        auto &slot = (*requests)[std::wstring(key)];
+        if (!slot) slot = std::make_shared<ImageSlot>();
+        return slot;
+    }
+};
+
+struct MarkdownPicture : ImageView {
+    MarkdownPicture(std::shared_ptr<ImageSlot> source, std::wstring_view alt)
+        : ImageView(L"", 0, 0), slot(std::move(source)), description(alt) {}
+
+    micula::Want Measure(const Room &room) const override {
+        const auto &pixels = slot->pixels;
+        const float h = pixels
+            ? std::clamp(room.width, 0.f, float(pixels->width)) * pixels->height / pixels->width
+            : room.fonts->WrappedHeight(room.fonts->body, description, room.width);
+        return {Axis::Fill(), Axis::Content(h)};
+    }
+    void Paint(const Painter &p) override {
+        if (slot->pixels) PaintSource(p, slot->pixels);
+        else if (p.IntersectsClip(rect))
+            p.TextWrapped(description, rect, p.font->body, p.pal->textSecondary, false, true);
+    }
+    const wchar_t *AccessibleName() const override { return description.c_str(); }
+    int AccessibleType() const override { return UIA_ImageControlTypeId; }
+    bool Covers(float, float) const override { return false; }
+
+    std::shared_ptr<ImageSlot> slot;
+    std::wstring description;
+};
+
 
 inline std::wstring_view MarkdownTrim(std::wstring_view s) {
     const auto first = s.find_first_not_of(L" \t");
@@ -41,7 +187,8 @@ struct MarkdownLine {
 
     // Pair emphasis markers before removing any. Unmatched markers stay visible,
     // and literal spans never contribute markers to the stack.
-    void Parse(std::wstring_view s, const MarkdownMath &math) {
+    void Parse(std::wstring_view s, const MarkdownMath &math, const MarkdownImages &images = {},
+               ImageRequests *requests = nullptr) {
         struct Token {
             std::wstring_view value;
             wchar_t kind;
@@ -52,6 +199,14 @@ struct MarkdownLine {
         std::vector<size_t> open;
         while (!s.empty()) {
             const wchar_t ch = s.front();
+            if (ch == L'!') {
+                const auto image = MarkdownImage::Read(s);
+                if (image.length) {
+                    tokens.push_back({s.substr(0, image.length), ch});
+                    s.remove_prefix(image.length);
+                    continue;
+                }
+            }
             if (ch == L'\\' && s.size() > 1 &&
                 std::wstring_view(L"\\`*_{}[]()#+-.!>~|$%&").find(s[1]) != s.npos) {
                 tokens.push_back({s.substr(1, 1), 0});
@@ -92,7 +247,7 @@ struct MarkdownLine {
                 s.remove_prefix(n);
                 continue;
             }
-            size_t n = s.find_first_of(L"\\`$*~", 1);
+            size_t n = s.find_first_of(L"\\`$*~!", 1);
             if (n == s.npos) n = s.size();
             tokens.push_back({s.substr(0, n), 0});
             s.remove_prefix(n);
@@ -107,6 +262,21 @@ struct MarkdownLine {
                     code = code.substr(1, code.size() - 2);
                 runs.push_back(Run::Code(text.size(), code.size()));
                 text.append(code);
+            } else if (t.kind == L'!') {
+                const auto image = MarkdownImage::Read(t.value);
+                const auto description = image.Description();
+                text.append(description);
+                if (auto slot = image.Resolve(images, requests)) {
+                    auto view = std::make_shared<MarkdownPicture>(slot, description);
+                    objects.push_back({{UINT32(t.offset), UINT32(description.size())},
+                        [view](const RichLabel::InlineContext &ctx) {
+                            const auto &pixels = view->slot->pixels;
+                            if (!pixels) return Microsoft::WRL::ComPtr<IDWriteInlineObject>{};
+                            const float w = (std::min)(ctx.width, ctx.fontSize * pixels->width / pixels->height);
+                            const float h = w * pixels->height / pixels->width;
+                            return MakeInlineWidget(view, ctx.painter, ctx.owner, w, h, h * .85f);
+                        }});
+                }
             } else if (t.kind == L'$') {
                 Formula(t.value, MarkdownPrefix(t.value, t.kind), math);
             } else if (t.pair == s.npos) {
@@ -132,15 +302,17 @@ struct MarkdownLine {
 
 } // namespace detail
 
-inline void SetMarkdownInline(RichLabel &label, std::wstring_view source, const MarkdownMath &math = {}) {
+inline void SetMarkdownInline(RichLabel &label, std::wstring_view source, const MarkdownMath &math = {},
+                              const MarkdownImages &images = {}) {
     detail::MarkdownLine line;
-    line.Parse(source, math);
+    line.Parse(source, math, images);
     line.Apply(label);
 }
 
 // A content-sized column. The host decides whether it scrolls with other controls.
 struct MarkdownView : View {
-    explicit MarkdownView(std::wstring_view source = {}, MarkdownMath math = {}) : math_(std::move(math)) {
+    explicit MarkdownView(std::wstring_view source = {}, MarkdownMath math = {}, MarkdownImages images = {})
+        : math_(std::move(math)), images_(std::move(images)) {
         auto *stack = new StackLayout;
         stack->padX = 0;
         stack->spec.gap = 10;
@@ -156,8 +328,47 @@ struct MarkdownView : View {
             if (auto *block = dynamic_cast<CodeBlock *>(child.get())) block->SetCopyButtonVisible(show);
     }
 
+    // The loader owns scheduling. Complete on the UI thread, synchronously or later.
+    void SetImageLoader(MarkdownImageLoader loader) {
+        loader_ = std::move(loader);
+        SetMarkdown(source_);
+    }
+
     void SetMarkdown(std::wstring_view source) {
+        source_ = std::wstring(source);
+        generation_ = std::make_shared<int>(0);
         const auto oldCount = children.size();
+        detail::ImageRequests requests;
+        Append(*this, source_, loader_ ? &requests : nullptr);
+        for (size_t i = oldCount; i > 0; --i) Remove(children[i - 1].get());
+        InvalidateLayout();
+        Invalidate();
+
+        // Dispatch after building the tree. Repeated destinations share a slot.
+        auto load = loader_;
+        std::weak_ptr<int> generation = generation_;
+        for (const auto &entry : requests) {
+            if (generation.expired()) break;
+            load(entry.first, [this, generation, weak = std::weak_ptr<detail::ImageSlot>(entry.second)]
+                 (std::shared_ptr<const ImagePixels> pixels) {
+                auto slot = weak.lock();
+                if (generation.expired() || !slot || !detail::ValidPixels(pixels)) return;
+                slot->pixels = std::move(pixels);
+                InvalidateLayout();
+                Invalidate();
+            });
+        }
+    }
+
+private:
+    void Append(View &target, std::wstring_view source, detail::ImageRequests *requests) {
+        auto AddLine = [&](std::wstring_view text, TextRole role = TextRole::Body) {
+            auto *label = target.Add(new RichLabel(L"", role));
+            label->wrap = true;
+            detail::MarkdownLine line;
+            line.Parse(text, math_, images_, requests);
+            line.Apply(*label);
+        };
         std::wstring paragraph;
         auto flush = [&] {
             if (!paragraph.empty()) AddLine(paragraph);
@@ -173,6 +384,15 @@ struct MarkdownView : View {
         while (!source.empty()) {
             const auto line = detail::MarkdownTrim(next());
             if (line.empty()) { flush(); continue; }
+            const auto image = detail::MarkdownImage::Read(line);
+            if (image.length == line.size()) {
+                flush();
+                if (auto pixels = image.Resolve(images_, requests))
+                    target.Add(new detail::MarkdownPicture(std::move(pixels), image.Description()));
+                else
+                    target.Add(new Label(image.Description()))->wrap = true;
+                continue;
+            }
             const auto ch = line.front();
             const size_t n = detail::MarkdownPrefix(line, ch);
             if ((ch == L'`' || ch == L'~') && n >= 3) {
@@ -187,7 +407,7 @@ struct MarkdownView : View {
                     code.append(raw);
                     first = false;
                 }
-                auto *block = Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
+                auto *block = target.Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
                 block->SetCopyButtonVisible(copyButtons_);
             } else if (line == L"$$" || (line.size() > 4 && line.substr(0, 2) == L"$$" &&
                                           line.substr(line.size() - 2) == L"$$")) {
@@ -205,7 +425,7 @@ struct MarkdownView : View {
                         }
                     }
                 }
-                auto *label = Add(new RichLabel(formula));
+                auto *label = target.Add(new RichLabel(formula));
                 label->wrap = true;
                 label->SetAlign(TextAlign::Center);
                 if (formula.size() > 4 && formula.substr(formula.size() - 2) == L"$$") {
@@ -225,20 +445,15 @@ struct MarkdownView : View {
             }
         }
         flush();
-        // The source may be a view into one of the previous labels.
-        for (size_t i = oldCount; i > 0; --i) Remove(children[i - 1].get());
-        InvalidateLayout();
-        Invalidate();
     }
 
-private:
+    MarkdownImageLoader loader_;
+    std::wstring source_;
+    std::shared_ptr<int> generation_;
     MarkdownMath math_;
+    MarkdownImages images_;
     bool copyButtons_ = false;
-    void AddLine(std::wstring_view text, TextRole role = TextRole::Body) {
-        auto *label = Add(new RichLabel(L"", role));
-        label->wrap = true;
-        SetMarkdownInline(*label, text, math_);
-    }
+
 };
 
 } // namespace micula

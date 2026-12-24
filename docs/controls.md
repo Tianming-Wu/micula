@@ -97,10 +97,49 @@ fences and survives `SetMarkdown`. Pass `false` to either setter to hide the
 button again. Copy uses the literal code, including indentation and line
 breaks, without the caption, fence markers or visual wrapping. The header
 shows the language on one line, with an ellipsis for long names. An untagged
-block shows `plain text` when copying is enabled and omits the header otherwise.
+block shows `text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Images
+
+Use `![description](key)`. Bind exact, case-sensitive destinations to decoded
+pixels. The keys can be names or the relative paths already in a document.
+Micula never opens a Markdown destination on its own.
+
+```cpp
+// The application resource script contains 101 RCDATA "settings.png".
+micula::MarkdownImages images{
+    {L"settings", micula::DecodeImageResource(nullptr, 101)}
+};
+auto *help = page->Add(new micula::MarkdownView(
+    L"![Settings](settings)\n\nClick ![gear](settings) to continue.", micula::MarkdownMath{}, images));
+micula::SetMarkdownInline(*hint, L"Open ![gear](settings)", {}, images);
+```
+
+An image alone on a line is centered and shrinks to fit the column.
+Inline images fit the surrounding font size. Unresolved references show
+their description, or the destination if the description is empty.
+See [ImageView](image-view.md) for resource, memory and file decoding.
+
+For dynamic images, install a loader on the document. This reparses its
+current source. Each document revision requests each unmapped key once.
+A mapped entry takes precedence even if decoding failed.
+
+```cpp
+help->SetImageLoader([](std::wstring key, micula::MarkdownImageReady ready) {
+    if (key == L"gear") ready(micula::DecodeImageResource(nullptr, 102));
+    else ready(nullptr);
+});
+```
+
+The loader runs on the UI thread. For asynchronous work, move the key and
+callback into your job, decode on a COM-initialized worker, then post the
+callback with the pixels back to the UI thread. Choose which paths or URLs
+your application accepts. Pending or failed requests keep their fallback
+text. Late callbacks after replacement or destruction are ignored. Updating a
+slot reflows the document without rebuilding unrelated controls.
 
 ### Optional formulas
 

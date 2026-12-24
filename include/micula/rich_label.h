@@ -11,7 +11,13 @@ struct RichLabel : Label {
     using Label::Label;
 
     // A layout is local to Measure or Paint. Only the latter supplies a painter.
-    using InlineFactory = std::function<Microsoft::WRL::ComPtr<IDWriteInlineObject>(const Painter *)>;
+    struct InlineContext {
+        const Painter *painter;
+        Surface *owner;
+        float width;
+        float fontSize;
+    };
+    using InlineFactory = std::function<Microsoft::WRL::ComPtr<IDWriteInlineObject>(const InlineContext &)>;
     struct Inline {
         DWRITE_TEXT_RANGE range;
         InlineFactory make;
@@ -104,7 +110,7 @@ private:
         for (const auto &object : objects_) {
             if (!object.make || object.range.startPosition >= GetText().size() ||
                 object.range.length > GetText().size() - object.range.startPosition) continue;
-            if (auto item = object.make(p)) {
+            if (auto item = object.make({p, surface(), width, FormatOf(fonts, role)->GetFontSize()})) {
                 // An indivisible object wider than the column would be clipped.
                 // Let the original text wrap in that case.
                 DWRITE_INLINE_OBJECT_METRICS metrics{};

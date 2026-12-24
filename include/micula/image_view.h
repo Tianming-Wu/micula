@@ -35,13 +35,16 @@ struct ImageView : Widget {
         return micula::Want(Axis::Fixed(width_), Axis::Fixed(height_));
     }
 
-    void Paint(const Painter &p) override {
+    void Paint(const Painter &p) override { PaintSource(p, pixels_); }
+
+protected:
+    void PaintSource(const Painter &p, const std::shared_ptr<const ImagePixels> &pixels) const {
         const float width = rect.right - rect.left;
         const float height = rect.bottom - rect.top;
         auto *owner = surface();
         if (!owner || p.rt != owner->dc || width <= 0 || height <= 0 || !p.IntersectsClip(rect)) return;
 
-        auto *bitmap = pixels_ ? owner->Image(pixels_)
+        auto *bitmap = pixels ? owner->Image(pixels)
                                : owner->Image(path_, maxDecodeWidth_, maxDecodeHeight_);
         if (!bitmap) return;
 

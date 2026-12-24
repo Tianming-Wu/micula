@@ -50,6 +50,47 @@ int main(int argc, char **argv) {
     CHECK(tagged.Measure(narrow).h.size == snippet.Measure(narrow).h.size);
     snippet.SetCopyButtonVisible(false);
     CHECK(snippet.Measure(room).h.size == plain && snippet.children.empty());
+    auto embedded = DecodeImageResource(nullptr, 101);
+    CHECK(embedded && embedded->width == 1);
+    auto banner = std::make_shared<ImagePixels>();
+    banner->width = 80;
+    banner->height = 40;
+    banner->bytes.resize(80 * 40 * 4, 255);
+    for (size_t i = 0; i < banner->bytes.size(); i += 4)
+        banner->bytes[i] = banner->bytes[i + 1] = 0;
+    MarkdownImages images{{L"dot", embedded}, {L"img/banner(1).png", banner}};
+    MarkdownView pics(L"A ![dot](dot) B\n![banner](img/banner(1).png)", {}, images);
+    CHECK(pics.children.size() == 2);
+    auto *picture = dynamic_cast<ImageView *>(pics.children.back().get());
+    CHECK(picture && std::wstring(picture->AccessibleLabel()) == L"banner");
+    CHECK(picture->Measure(room).h.size == 40 && picture->Measure({&fonts, &spec, 40}).h.size == 20);
+    CHECK(std::wstring(pics.children.front()->AccessibleName()) == L"A dot B");
+    pics.rect = Rect(0, 0, room.width, pics.Measure(room).h.size);
+    ArrangeSubtree(&pics, fonts);
+    page.SetMarkdown(L"![missing](file.png)\n![](missing)\n`![literal](dot)`");
+    CHECK(page.children.size() == 3 && std::wstring(page.children[0]->AccessibleName()) == L"missing");
+    CHECK(std::wstring(page.children[1]->AccessibleName()) == L"missing");
+    CHECK(std::wstring(page.children[2]->AccessibleName()) == L"![literal](dot)");
+    MarkdownImageReady finish;
+    int loads = 0;
+    {
+        MarkdownView dynamic(L"![x](dot)\n![wait](late)\nA ![dot](late) B", {}, images);
+        dynamic.SetImageLoader([&](std::wstring key, MarkdownImageReady ready) {
+            CHECK(key == L"late");
+            ++loads;
+            finish = std::move(ready);
+        });
+        CHECK(loads == 1);
+        auto stale = finish;
+        dynamic.SetMarkdown(L"![wait](late)");
+        CHECK(loads == 2);
+        auto *pending = dynamic.children.front().get();
+        stale(banner);
+        CHECK(pending->Measure(room).h.size != 40);
+        finish(banner);
+        CHECK(dynamic.children.front().get() == pending && pending->Measure(room).h.size == 40);
+    }
+    finish(banner);
     RichLabel label(L"");
     label.wrap = true;
     SetMarkdownInline(label, L"Use `long code text that wraps` here");
@@ -99,7 +140,14 @@ int main(int argc, char **argv) {
     dc->BeginDraw();
     dc->Clear(Rgb(0xffffff));
     PaintTree(painter, &doc, 0, 0);
+    probe.dc = dc.Get();
+    pics.host = &probe;
+    PaintTree(painter, &pics, 0, 250);
+    CHECK(probe.images.size() == 2);
     CHECK(SUCCEEDED(dc->EndDraw()));
+    probe.ReleaseImages();
+    pics.host = nullptr;
+    probe.dc = nullptr;
     dc->SetTarget(nullptr);
     props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
     CHECK(SUCCEEDED(dc->CreateBitmap(target->GetPixelSize(), nullptr, 0, props, &cpu)));
@@ -112,5 +160,14 @@ int main(int argc, char **argv) {
         for (int x = 120; x < 300; ++x)
             if (map.bits[y * map.pitch + x * 4] < 160) ++ink;
     CHECK(ink > 30);
+    auto red = [&](int x, int y) {
+        auto *pixel = map.bits + y * map.pitch + x * 4;
+        return pixel[2] > 230 && pixel[1] < 200 && pixel[0] < 200;
+    };
+    CHECK(red(210, 300));
+    bool inlineRed = false;
+    for (int y = 250; y < 270; ++y)
+        for (int x = 0; x < 60; ++x) inlineRed |= red(x, y);
+    CHECK(inlineRed);
     cpu->Unmap();
 }
