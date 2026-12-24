@@ -185,6 +185,157 @@ inline size_t MarkdownPrefix(std::wstring_view s, wchar_t ch) {
     return n;
 }
 
+// Pipes inside matched code spans and escaped pipes belong to the cell.
+inline std::vector<std::wstring_view> TableCells(std::wstring_view line) {
+    std::vector<std::wstring_view> cells;
+    if (line.find(L'|') == line.npos) return cells;
+    const bool leading = line.front() == L'|';
+    size_t start = leading ? 1 : 0;
+    for (size_t i = start; i < line.size();) {
+        if (line[i] == L'\\') { i += 2; continue; }
+        if (line[i] == L'`') {
+            const auto n = MarkdownPrefix(line.substr(i), L'`');
+            i += n;
+            size_t end = i;
+            while ((end = line.find(L'`', end)) != line.npos) {
+                const auto count = MarkdownPrefix(line.substr(end), L'`');
+                if (count == n) { i = end + n; break; }
+                end += count;
+            }
+            continue;
+        }
+        if (line[i] == L'|') {
+            cells.push_back(MarkdownTrim(line.substr(start, i - start)));
+            start = i + 1;
+        }
+        ++i;
+    }
+    if (start < line.size() && (leading || !cells.empty()))
+        cells.push_back(MarkdownTrim(line.substr(start)));
+    return cells;
+}
+
+inline std::vector<TextAlign> TableAlignment(std::wstring_view line) {
+    std::vector<TextAlign> align;
+    for (auto cell : TableCells(line)) {
+        const bool left = !cell.empty() && cell.front() == L':';
+        if (left) cell.remove_prefix(1);
+        const bool right = !cell.empty() && cell.back() == L':';
+        if (right) cell.remove_suffix(1);
+        if (cell.empty() || cell.find_first_not_of(L'-') != cell.npos) return {};
+        align.push_back(right ? (left ? TextAlign::Center : TextAlign::Right) : TextAlign::Left);
+    }
+    return align;
+}
+
+struct MarkdownTable : View {
+    explicit MarkdownTable(size_t columns) : columns_(columns) {
+        SetLayout(new CustomLayout([this](Widget *, const Room &room, const RectF &) {
+            ArrangeCells(room, true);
+        }));
+    }
+
+    void EndRow() { ends_.push_back(children.size()); }
+
+    micula::Want Measure(const Room &room) const override {
+        return {Axis::Fill(), Axis::Content(ArrangeCells(room, false))};
+    }
+
+    void Paint(const Painter &p) override {
+        if (rows_.empty() || Width(rect) <= 0 || !p.IntersectsClip(rect)) return;
+        p.PushClip(rect);
+        p.FillRound(rect, 5, p.pal->cardBg);
+        p.PushClip({rect.left, rect.top, rect.right, rect.top + rows_.front()});
+        p.FillRound(rect, 5, p.pal->subtleHover);
+        p.PopClip();
+        for (size_t i = 0; i + 1 < rows_.size(); ++i) {
+            const float y = rect.top + rows_[i];
+            p.Fill({rect.left, y - 1, rect.right, y}, p.pal->controlStroke);
+        }
+        for (size_t i = 0; i + 1 < edges_.size(); ++i) {
+            const float x = rect.left + edges_[i];
+            p.Fill({x - 1, rect.top, x, rect.bottom}, p.pal->controlStroke);
+        }
+        p.StrokeRound(rect, 5, p.pal->controlStroke);
+        p.PopClip();
+    }
+
+private:
+    size_t columns_;
+    // Store only supplied cells, so a short row needs no placeholder widgets.
+    std::vector<size_t> ends_;
+    mutable std::vector<float> rows_, edges_;
+
+    float ArrangeCells(const Room &room, bool place) const {
+        const float width = (std::max)(0.f, room.width);
+        const float average = width / float(columns_);
+        const float pad = (std::min)(12.f, average * .06f);
+        const float minimum = (std::min)(60.f, average * .6f);
+        std::vector<float> widths(columns_, minimum);
+        size_t start = 0;
+        for (size_t end : ends_) {
+            for (size_t i = start; i < end; ++i) {
+                const auto &cell = static_cast<const RichLabel &>(*children[i]);
+                const float natural = cell.NaturalWidth(*room.fonts);
+                auto &w = widths[i - start];
+                w = (std::max)(w, (std::min)(natural + 2 * pad + 4, width));
+            }
+            start = end;
+        }
+        // Reserve natural widths for short columns before sharing the remaining
+        // space between wider ones. With room to spare, expand all columns equally.
+        float total = 0;
+        for (float w : widths) total += w;
+        if (total <= width) {
+            for (auto &w : widths) w += (width - total) / float(columns_);
+        } else {
+            auto sorted = widths;
+            std::sort(sorted.begin(), sorted.end());
+            float remaining = width;
+            for (size_t i = 0; i < columns_; ++i) {
+                const float cap = remaining / float(columns_ - i);
+                if (sorted[i] >= cap) {
+                    for (auto &w : widths) w = (std::min)(w, cap);
+                    break;
+                }
+                remaining -= sorted[i];
+            }
+        }
+        if (place) {
+            rows_.clear();
+            edges_.clear();
+            float x = 0;
+            for (float w : widths) edges_.push_back(x += w);
+        }
+        float y = 0;
+        start = 0;
+        Room inner = room;
+        std::vector<float> heights(place ? columns_ : 0);
+        for (size_t end : ends_) {
+            float h = room.spec->labelH;
+            for (size_t i = start; i < end; ++i) {
+                inner.width = (std::max)(0.f, widths[i - start] - 2 * pad);
+                const float height = children[i]->Measure(inner).h.size;
+                if (place) heights[i - start] = height;
+                h = (std::max)(h, height);
+            }
+            if (place) {
+                float x = 0;
+                for (size_t i = start; i < end; ++i) {
+                    const float cellHeight = heights[i - start], w = widths[i - start];
+                    children[i]->rect = Rect(x + pad, y + 8 + (h - cellHeight) / 2, w - 2 * pad, cellHeight);
+                    x += w;
+                }
+            }
+            y += h + 16;
+            if (place) rows_.push_back(y);
+            start = end;
+        }
+        return y;
+    }
+};
+
+
 struct MarkdownLine {
     std::wstring text;
     std::vector<Run> runs;
@@ -381,16 +532,17 @@ private:
     }
 
     void Append(View &target, std::wstring_view source, detail::ImageRequests *requests) {
-        auto addLine = [&](std::wstring_view text, TextRole role = TextRole::Body) {
-            auto *label = target.Add(new RichLabel(L"", role));
+        auto addText = [&](View &parent, std::wstring_view text, TextRole role = TextRole::Body) {
+            auto *label = parent.Add(new RichLabel(L"", role));
             label->wrap = true;
             detail::MarkdownLine line;
             line.Parse(text, math_, images_, requests);
             line.Apply(*label);
+            return label;
         };
         std::wstring paragraph;
         auto flush = [&] {
-            if (!paragraph.empty()) addLine(paragraph);
+            if (!paragraph.empty()) addText(target, paragraph);
             paragraph.clear();
         };
         auto next = [&] {
@@ -435,6 +587,35 @@ private:
                 }
                 Append(*target.Add(new MarkdownAlert(*kind)), body, requests);
                 continue;
+            }
+            if (line.find(L'|') != line.npos && !source.empty() &&
+                line.substr(0, 3) != L"```" && line.substr(0, 3) != L"~~~") {
+                const auto before = source;
+                const auto align = detail::TableAlignment(detail::MarkdownTrim(next()));
+                const auto heading = detail::TableCells(line);
+                if (!align.empty() && align.size() == heading.size()) {
+                    flush();
+                    auto *table = target.Add(new detail::MarkdownTable(align.size()));
+                    auto row = [&](const auto &cells, TextRole role) {
+                        const auto count = (std::min)(align.size(), cells.size());
+                        for (size_t i = 0; i < count; ++i)
+                            addText(*table, cells[i], role)->SetAlign(align[i]);
+                        table->EndRow();
+                    };
+                    row(heading, TextRole::Strong);
+                    while (!source.empty()) {
+                        const auto rest = source;
+                        const auto raw = detail::MarkdownTrim(next());
+                        auto cells = detail::TableCells(raw);
+                        if (cells.empty() || raw.substr(0, 3) == L"```" || raw.substr(0, 3) == L"~~~") {
+                            source = rest;
+                            break;
+                        }
+                        row(cells, TextRole::Body);
+                    }
+                    continue;
+                }
+                source = before;
             }
             const auto image = detail::MarkdownImage::Read(line);
             if (image.length == line.size()) {
@@ -487,10 +668,10 @@ private:
                 }
             } else if (ch == L'#' && n <= 6 && n < line.size() && line[n] == L' ') {
                 flush();
-                addLine(detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong);
+                addText(target, detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong);
             } else if ((ch == L'-' || ch == L'+' || ch == L'*') && line.size() > 2 && line[1] == L' ') {
                 flush();
-                addLine(L"\u2022  " + std::wstring(line.substr(2)));
+                addText(target, L"\u2022  " + std::wstring(line.substr(2)));
             } else {
                 if (!paragraph.empty()) paragraph += L' ';
                 paragraph.append(line);

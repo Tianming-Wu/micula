@@ -74,7 +74,7 @@ The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
 `**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
 (backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
 become spaces. Code blocks preserve indentation and wrap visually. The
-optional fence info string is a caption. HTML, links, tables and syntax
+optional fence info string is a caption. HTML, links and syntax
 highlighting are outside this subset.
 
 Use the pieces independently when only part of a page needs formatting.
@@ -101,6 +101,23 @@ block shows `text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Tables
+
+```markdown
+| Control | Input | Width |
+| :--- | :---: | ---: |
+| `Slider` | Drag | 240 |
+| **Button** | Click | 100 |
+```
+
+The separator row must have one entry per heading. Outer pipes are optional.
+Colons choose left, center or right alignment. Short columns keep their
+natural width when possible. Longer cells wrap to fit the column and the
+tallest cell sets the row height. A missing trailing cell stays blank and
+extra cells are ignored. Write `\|` for a literal pipe in prose. Pipes in
+backtick spans are preserved. Cells accept inline formatting, images and
+formulas. Each source row occupies one line.
 
 ### Alerts
 

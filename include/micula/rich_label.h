@@ -3,6 +3,7 @@
 #include "text.h"
 #include "text_run.h"
 
+#include <dwrite_1.h>
 #include <vector>
 
 namespace micula {
@@ -33,6 +34,15 @@ struct RichLabel : Label {
         runs_ = std::move(runs);
         InvalidateLayout();
         Invalidate();
+    }
+
+    float NaturalWidth(const Fonts &fonts) const {
+        if (!runs_.empty() || !objects_.empty()) {
+            const auto layout = MakeLayout(fonts, 100000.f, 100000.f);
+            DWRITE_TEXT_METRICS metrics{};
+            if (layout && SUCCEEDED(layout->GetMetrics(&metrics))) return metrics.width;
+        }
+        return fonts.Measure(FormatOf(fonts, role), GetText());
     }
 
     micula::Want Measure(const Room &room) const override {
@@ -78,7 +88,7 @@ struct RichLabel : Label {
             for (UINT32 i = 0; i < count; ++i) {
                 const auto &b = boxes[i];
                 if (b.width > 0)
-                    p.FillRound(Rect(b.left - 1, b.top, b.width + 2, b.height), 3, p.pal->subtlePressed);
+                    p.FillRound(Rect(b.left, b.top, b.width, b.height), 3, p.pal->subtlePressed);
             }
         }
         p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg));
@@ -107,6 +117,32 @@ private:
                     layout->SetDrawingEffect(brush.Get(), range);
             }
         }
+        // Reserve space inside the first and last clusters without adding
+        // characters to the accessible text or changing any UTF-16 offsets.
+        // Collect all boundaries before changing spacing so each hit test can
+        // reuse the same shaped paragraph.
+        struct Spacing { DWRITE_TEXT_RANGE cluster; float before, after; };
+        std::vector<Spacing> spacing;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout1> spaced;
+        for (const auto &run : runs_) {
+            if (!run.code || !run.len || run.at >= GetText().size()) continue;
+            if (!spaced && FAILED(layout.As(&spaced))) break;
+            const auto start = UINT32(run.at);
+            const auto length = UINT32((std::min)(run.len, GetText().size() - run.at));
+            DWRITE_HIT_TEST_METRICS first{}, last{};
+            float x, y;
+            if (FAILED(layout->HitTestTextPosition(start, FALSE, &x, &y, &first)) ||
+                FAILED(layout->HitTestTextPosition(start + length - 1, FALSE, &x, &y, &last))) continue;
+            constexpr float pad = 5;
+            if (first.textPosition == last.textPosition) {
+                spacing.push_back({{first.textPosition, first.length}, pad, pad});
+            } else {
+                spacing.push_back({{first.textPosition, first.length}, pad, 0});
+                spacing.push_back({{last.textPosition, last.length}, 0, pad});
+            }
+        }
+        for (const auto &s : spacing)
+            spaced->SetCharacterSpacing(s.before, s.after, 0, s.cluster);
         for (const auto &object : objects_) {
             if (!object.make || object.range.startPosition >= GetText().size() ||
                 object.range.length > GetText().size() - object.range.startPosition) continue;

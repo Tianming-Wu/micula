@@ -89,6 +89,23 @@ int main(int argc, char **argv) {
     alerts.SetCodeCopyButtonsVisible(true);
     auto *inside = dynamic_cast<CodeBlock *>(alerts.children[1]->children[1].get());
     CHECK(inside && inside->CopyButtonVisible() && inside->GetText() == L"  int x;\n[!WARNING]");
+    MarkdownView grid(L"| Name | Status | Size |\r\n| :--- | :---: | ---: |\r\n"
+                      L"| **Left** | `a|b` | 12 |\nA\\|B | ![icon](dot)\n"
+                      L"Long words that wrap | middle | right | ignored\nAfter", {}, images);
+    CHECK(grid.children.size() == 2);
+    auto &table = *grid.children[0];
+    CHECK(table.children.size() == 11);
+    auto cell = [&](size_t i) { return dynamic_cast<RichLabel *>(table.children[i].get()); };
+    CHECK(cell(0)->role == TextRole::Strong && cell(1)->align == TextAlign::Center);
+    CHECK(cell(2)->align == TextAlign::Right && cell(3)->GetText() == L"Left");
+    CHECK(cell(4)->GetText() == L"a|b" && cell(6)->GetText() == L"A|B");
+    CHECK(table.Measure(narrow).h.size > table.Measure(room).h.size);
+    table.rect = Rect(0, 0, room.width, table.Measure(room).h.size);
+    ArrangeSubtree(&table, fonts);
+    CHECK(cell(0)->rect.left == cell(3)->rect.left && cell(1)->rect.left == cell(7)->rect.left);
+    CHECK(cell(2)->rect.right <= room.width && cell(10)->rect.bottom < Height(table.rect));
+    grid.SetMarkdown(L"a | b\n--- | --- | ---\n\n```\na | b\n--- | ---\n```");
+    CHECK(grid.children.size() == 2 && dynamic_cast<RichLabel *>(grid.children[0].get()));
     MarkdownImageReady finish;
     int loads = 0;
     {
@@ -109,6 +126,12 @@ int main(int argc, char **argv) {
         CHECK(dynamic.children.front().get() == pending && pending->Measure(room).h.size == 40);
     }
     finish(banner);
+    for (const auto *word : {L"x", L"code", L"\U0001f600"}) {
+        RichLabel padded(word);
+        padded.SetRuns({Run::Code(0, padded.GetText().size())});
+        const auto extra = padded.Measure(room).w.size - fonts.Measure(fonts.mono, word);
+        CHECK(extra > 9.9f && extra < 10.1f && padded.GetText() == word);
+    }
     RichLabel label(L"");
     label.wrap = true;
     SetMarkdownInline(label, L"Use `long code text that wraps` here");
