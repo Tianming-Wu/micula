@@ -148,6 +148,14 @@ struct MarkdownView : View {
         SetMarkdown(source);
     }
 
+    bool CodeCopyButtonsVisible() const { return copyButtons_; }
+
+    void SetCodeCopyButtonsVisible(bool show) {
+        copyButtons_ = show;
+        for (const auto &child : children)
+            if (auto *block = dynamic_cast<CodeBlock *>(child.get())) block->SetCopyButtonVisible(show);
+    }
+
     void SetMarkdown(std::wstring_view source) {
         const auto oldCount = children.size();
         std::wstring paragraph;
@@ -179,7 +187,8 @@ struct MarkdownView : View {
                     code.append(raw);
                     first = false;
                 }
-                Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
+                auto *block = Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
+                block->SetCopyButtonVisible(copyButtons_);
             } else if (line == L"$$" || (line.size() > 4 && line.substr(0, 2) == L"$$" &&
                                           line.substr(line.size() - 2) == L"$$")) {
                 flush();
@@ -224,6 +233,7 @@ struct MarkdownView : View {
 
 private:
     MarkdownMath math_;
+    bool copyButtons_ = false;
     void AddLine(std::wstring_view text, TextRole role = TextRole::Body) {
         auto *label = Add(new RichLabel(L"", role));
         label->wrap = true;

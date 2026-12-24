@@ -24,12 +24,27 @@ int main(int argc, char **argv) {
     CHECK(std::wstring(page.children[1]->AccessibleName()) == L"Hello world");
     page.SetMarkdown(L"~~~\n\tfoo");
     CHECK(page.children.size() == 1 && std::wstring(page.children[0]->AccessibleName()) == L"\tfoo");
+    CHECK(!page.CodeCopyButtonsVisible());
+    page.SetCodeCopyButtonsVisible(true);
+    CHECK(page.children.front()->children.size() == 1);
+    page.SetMarkdown(L"```cpp\nint x;\n```\n\nText\n\n~~~\na\n~~~");
+    CHECK(page.children.size() == 3 && page.children.back()->children.size() == 1);
+    page.SetCodeCopyButtonsVisible(true);
+    CHECK(page.children.front()->children.size() == 1 && page.children[1]->children.empty());
+    page.SetCodeCopyButtonsVisible(false);
+    CHECK(page.children.front()->children.empty() && page.children.back()->children.empty());
     page.SetMarkdown(L"");
     CHECK(page.children.empty());
 
     auto &fonts = CurrentFonts();
     Spec spec;
     Room room{&fonts, &spec, 420};
+    CodeBlock snippet(L"  x\n\ty");
+    const float plain = snippet.Measure(room).h.size;
+    snippet.SetCopyButtonVisible(true);
+    CHECK(snippet.CopyButtonVisible() && snippet.Measure(room).h.size > plain);
+    snippet.SetCopyButtonVisible(false);
+    CHECK(snippet.Measure(room).h.size == plain && snippet.children.empty());
     RichLabel label(L"");
     label.wrap = true;
     SetMarkdownInline(label, L"Use `long code text that wraps` here");
@@ -49,8 +64,17 @@ int main(int argc, char **argv) {
                      L"Inline $\\frac{a}{b}$ here.\n\n$$\n\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n$$\n"
                      L"```cpp\n  auto x = 42;\n```", math);
     CHECK(doc.children.size() == 5);
+    doc.SetCodeCopyButtonsVisible(true);
     doc.rect = Rect(0, 0, room.width, doc.Measure(room).h.size);
     ArrangeSubtree(&doc, fonts);
+    auto *block = doc.children.back().get();
+    auto *copy = block->children.front().get();
+    CHECK(copy->Focusable() && copy->AccessibleType() == UIA_ButtonControlTypeId);
+    CHECK(std::wstring(copy->AccessibleLabel()) == L"Copy code");
+    Surface probe;
+    CHECK(probe.HitTestIn(&doc, block->rect.left + copy->rect.left + 8,
+                          block->rect.top + copy->rect.top + 8) == copy);
+    CHECK(!block->Covers(block->rect.left + 16, block->rect.bottom - 16));
 #ifdef MICULA_TEST_MATH
     CHECK(Height(doc.children[2]->rect) > wide);
 #endif

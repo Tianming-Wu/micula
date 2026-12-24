@@ -87,8 +87,15 @@ micula::SetMarkdownInline(*hint, L"Press **Enter** to run `build`.");
 // Literal input, with UTF-16 offsets and no Markdown parsing.
 auto *path = page->Add(new micula::RichLabel(L"Open build.log"));
 path->SetRuns({micula::Run::Code(5, 9)});
-page->Add(new micula::CodeBlock(L"auto x = 42;", L"cpp"));
+auto *block = page->Add(new micula::CodeBlock(L"auto x = 42;", L"cpp"));
+block->SetCopyButtonVisible(true);
+doc->SetCodeCopyButtonsVisible(true);
 ```
+
+Copy buttons are off by default. The document setting applies to existing
+fences and survives `SetMarkdown`. Pass `false` to either setter to hide the
+button again. Copy uses the literal code, including indentation and line
+breaks, without the caption, fence markers or visual wrapping.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
