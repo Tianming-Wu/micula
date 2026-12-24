@@ -95,7 +95,9 @@ doc->SetCodeCopyButtonsVisible(true);
 Copy buttons are off by default. The document setting applies to existing
 fences and survives `SetMarkdown`. Pass `false` to either setter to hide the
 button again. Copy uses the literal code, including indentation and line
-breaks, without the caption, fence markers or visual wrapping.
+breaks, without the caption, fence markers or visual wrapping. The header
+shows the language on one line, with an ellipsis for long names. An untagged
+block shows `plain text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.

@@ -25,8 +25,7 @@ struct CodeBlock : Label {
             copy_->SetAccessibleName(L"Copy code");
             copy_->SetTips(L"Copy code");
             SetLayout(new CustomLayout([this](Widget *, const Room &, const RectF &box) {
-                const float side = (std::min)(buttonSize, (std::max)(0.f, Width(box) - 2 * pad));
-                copy_->rect = Rect(box.right - pad - side, box.top + pad, side, buttonSize);
+                copy_->rect = CopyBox(box);
             }));
         } else {
             SetLayout(nullptr);
@@ -46,7 +45,7 @@ struct CodeBlock : Label {
         const auto &f = *room.fonts;
         const float width = (std::max)(1.f, room.width - 2 * pad);
         const float body = f.WrappedHeight(f.mono, GetText(), width);
-        return {Axis::Fill(), Axis::Content(2 * pad + Header(f, width).height +
+        return {Axis::Fill(), Axis::Content(2 * pad + HeaderHeight() +
                                             (std::max)(body, room.spec->labelH))};
     }
 
@@ -54,19 +53,22 @@ struct CodeBlock : Label {
         if (!p.IntersectsClip(rect) || Width(rect) <= 0 || Height(rect) <= 0) return;
         p.PushClip(rect);
         p.FillRound(rect, 6, p.pal->subtleHover);
-        p.StrokeRound(rect, 6, p.pal->cardStroke);
-        auto inner = Rect(rect.left + pad, rect.top + pad, Width(rect) - 2 * pad, Height(rect) - 2 * pad);
-        if (Width(inner) > 0 && Height(inner) > 0) {
-            const auto header = Header(*p.font, Width(inner));
-            if (!language_.empty()) {
-                auto caption = inner;
-                caption.right = caption.left + header.width;
-                caption.top += header.offset;
-                p.TextWrapped(language_, caption, p.font->caption, p.pal->textSecondary);
-            }
-            inner.top += header.height;
-            p.TextWrapped(GetText(), inner, p.font->mono, p.pal->textPrimary);
+        const float header = HeaderHeight();
+        if (header > 0) {
+            // Clip a second fill to the top strip so only its outer corners round.
+            const float bottom = rect.top + header;
+            p.PushClip({rect.left, rect.top, rect.right, bottom});
+            p.FillRound(rect, 6, p.pal->subtleHover);
+            p.PopClip();
+            p.Fill({rect.left, bottom - 1, rect.right, bottom}, p.pal->controlStroke);
+            const float right = copy_ ? CopyBox(rect).left - 8 : rect.right - pad;
+            if (right > rect.left + pad)
+                PaintCaption(p, {rect.left + pad, rect.top, right, bottom});
         }
+        p.StrokeRound(rect, 6, p.pal->cardStroke);
+        const RectF inner{rect.left + pad, rect.top + header + pad, rect.right - pad, rect.bottom - pad};
+        if (Width(inner) > 0 && Height(inner) > 0)
+            p.TextWrapped(GetText(), inner, p.font->mono, p.pal->textPrimary);
         p.PopClip();
     }
 
@@ -75,17 +77,33 @@ private:
     std::wstring language_;
     Button *copy_ = nullptr;
     static constexpr float buttonSize = 28;
-    struct HeaderBox { float width, offset, height; };
+    static constexpr float barHeight = 36;
 
-    HeaderBox Header(const Fonts &f, float width) const {
-        // Stack the caption below the button when they cannot share a row.
-        const bool stacked = copy_ && !language_.empty() && width < buttonSize + 48;
-        const float available = copy_ && !stacked ? width - buttonSize - 6 : width;
-        const float h = language_.empty() ? 0 : f.WrappedHeight(f.caption, language_, available);
-        const float row = copy_ ? buttonSize : 0;
-        if (stacked) return {width, row + 4, row + 4 + h + 6};
-        const float height = (std::max)(row, h);
-        return {available, (height - h) / 2, height > 0 ? height + 6 : 0};
+    float HeaderHeight() const { return copy_ || !language_.empty() ? barHeight : 0; }
+
+    static RectF CopyBox(const RectF &box) {
+        const float width = std::clamp(Width(box) - 12, 0.f, buttonSize);
+        return Rect(box.right - 6 - width, box.top + (barHeight - buttonSize) / 2, width, buttonSize);
+    }
+
+    void PaintCaption(const Painter &p, const RectF &box) const {
+        static const std::wstring plain = L"plain text";
+        const auto &caption = language_.empty() ? plain : language_;
+        auto *mono = p.font->mono;
+        if (p.MeasureWidth(caption, mono) <= Width(box)) {
+            p.Text(caption, box, mono, p.pal->textSecondary);
+            return;
+        }
+        // Trim the local layout only. The shared mono format also draws the code.
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> line;
+        Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+        if (FAILED(p.font->dw->CreateTextLayout(caption.data(), UINT32(caption.size()), mono,
+                                                Width(box), Height(box), &line))) return;
+        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        if (SUCCEEDED(p.font->dw->CreateEllipsisTrimmingSign(mono, &ellipsis)))
+            line->SetTrimming(&trim, ellipsis.Get());
+        p.rt->DrawTextLayout(Point(box.left, box.top), line.Get(), p.Brush(p.pal->textSecondary),
+                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 };
 

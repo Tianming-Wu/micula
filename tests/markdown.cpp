@@ -43,6 +43,11 @@ int main(int argc, char **argv) {
     const float plain = snippet.Measure(room).h.size;
     snippet.SetCopyButtonVisible(true);
     CHECK(snippet.CopyButtonVisible() && snippet.Measure(room).h.size > plain);
+    CodeBlock tagged(snippet.GetText(), L"long-language-name");
+    CHECK(tagged.Measure(room).h.size == snippet.Measure(room).h.size);
+    tagged.SetCopyButtonVisible(true);
+    Room narrow{&fonts, &spec, 90};
+    CHECK(tagged.Measure(narrow).h.size == snippet.Measure(narrow).h.size);
     snippet.SetCopyButtonVisible(false);
     CHECK(snippet.Measure(room).h.size == plain && snippet.children.empty());
     RichLabel label(L"");
