@@ -2,11 +2,13 @@
 
 #include "code_block.h"
 #include "image_view.h"
+#include "markdown_alert.h"
 #include "rich_label.h"
 #include "stack_layout.h"
 #include "view.h"
 
 #include <map>
+#include <optional>
 #include <string_view>
 
 namespace micula {
@@ -164,6 +166,17 @@ inline std::wstring_view MarkdownTrim(std::wstring_view s) {
     const auto first = s.find_first_not_of(L" \t");
     if (first == s.npos) return {};
     return s.substr(first, s.find_last_not_of(L" \t") - first + 1);
+}
+
+inline std::optional<AlertKind> AlertMarker(std::wstring_view line) {
+    if (line.empty() || line.front() != L'>') return {};
+    const auto marker = MarkdownTrim(line.substr(1));
+    if (marker == L"[!NOTE]") return AlertKind::Note;
+    if (marker == L"[!TIP]") return AlertKind::Tip;
+    if (marker == L"[!IMPORTANT]") return AlertKind::Important;
+    if (marker == L"[!WARNING]") return AlertKind::Warning;
+    if (marker == L"[!CAUTION]") return AlertKind::Caution;
+    return {};
 }
 
 inline size_t MarkdownPrefix(std::wstring_view s, wchar_t ch) {
@@ -324,8 +337,7 @@ struct MarkdownView : View {
 
     void SetCodeCopyButtonsVisible(bool show) {
         copyButtons_ = show;
-        for (const auto &child : children)
-            if (auto *block = dynamic_cast<CodeBlock *>(child.get())) block->SetCopyButtonVisible(show);
+        ApplyCopyButtons(*this);
     }
 
     // The loader owns scheduling. Complete on the UI thread, synchronously or later.
@@ -361,8 +373,15 @@ struct MarkdownView : View {
     }
 
 private:
+    void ApplyCopyButtons(View &target) {
+        for (const auto &child : target.children) {
+            if (auto *block = dynamic_cast<CodeBlock *>(child.get())) block->SetCopyButtonVisible(copyButtons_);
+            if (auto *alert = dynamic_cast<MarkdownAlert *>(child.get())) ApplyCopyButtons(*alert);
+        }
+    }
+
     void Append(View &target, std::wstring_view source, detail::ImageRequests *requests) {
-        auto AddLine = [&](std::wstring_view text, TextRole role = TextRole::Body) {
+        auto addLine = [&](std::wstring_view text, TextRole role = TextRole::Body) {
             auto *label = target.Add(new RichLabel(L"", role));
             label->wrap = true;
             detail::MarkdownLine line;
@@ -371,7 +390,7 @@ private:
         };
         std::wstring paragraph;
         auto flush = [&] {
-            if (!paragraph.empty()) AddLine(paragraph);
+            if (!paragraph.empty()) addLine(paragraph);
             paragraph.clear();
         };
         auto next = [&] {
@@ -384,11 +403,44 @@ private:
         while (!source.empty()) {
             const auto line = detail::MarkdownTrim(next());
             if (line.empty()) { flush(); continue; }
+            const auto kind = detail::AlertMarker(line);
+            if (&target == this && kind) {
+                flush();
+                std::wstring body;
+                wchar_t fence = 0;
+                size_t fenceLength = 0;
+                while (!source.empty()) {
+                    const auto before = source;
+                    auto quoted = next();
+                    const auto at = quoted.find_first_not_of(L" \t");
+                    if (at == quoted.npos || quoted[at] != L'>' ||
+                        (!fence && detail::AlertMarker(quoted.substr(at)))) {
+                        source = before;
+                        break;
+                    }
+                    quoted.remove_prefix(at + 1);
+                    if (!quoted.empty() && quoted.front() == L' ') quoted.remove_prefix(1);
+                    const auto content = detail::MarkdownTrim(quoted);
+                    if (!content.empty() && (content.front() == L'`' || content.front() == L'~')) {
+                        const size_t count = detail::MarkdownPrefix(content, content.front());
+                        if (!fence && count >= 3) {
+                            fence = content.front();
+                            fenceLength = count;
+                        } else if (content.front() == fence && count >= fenceLength && count == content.size()) {
+                            fence = 0;
+                        }
+                    }
+                    body.append(quoted);
+                    body += L'\n';
+                }
+                Append(*target.Add(new MarkdownAlert(*kind)), body, requests);
+                continue;
+            }
             const auto image = detail::MarkdownImage::Read(line);
             if (image.length == line.size()) {
                 flush();
-                if (auto pixels = image.Resolve(images_, requests))
-                    target.Add(new detail::MarkdownPicture(std::move(pixels), image.Description()));
+                if (auto slot = image.Resolve(images_, requests))
+                    target.Add(new detail::MarkdownPicture(std::move(slot), image.Description()));
                 else
                     target.Add(new Label(image.Description()))->wrap = true;
                 continue;
@@ -435,10 +487,10 @@ private:
                 }
             } else if (ch == L'#' && n <= 6 && n < line.size() && line[n] == L' ') {
                 flush();
-                AddLine(detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong);
+                addLine(detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong);
             } else if ((ch == L'-' || ch == L'+' || ch == L'*') && line.size() > 2 && line[1] == L' ') {
                 flush();
-                AddLine(L"\u2022  " + std::wstring(line.substr(2)));
+                addLine(L"\u2022  " + std::wstring(line.substr(2)));
             } else {
                 if (!paragraph.empty()) paragraph += L' ';
                 paragraph.append(line);

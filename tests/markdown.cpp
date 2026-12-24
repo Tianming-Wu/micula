@@ -71,6 +71,24 @@ int main(int argc, char **argv) {
     CHECK(page.children.size() == 3 && std::wstring(page.children[0]->AccessibleName()) == L"missing");
     CHECK(std::wstring(page.children[1]->AccessibleName()) == L"missing");
     CHECK(std::wstring(page.children[2]->AccessibleName()) == L"![literal](dot)");
+    MarkdownView alerts(L">[!NOTE]\r\n>This is a **notice**\r\n>\r\n> ![image](dot)\n"
+                        L"> [!TIP]\n> ```cpp\n>   int x;\n> [!WARNING]\n> ```\n\n> [!IMPORTANT]\n> a\n"
+                        L"> [!WARNING]\n> b\n> [!CAUTION]\n> c\nOutside\n\n> [!UNKNOWN]\n"
+                        L"```\n>[!NOTE]\n```", {}, images);
+    CHECK(alerts.children.size() == 8);
+    for (int i = 0; i < 5; ++i) {
+        auto *alert = dynamic_cast<MarkdownAlert *>(alerts.children[i].get());
+        CHECK(alert && int(alert->kind) == i);
+    }
+    auto &note = alerts.children[0]->children;
+    CHECK(note.size() == 3 && std::wstring(note[1]->AccessibleName()) == L"This is a notice");
+    CHECK(dynamic_cast<ImageView *>(note[2].get()));
+    CHECK(std::wstring(alerts.children[5]->AccessibleName()) == L"Outside");
+    CHECK(std::wstring(alerts.children[6]->AccessibleName()) == L"> [!UNKNOWN]");
+    CHECK(std::wstring(alerts.children[7]->AccessibleName()) == L">[!NOTE]");
+    alerts.SetCodeCopyButtonsVisible(true);
+    auto *inside = dynamic_cast<CodeBlock *>(alerts.children[1]->children[1].get());
+    CHECK(inside && inside->CopyButtonVisible() && inside->GetText() == L"  int x;\n[!WARNING]");
     MarkdownImageReady finish;
     int loads = 0;
     {

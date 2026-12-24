@@ -102,6 +102,25 @@ block shows `text` when copying is enabled and omits the header otherwise.
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
 
+### Alerts
+
+A quoted marker on its own line starts a GitHub-style alert. The space
+after `>` is optional. Prefix every body line with `>`, including blank lines
+between paragraphs. The next unquoted line or adjacent alert ends the block.
+
+```markdown
+>[!NOTE]
+>This is a notice.
+
+> [!TIP]
+> Press **Enter** to run `build`.
+```
+
+The five markers are `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and
+`[!CAUTION]`. Alert bodies can contain images, formulas and fenced code.
+Nesting alerts is unsupported. Use `MarkdownAlert(AlertKind::Warning)` as
+a standalone stack to add other widgets below its title.
+
 ### Images
 
 Use `![description](key)`. Bind exact, case-sensitive destinations to decoded
