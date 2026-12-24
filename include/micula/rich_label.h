@@ -36,6 +36,14 @@ struct RichLabel : Label {
         Invalidate();
     }
 
+    // Zero restores the default DirectWrite line metrics.
+    void SetLineHeight(float multiple) {
+        if (!std::isfinite(multiple) || multiple < 0 || multiple == lineHeight_) return;
+        lineHeight_ = multiple;
+        InvalidateLayout();
+        Invalidate();
+    }
+
     float NaturalWidth(const Fonts &fonts) const {
         if (!runs_.empty() || !objects_.empty()) {
             const auto layout = MakeLayout(fonts, 100000.f, 100000.f);
@@ -46,7 +54,7 @@ struct RichLabel : Label {
     }
 
     micula::Want Measure(const Room &room) const override {
-        if ((runs_.empty() && objects_.empty()) || GetText().empty() || (wrap && room.width <= 0.0f))
+        if ((runs_.empty() && objects_.empty() && !lineHeight_) || GetText().empty() || (wrap && room.width <= 0.0f))
             return Label::Measure(room);
         const auto layout = MakeLayout(*room.fonts, wrap ? room.width : 100000.0f, 100000.0f);
         DWRITE_TEXT_METRICS metrics = {};
@@ -57,7 +65,7 @@ struct RichLabel : Label {
     }
 
     void Paint(const Painter &p) override {
-        if (runs_.empty() && objects_.empty()) {
+        if (runs_.empty() && objects_.empty() && !lineHeight_) {
             Label::Paint(p);
             return;
         }
@@ -96,6 +104,7 @@ struct RichLabel : Label {
     }
 
 private:
+    float lineHeight_ = 0;
     std::vector<Run> runs_;
     std::vector<Inline> objects_;
 
@@ -153,6 +162,10 @@ private:
                 if (SUCCEEDED(item->GetMetrics(&metrics)) && (!wrap || metrics.width <= width))
                     layout->SetInlineObject(item.Get(), object.range);
             }
+        }
+        if (lineHeight_ > 0) {
+            DWRITE_TEXT_METRICS metrics{};
+            detail::UniformTextLines(layout.Get(), FormatOf(fonts, role)->GetFontSize(), lineHeight_, metrics);
         }
         return layout;
     }

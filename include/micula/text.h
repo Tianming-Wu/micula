@@ -24,6 +24,33 @@ inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
     }
 }
 
+namespace detail {
+
+// A fallback face can need more ascent or descent than the mono font. Reserve
+// the largest of each once for the whole layout, independent of line order.
+inline bool UniformTextLines(IDWriteTextLayout *layout, float em, float multiple, DWRITE_TEXT_METRICS &metrics) {
+    if (FAILED(layout->GetMetrics(&metrics))) return false;
+    std::vector<DWRITE_LINE_METRICS> lines(metrics.lineCount);
+    UINT32 count = 0;
+    if (FAILED(layout->GetLineMetrics(lines.data(), metrics.lineCount, &count)) || !count) return false;
+    float above = 0, below = 0;
+    for (const auto &line : lines) {
+        above = (std::max)(above, line.baseline);
+        below = (std::max)(below, line.height - line.baseline);
+    }
+    // Use the same nominal baseline across paragraphs, including paragraphs
+    // whose every glyph falls back to a different face. Reserve extra ascent
+    // or descent only when an actual glyph or inline object needs it.
+    const float requested = em * multiple;
+    const float anchor = std::round(requested * .5f + em * .4f);
+    const float baseline = (std::max)(anchor, above);
+    const float height = baseline + (std::max)(requested - anchor, below);
+    return SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, baseline)) &&
+           SUCCEEDED(layout->GetMetrics(&metrics));
+}
+
+} // namespace detail
+
 // One line of text, or one paragraph of it.
 //
 //     page->Add(new Label(L"Nothing here yet.", TextRole::Caption));

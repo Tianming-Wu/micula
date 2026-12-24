@@ -50,6 +50,55 @@ int main(int argc, char **argv) {
     CHECK(tagged.Measure(narrow).h.size == snippet.Measure(narrow).h.size);
     snippet.SetCopyButtonVisible(false);
     CHECK(snippet.Measure(room).h.size == plain && snippet.children.empty());
+    // Measure actual DirectWrite baselines in both orders, including CJK fallback.
+    auto mixedLines = [&](IDWriteTextFormat *format, const std::wstring &source) {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        CHECK(SUCCEEDED(fonts.dw->CreateTextLayout(source.data(), UINT32(source.size()), format,
+                                                   400, 400, &layout)));
+        DWRITE_TEXT_METRICS metrics{};
+        CHECK(detail::UniformTextLines(layout.Get(), format->GetFontSize(), 1.5f, metrics));
+        DWRITE_LINE_METRICS lines[4]{};
+        UINT32 count = 0;
+        CHECK(SUCCEEDED(layout->GetLineMetrics(lines, 4, &count)) && count == 4);
+        for (const auto &line : lines)
+            CHECK(line.height == lines[0].height && line.baseline == lines[0].baseline);
+        return std::make_pair(lines[0].height, lines[0].baseline);
+    };
+    for (auto *format : {fonts.body, fonts.bodyStrong, fonts.mono, fonts.subtitle}) {
+        const auto english = mixedLines(format, L"abc\nxyz\nabc\nxyz");
+        CHECK(english == mixedLines(format, L"abc\n\u4e2d\u6587\nxyz\n\u6c49\u5b57"));
+        CHECK(english == mixedLines(format, L"\u4e2d\u6587\nabc\n\u6c49\u5b57\nxyz"));
+        CHECK(english == mixedLines(format, L"\u4e2d\n\u6587\n\u6c49\n\u5b57"));
+    }
+    MarkdownView prose(L"English\n\n\u4e2d\u6587\n\n**English**\n\n`code`");
+    for (auto &child : prose.children)
+        CHECK(child->Measure(room).h.size == fonts.body->GetFontSize() * 1.5f);
+    prose.SetMarkdown(L"English  \n\u4e2d\u6587  \nEnglish  \n\u4e2d\u6587");
+    CHECK(prose.children.size() == 1 && prose.Measure(room).h.size == 4 * fonts.body->GetFontSize() * 1.5f);
+    CodeBlock overflow(std::wstring(80, L'A') + L"\n\u4e2d\u6587\nlast");
+    auto place = [&](float width) {
+        overflow.rect = Rect(13, 17, width, overflow.Measure({&fonts, &spec, width}).h.size);
+        ArrangeSubtree(&overflow, fonts);
+    };
+    place(180);
+    const float shortHeight = Height(overflow.rect);
+    CHECK(!overflow.wrap && overflow.ScrollMax() > 0 && overflow.OnHorizontalWheel(0, 0, 1));
+    CHECK(overflow.ScrollOffset() > 0 && overflow.OnKey(VK_HOME));
+    overflow.OnPress(overflow.rect.left + 14, overflow.rect.bottom - 10);
+    CHECK(overflow.Dragging());
+    overflow.OnDrag(500, 0);
+    overflow.OnRelease();
+    CHECK(overflow.ScrollOffset() == overflow.ScrollMax());
+    place(900);
+    CHECK(overflow.ScrollOffset() == 0 && overflow.ScrollMax() == 0);
+    CHECK(Height(overflow.rect) < shortHeight && !overflow.Focusable());
+    overflow.SetWrap(true);
+    place(180);
+    CHECK(overflow.ScrollMax() == 0 && Height(overflow.rect) > shortHeight);
+    const float wrapped = Height(overflow.rect);
+    overflow.SetLineHeight(2);
+    place(180);
+    CHECK(Height(overflow.rect) > wrapped);
     auto embedded = DecodeImageResource(nullptr, 101);
     CHECK(embedded && embedded->width == 1);
     auto banner = std::make_shared<ImagePixels>();
@@ -89,6 +138,12 @@ int main(int argc, char **argv) {
     alerts.SetCodeCopyButtonsVisible(true);
     auto *inside = dynamic_cast<CodeBlock *>(alerts.children[1]->children[1].get());
     CHECK(inside && inside->CopyButtonVisible() && inside->GetText() == L"  int x;\n[!WARNING]");
+    alerts.SetCodeWrap(true);
+    alerts.SetCodeLineHeight(1.6f);
+    CHECK(inside->wrap && inside->LineHeight() == 1.6f);
+    alerts.SetMarkdown(L"```\nagain\n```");
+    auto *again = dynamic_cast<CodeBlock *>(alerts.children.front().get());
+    CHECK(again && again->wrap && again->LineHeight() == 1.6f);
     MarkdownView grid(L"| Name | Status | Size |\r\n| :--- | :---: | ---: |\r\n"
                       L"| **Left** | `a|b` | 12 |\nA\\|B | ![icon](dot)\n"
                       L"Long words that wrap | middle | right | ignored\nAfter", {}, images);

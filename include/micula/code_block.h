@@ -6,10 +6,20 @@
 
 namespace micula {
 
-// Literal, wrapped text. A language tag is a caption, never a request to run a lexer.
+// Literal code with optional wrapping. A language tag is a caption, never a request to run a lexer.
 struct CodeBlock : Label {
+    static constexpr float defaultLineHeight = 1.5f;
+
     explicit CodeBlock(micula::Text source, std::wstring language = {})
-        : Label(std::move(source)), language_(std::move(language)) {}
+        : Label(std::move(source)), language_(std::move(language)) {
+        SetLayout(new CustomLayout([this](Widget *, const Room &room, const RectF &box) {
+            if (copy_) copy_->rect = CopyBox(box);
+            const float width = BodyWidth(Width(box));
+            maximum_ = Overflow(Body(*room.fonts, width), width);
+            offset_ = (std::min)(offset_, maximum_);
+            if (maximum_ == 0) dragging_ = false;
+        }));
+    }
 
     const std::wstring &LanguageTag() const { return language_; }
 
@@ -24,11 +34,7 @@ struct CodeBlock : Label {
             copy_->glyph = glyph::kCopy;
             copy_->SetAccessibleName(L"Copy code");
             copy_->SetTips(L"Copy code");
-            SetLayout(new CustomLayout([this](Widget *, const Room &, const RectF &box) {
-                copy_->rect = CopyBox(box);
-            }));
         } else {
-            SetLayout(nullptr);
             Remove(copy_);
             copy_ = nullptr;
         }
@@ -36,18 +42,85 @@ struct CodeBlock : Label {
         Invalidate();
     }
 
-    // Label normally passes every click through, including clicks on children.
-    bool Covers(float x, float y) const override {
-        return copy_ && Inside(copy_->VisualBounds(), x - rect.left, y - rect.top);
+    void SetWrap(bool value) {
+        if (wrap == value) return;
+        wrap = value;
+        InvalidateLayout();
+        Invalidate();
     }
 
-    micula::Want Measure(const Room &room) const override {
-        const auto &f = *room.fonts;
-        const float width = (std::max)(1.f, room.width - 2 * pad);
-        const float body = f.WrappedHeight(f.mono, GetText(), width);
-        return {Axis::Fill(), Axis::Content(2 * pad + HeaderHeight() +
-                                            (std::max)(body, room.spec->labelH))};
+    // CSS-style line-height, relative to the current mono font size.
+    float LineHeight() const { return lineHeight_; }
+    void SetLineHeight(float multiple) {
+        if (!std::isfinite(multiple) || multiple <= 0 || multiple == lineHeight_) return;
+        lineHeight_ = multiple;
+        InvalidateLayout();
+        Invalidate();
     }
+
+    float ScrollMax() const { return maximum_; }
+    float ScrollOffset() const { return offset_; }
+    void ScrollTo(float x) {
+        const float next = std::clamp(x, 0.f, maximum_);
+        if (next == offset_) return;
+        offset_ = next;
+        Invalidate();
+    }
+
+    bool Covers(float x, float y) const override {
+        if (copy_ && Inside(copy_->VisualBounds(), x - rect.left, y - rect.top)) return true;
+        return maximum_ > 0 && Inside(rect, x, y) && y >= rect.top + HeaderHeight();
+    }
+    bool Focusable() const override { return maximum_ > 0; }
+    bool Dragging() const override { return dragging_; }
+    bool TracksPointer() const override { return dragging_; }
+
+    bool OnHorizontalWheel(float, float, float notches) override {
+        if (maximum_ <= 0 || !notches) return false;
+        ScrollTo(offset_ + notches * 48);
+        return true;
+    }
+    bool OnWheel(float x, float y, float notches) override {
+        // Plain wheel input still belongs to the enclosing vertical ScrollView.
+        return (GetKeyState(VK_SHIFT) & 0x8000) && OnHorizontalWheel(x, y, -notches);
+    }
+    bool OnKey(WPARAM key) override {
+        if (maximum_ <= 0) return false;
+        switch (key) {
+        case VK_LEFT:  ScrollTo(offset_ - 24); break;
+        case VK_RIGHT: ScrollTo(offset_ + 24); break;
+        case VK_HOME:  ScrollTo(0); break;
+        case VK_END:   ScrollTo(maximum_); break;
+        default: return false;
+        }
+        return true;
+    }
+    void OnPress(float x, float y) override {
+        if (maximum_ <= 0 || !Inside(Track(), x, y)) return;
+        const auto thumb = Thumb();
+        if (x < thumb.left) ScrollTo(offset_ - Width(Track()));
+        else if (x > thumb.right) ScrollTo(offset_ + Width(Track()));
+        else {
+            dragging_ = true;
+            dragX_ = x;
+            dragOffset_ = offset_;
+        }
+    }
+    void OnDrag(float x, float) override {
+        const float travel = Width(Track()) - Width(Thumb());
+        if (dragging_ && travel > 0) ScrollTo(dragOffset_ + (x - dragX_) * maximum_ / travel);
+    }
+    void OnRelease() override { dragging_ = false; }
+    void OnPressCanceled() override { dragging_ = false; }
+
+    micula::Want Measure(const Room &room) const override {
+        const float width = BodyWidth(room.width);
+        const auto &body = Body(*room.fonts, width);
+        const float bar = Overflow(body, width) > 0 ? trackHeight : 0;
+        return {Axis::Fill(), Axis::Content(2 * pad + HeaderHeight() + bar +
+                                            (std::max)(body.height, room.spec->labelH))};
+    }
+
 
     void Paint(const Painter &p) override {
         if (!p.IntersectsClip(rect) || Width(rect) <= 0 || Height(rect) <= 0) return;
@@ -66,9 +139,22 @@ struct CodeBlock : Label {
                 PaintCaption(p, {rect.left + pad, rect.top, right, bottom});
         }
         p.StrokeRound(rect, 6, p.pal->cardStroke);
-        const RectF inner{rect.left + pad, rect.top + header + pad, rect.right - pad, rect.bottom - pad};
-        if (Width(inner) > 0 && Height(inner) > 0)
-            p.TextWrapped(GetText(), inner, p.font->mono, p.pal->textPrimary);
+        const auto &body = Body(*p.font, BodyWidth(Width(rect)));
+        const RectF inner{rect.left + pad, rect.top + header + pad, rect.right - pad,
+                          rect.bottom - pad - (maximum_ > 0 ? trackHeight : 0)};
+        if (body.layout && Width(inner) > 0 && Height(inner) > 0) {
+            p.PushClip(inner);
+            p.rt->DrawTextLayout(Point(inner.left - offset_, inner.top), body.layout.Get(),
+                                 p.Brush(p.pal->textPrimary));
+            p.PopClip();
+        }
+        if (maximum_ > 0) {
+            const auto track = Track(), thumb = Thumb();
+            const float y = track.top + trackHeight / 2;
+            const float r = dragging_ || hover || focus ? 3.f : 2.f;
+            p.FillRound(Rect(track.left, y - 2, Width(track), 4), 2, p.pal->controlStroke);
+            p.FillRound(Rect(thumb.left, y - r, Width(thumb), 2 * r), r, p.pal->controlStrong);
+        }
         p.PopClip();
     }
 
@@ -78,6 +164,65 @@ private:
     Button *copy_ = nullptr;
     static constexpr float buttonSize = 28;
     static constexpr float barHeight = 36;
+
+    static constexpr float trackHeight = 14;
+    float lineHeight_ = defaultLineHeight;
+    float offset_ = 0, maximum_ = 0, dragX_ = 0, dragOffset_ = 0;
+    bool dragging_ = false;
+
+    static float BodyWidth(float width) { return (std::max)(1.f, width - 2 * pad); }
+    RectF Track() const {
+        return Rect(rect.left + pad, rect.bottom - trackHeight - 4, BodyWidth(Width(rect)), trackHeight);
+    }
+    RectF Thumb() const {
+        const auto track = Track();
+        const float w = Width(track);
+        const float thumb = (std::max)((std::min)(30.f, w / 2), w * w / (w + maximum_));
+        const float x = maximum_ > 0 ? (w - thumb) * offset_ / maximum_ : 0;
+        return Rect(track.left + x, track.top, thumb, trackHeight);
+    }
+
+    struct BodyLayout {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        IDWriteTextFormat *font = nullptr;
+        unsigned generation = 0;
+        std::wstring text;
+        float wrapWidth = 0, multiple = 0;
+        float width = 0, height = 0;
+    };
+    mutable BodyLayout body_;
+
+    float Overflow(const BodyLayout &body, float width) const {
+        return wrap ? 0.f : (std::max)(0.f, body.width - width);
+    }
+
+    // Measure, arrangement and paint use the same DirectWrite layout. A horizontal
+    // scroll changes only the drawing origin, never the shaping or line breaks.
+    const BodyLayout &Body(const Fonts &fonts, float width) const {
+        auto &b = body_;
+        const float wrapWidth = wrap ? width : 0;
+        const auto &text = GetText();
+        if (b.font == fonts.mono && b.generation == fonts.formatGeneration &&
+            b.wrapWidth == wrapWidth && b.multiple == lineHeight_ && b.text == text) return b;
+        b = {};
+        b.font = fonts.mono;
+        b.generation = fonts.formatGeneration;
+        b.wrapWidth = wrapWidth;
+        b.multiple = lineHeight_;
+        b.text = text;
+        if (!fonts.dw || !fonts.mono || text.empty() ||
+            FAILED(fonts.dw->CreateTextLayout(text.data(), UINT32(text.size()), fonts.mono,
+                                               wrap ? width : 100000.f, 100000.f, &b.layout))) return b;
+        b.layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        b.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        DWRITE_TEXT_METRICS metrics{};
+        if (!detail::UniformTextLines(b.layout.Get(), fonts.mono->GetFontSize(), lineHeight_, metrics))
+            return b;
+        b.width = metrics.widthIncludingTrailingWhitespace;
+        b.height = metrics.height;
+        return b;
+    }
+
 
     float HeaderHeight() const { return copy_ || !language_.empty() ? barHeight : 0; }
 

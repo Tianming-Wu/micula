@@ -137,28 +137,34 @@ struct MarkdownImage {
     }
 };
 
+inline constexpr float markdownLineHeight = 1.5f;
+
 struct MarkdownPicture : ImageView {
     MarkdownPicture(std::shared_ptr<ImageSlot> source, std::wstring_view alt)
-        : ImageView(L"", 0, 0), slot(std::move(source)), description(alt) {}
+        : ImageView(L"", 0, 0), slot(std::move(source)), fallback(alt) {
+        fallback.wrap = fallback.secondary = true;
+        fallback.SetLineHeight(markdownLineHeight);
+    }
 
     micula::Want Measure(const Room &room) const override {
         const auto &pixels = slot->pixels;
-        const float h = pixels
-            ? std::clamp(room.width, 0.f, float(pixels->width)) * pixels->height / pixels->width
-            : room.fonts->WrappedHeight(room.fonts->body, description, room.width);
+        if (!pixels) return fallback.Measure(room);
+        const float h = std::clamp(room.width, 0.f, float(pixels->width)) * pixels->height / pixels->width;
         return {Axis::Fill(), Axis::Content(h)};
     }
     void Paint(const Painter &p) override {
         if (slot->pixels) PaintSource(p, slot->pixels);
-        else if (p.IntersectsClip(rect))
-            p.TextWrapped(description, rect, p.font->body, p.pal->textSecondary, false, true);
+        else {
+            fallback.rect = rect;
+            fallback.Paint(p);
+        }
     }
-    const wchar_t *AccessibleName() const override { return description.c_str(); }
+    const wchar_t *AccessibleName() const override { return fallback.AccessibleName(); }
     int AccessibleType() const override { return UIA_ImageControlTypeId; }
     bool Covers(float, float) const override { return false; }
 
     std::shared_ptr<ImageSlot> slot;
-    std::wstring description;
+    RichLabel fallback;
 };
 
 
@@ -488,7 +494,20 @@ struct MarkdownView : View {
 
     void SetCodeCopyButtonsVisible(bool show) {
         copyButtons_ = show;
-        ApplyCopyButtons(*this);
+        ForCodeBlocks(*this, [show](CodeBlock &block) { block.SetCopyButtonVisible(show); });
+    }
+
+    bool CodeWrap() const { return codeWrap_; }
+    void SetCodeWrap(bool wrap) {
+        codeWrap_ = wrap;
+        ForCodeBlocks(*this, [wrap](CodeBlock &block) { block.SetWrap(wrap); });
+    }
+
+    float CodeLineHeight() const { return codeLineHeight_; }
+    void SetCodeLineHeight(float multiple) {
+        if (!std::isfinite(multiple) || multiple <= 0) return;
+        codeLineHeight_ = multiple;
+        ForCodeBlocks(*this, [multiple](CodeBlock &block) { block.SetLineHeight(multiple); });
     }
 
     // The loader owns scheduling. Complete on the UI thread, synchronously or later.
@@ -524,10 +543,11 @@ struct MarkdownView : View {
     }
 
 private:
-    void ApplyCopyButtons(View &target) {
+    template<class F>
+    static void ForCodeBlocks(View &target, const F &apply) {
         for (const auto &child : target.children) {
-            if (auto *block = dynamic_cast<CodeBlock *>(child.get())) block->SetCopyButtonVisible(copyButtons_);
-            if (auto *alert = dynamic_cast<MarkdownAlert *>(child.get())) ApplyCopyButtons(*alert);
+            if (auto *block = dynamic_cast<CodeBlock *>(child.get())) apply(*block);
+            if (auto *alert = dynamic_cast<MarkdownAlert *>(child.get())) ForCodeBlocks(*alert, apply);
         }
     }
 
@@ -535,12 +555,14 @@ private:
         auto addText = [&](View &parent, std::wstring_view text, TextRole role = TextRole::Body) {
             auto *label = parent.Add(new RichLabel(L"", role));
             label->wrap = true;
+            label->SetLineHeight(detail::markdownLineHeight);
             detail::MarkdownLine line;
             line.Parse(text, math_, images_, requests);
             line.Apply(*label);
             return label;
         };
         std::wstring paragraph;
+        bool hardBreak = false;
         auto flush = [&] {
             if (!paragraph.empty()) addText(target, paragraph);
             paragraph.clear();
@@ -553,7 +575,8 @@ private:
             return line;
         };
         while (!source.empty()) {
-            const auto line = detail::MarkdownTrim(next());
+            const auto original = next();
+            const auto line = detail::MarkdownTrim(original);
             if (line.empty()) { flush(); continue; }
             const auto kind = detail::AlertMarker(line);
             if (&target == this && kind) {
@@ -622,8 +645,11 @@ private:
                 flush();
                 if (auto slot = image.Resolve(images_, requests))
                     target.Add(new detail::MarkdownPicture(std::move(slot), image.Description()));
-                else
-                    target.Add(new Label(image.Description()))->wrap = true;
+                else {
+                    auto *alt = target.Add(new RichLabel(image.Description()));
+                    alt->wrap = true;
+                    alt->SetLineHeight(detail::markdownLineHeight);
+                }
                 continue;
             }
             const auto ch = line.front();
@@ -642,6 +668,8 @@ private:
                 }
                 auto *block = target.Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
                 block->SetCopyButtonVisible(copyButtons_);
+                block->SetWrap(codeWrap_);
+                block->SetLineHeight(codeLineHeight_);
             } else if (line == L"$$" || (line.size() > 4 && line.substr(0, 2) == L"$$" &&
                                           line.substr(line.size() - 2) == L"$$")) {
                 flush();
@@ -660,6 +688,7 @@ private:
                 }
                 auto *label = target.Add(new RichLabel(formula));
                 label->wrap = true;
+                label->SetLineHeight(detail::markdownLineHeight);
                 label->SetAlign(TextAlign::Center);
                 if (formula.size() > 4 && formula.substr(formula.size() - 2) == L"$$") {
                     detail::MarkdownLine display;
@@ -673,8 +702,9 @@ private:
                 flush();
                 addText(target, L"\u2022  " + std::wstring(line.substr(2)));
             } else {
-                if (!paragraph.empty()) paragraph += L' ';
+                if (!paragraph.empty()) paragraph += hardBreak ? L'\n' : L' ';
                 paragraph.append(line);
+                hardBreak = original.size() >= 2 && original.substr(original.size() - 2) == L"  ";
             }
         }
         flush();
@@ -685,7 +715,8 @@ private:
     std::shared_ptr<int> generation_;
     MarkdownMath math_;
     MarkdownImages images_;
-    bool copyButtons_ = false;
+    bool copyButtons_ = false, codeWrap_ = false;
+    float codeLineHeight_ = CodeBlock::defaultLineHeight;
 
 };
 

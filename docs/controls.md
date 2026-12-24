@@ -24,7 +24,7 @@ Callbacks may call `Layout()`, except `Slider::onChange` during a drag (see
 | [TextBox](#textbox) | 32, or `lines` of them | `text` | `onChange(text)`, `onCommit(text)` |
 | [RichLabel](#richlabel) (Windows) | Fits formatted text | `text` | |
 | [MarkdownView](#markdownview) (Windows) | Fits document | Markdown source | |
-| [CodeBlock](#markdownview) (Windows) | Fits wrapped code | Literal text | |
+| [CodeBlock](#markdownview) (Windows) | Fits code and optional scrollbar | Literal text | |
 | [ProgressBar](#progressbar) | any | `value` | |
 | [ProgressRing](#progressring) | any, square | `value` | |
 | [ScrollBar](#scrollbar) | 12 wide | `value` | `onScroll(to, glide)` |
@@ -73,7 +73,7 @@ doc->SetMarkdown(L"## Done\n\n- **Tests** passed\n- See `build.log`");
 The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
 `**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
 (backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
-become spaces. Code blocks preserve indentation and wrap visually. The
+become spaces. Two trailing spaces force a line break. The
 optional fence info string is a caption. HTML, links and syntax
 highlighting are outside this subset.
 
@@ -101,6 +101,29 @@ block shows `text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Code layout and line height
+
+Code blocks preserve the source lines by default. A horizontal scrollbar
+appears only when needed. Drag the thumb, click the track, use horizontal
+wheel input or Shift + wheel, or focus the block and press Left, Right,
+Home or End. Vertical scrolling stays with the page. The header stays
+fixed while code scrolls. Resizing, changing text or enabling wrapping
+clamps the offset to the current range.
+
+```cpp
+doc->SetCodeWrap(true);        // All current and future blocks, including alerts
+doc->SetCodeLineHeight(1.6f);  // Multiple of the mono font size
+block->SetWrap(false);         // An independent CodeBlock
+block->SetLineHeight(1.5f);
+```
+
+MarkdownView uses a default line height of 1.5 times the font size in
+prose and code. Paragraphs of the same size share a nominal baseline
+across Latin and CJK font fallback. Tall glyphs and inline objects such
+as fractions can enlarge the uniform spacing of their paragraph. Plain
+labels keep their native spacing. To opt in on a standalone RichLabel,
+call `SetLineHeight(1.5f)`. Zero restores native line metrics.
 
 ### Tables
 
