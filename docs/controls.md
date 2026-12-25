@@ -74,7 +74,7 @@ The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
 `**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
 (backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
 become spaces. Two trailing spaces force a line break. The
-optional fence info string is a caption. HTML, links and syntax
+optional fence info string is a caption. Links and syntax
 highlighting are outside this subset.
 
 Use the pieces independently when only part of a page needs formatting.
@@ -101,6 +101,44 @@ block shows `text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
 label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Selection and copy
+
+Drag across text, table cells, alerts and fenced code. Shift-click extends the
+selection. Ctrl+A selects the document and Escape clears the selection.
+Ctrl+C supplies Unicode text, an HTML fragment and UTF-8 `text/markdown`.
+The receiving application chooses a format. Tables use tabs in plain text.
+Images are represented by their descriptions and formulas by LaTeX.
+
+Ctrl+Shift+C places Markdown in the plain-text slot. Selecting the whole
+document returns the original source. Partial selections reconstruct common
+inline styles, headings and code fences from rendered text. They can lose
+source details such as image destinations, table alignment and alert markers.
+
+`SelectAll()`, `ClearSelection()`, `SelectedText()`, `SelectedMarkdown()` and
+`CopySelection(bool asMarkdown = false)` are also available on MarkdownView.
+A standalone CodeBlock supports dragging, Ctrl+A and Ctrl+C. Its toolbar
+button always copies the whole literal code, independent of selection.
+
+### HTML subset
+
+Lowercase inline tags `<b>`, `<strong>`, `<i>`, `<em>`, `<s>`, `<del>`,
+`<u>`, `<br>`, `<code>` and `<kbd>` map to native text runs and breaks.
+Decimal and hexadecimal entities and `amp`, `lt`, `gt`, `quot`, `apos` and
+`nbsp` are decoded. Backtick spans and fenced blocks stay literal.
+Attributes must be quoted. No scripting, CSS or browser navigation is provided.
+
+An `<img>` uses its `src` as an image key and `alt` as its description.
+Standalone images also accept a numeric width in DIPs. A standalone
+`<picture>` can supply one dark variant. Both use the same image map and
+loader as Markdown images. Match their aspect ratios for a consistent layout.
+
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" width="862" alt="Settings">
+</picture>
+```
 
 ### Code layout and line height
 

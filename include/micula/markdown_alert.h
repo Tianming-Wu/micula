@@ -1,7 +1,7 @@
 #pragma once
 
 #include "stack_layout.h"
-#include "text.h"
+#include "rich_label.h"
 #include "view.h"
 
 namespace micula {
@@ -49,9 +49,9 @@ private:
         }
     }
 
-    struct Title : Label {
+    struct Title : RichLabel {
         Appearance style;
-        explicit Title(AlertKind kind) : Label(Style(kind).title, TextRole::Strong), style(Style(kind)) {}
+        explicit Title(AlertKind kind) : RichLabel(Style(kind).title, TextRole::Strong), style(Style(kind)) {}
 
         void Paint(const Painter &p) override {
             if (Width(rect) <= 0 || !p.IntersectsClip(rect)) return;
@@ -59,9 +59,15 @@ private:
             auto icon = rect;
             icon.right = (std::min)(icon.right, icon.left + 18);
             p.Text(style.icon, icon, p.font->icon, ink);
-            auto caption = rect;
-            caption.left += 24;
-            if (Width(caption) > 0) p.Text(GetText(), caption, p.font->bodyStrong, ink);
+            if (Width(rect) <= 24) return;
+            auto palette = *p.pal;
+            palette.textPrimary = ink;
+            auto local = p;
+            local.pal = &palette;
+            const auto original = rect;
+            rect.left += 24;
+            RichLabel::Paint(local);
+            rect = original;
         }
     };
 };

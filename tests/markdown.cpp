@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     CHECK(overflow.ScrollOffset() == overflow.ScrollMax());
     place(900);
     CHECK(overflow.ScrollOffset() == 0 && overflow.ScrollMax() == 0);
-    CHECK(Height(overflow.rect) < shortHeight && !overflow.Focusable());
+    CHECK(Height(overflow.rect) < shortHeight && overflow.Focusable());
     overflow.SetWrap(true);
     place(180);
     CHECK(overflow.ScrollMax() == 0 && Height(overflow.rect) > shortHeight);
@@ -108,6 +108,35 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < banner->bytes.size(); i += 4)
         banner->bytes[i] = banner->bytes[i + 1] = 0;
     MarkdownImages images{{L"dot", embedded}, {L"img/banner(1).png", banner}};
+    MarkdownView markup(L"<strong>Bold <em>text</em></strong><br/><kbd>A</kbd> &amp; &#x4e2d;\n"
+                        L"<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"dot\">\n"
+                        L"<img src=\"img/banner(1).png\" width=\"40\" alt=\"Preview\">\n</picture>\n"
+                        L"```cpp\n<b>literal</b>\n```", {}, images);
+    CHECK(markup.children.size() == 3);
+    auto *preview = dynamic_cast<detail::MarkdownPicture *>(markup.children[1].get());
+    CHECK(preview && preview->dark->pixels == embedded && preview->Measure(room).h.size == 20);
+    markup.SelectAll();
+    CHECK(markup.SelectedText() == L"Bold text\nA & \u4e2d\n\nPreview\n\n<b>literal</b>");
+    CHECK(markup.SelectedMarkdown().find(L"<picture>") != std::wstring::npos);
+    markup.SetMarkdown(L"abc **bold**\n\n```cpp\nxyz\n```");
+    CHECK(markup.SelectedText().empty());
+    markup.rect = Rect(20, 30, room.width, markup.Measure(room).h.size);
+    ArrangeSubtree(&markup, fonts);
+    markup.OnPress(20, 36);
+    markup.OnDrag(200, markup.rect.bottom - 17);
+    markup.OnRelease();
+    CHECK(markup.SelectedText() == L"abc bold\n\nxyz");
+    markup.OnPress(200, markup.rect.bottom - 17);
+    markup.OnDrag(20, 36);
+    markup.OnRelease();
+    CHECK(markup.SelectedText() == L"abc bold\n\nxyz");
+    markup.ClearSelection();
+    CHECK(markup.SelectedText().empty());
+    auto html = detail::ClipboardHtml(L"<b>\u4e2d</b>");
+    const auto begin = std::stoul(html.substr(html.find("StartFragment:") + 14, 10));
+    const auto end = std::stoul(html.substr(html.find("EndFragment:") + 12, 10));
+    CHECK(html.substr(begin, end - begin) == detail::SelectionUtf8(L"<b>\u4e2d</b>"));
+
     MarkdownView pics(L"A ![dot](dot) B\n![banner](img/banner(1).png)", {}, images);
     CHECK(pics.children.size() == 2);
     auto *picture = dynamic_cast<ImageView *>(pics.children.back().get());

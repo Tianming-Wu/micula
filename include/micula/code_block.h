@@ -3,6 +3,7 @@
 #include "button.h"
 #include "custom_layout.h"
 #include "text.h"
+#include "text_selection.h"
 
 namespace micula {
 
@@ -67,13 +68,40 @@ struct CodeBlock : Label {
         Invalidate();
     }
 
-    bool Covers(float x, float y) const override {
-        if (copy_ && Inside(copy_->VisualBounds(), x - rect.left, y - rect.top)) return true;
-        return maximum_ > 0 && Inside(rect, x, y) && y >= rect.top + HeaderHeight();
+    // HitOffset takes coordinates relative to the outer top-left corner.
+    size_t HitOffset(const Fonts &fonts, float x, float y) const {
+        auto &body = Body(fonts, BodyWidth(Width(rect)));
+        return detail::TextHit(body.layout.Get(), x - pad + offset_, y - HeaderHeight() - pad, GetText().size());
     }
-    bool Focusable() const override { return maximum_ > 0; }
-    bool Dragging() const override { return dragging_; }
-    bool TracksPointer() const override { return dragging_; }
+    void SetSelection(size_t first, size_t last) {
+        const auto size = GetText().size();
+        selection_ = {(std::min)(first, size), (std::min)(last, size)};
+        Invalidate();
+    }
+    void SelectAll() { SetSelection(0, GetText().size()); }
+    std::wstring SelectedText() const {
+        const auto &s = GetText();
+        const auto at = (std::min)(selection_.First(), s.size());
+        return s.substr(at, selection_.Last() - at);
+    }
+    bool CopySelection() const {
+        const auto text = SelectedText();
+        return surface() && detail::CopyFormatted(surface()->hwnd, text,
+            L"<pre><code>" + detail::EscapeHtml(text) + L"</code></pre>");
+    }
+
+    bool ControlHit(float x, float y) const {
+        return (copy_ && Inside(copy_->VisualBounds(), x - rect.left, y - rect.top)) ||
+               (maximum_ > 0 && Inside(Track(), x, y));
+    }
+    bool Covers(float x, float y) const override {
+        return ControlHit(x, y) || (Inside(rect, x, y) && y >= rect.top + HeaderHeight());
+    }
+    bool Focusable() const override { return true; }
+    bool TextCursor() const override { return !ControlHit(Cursor().x, Cursor().y); }
+    bool Dragging() const override { return dragging_ || selecting_; }
+    bool TracksPointer() const override { return Dragging(); }
+    void OnBlur() override { selecting_ = false; SetSelection(0, 0); }
 
     bool OnHorizontalWheel(float, float, float notches) override {
         if (maximum_ <= 0 || !notches) return false;
@@ -85,6 +113,11 @@ struct CodeBlock : Label {
         return (GetKeyState(VK_SHIFT) & 0x8000) && OnHorizontalWheel(x, y, -notches);
     }
     bool OnKey(WPARAM key) override {
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            if (key == 'A') { SelectAll(); return true; }
+            if (key == 'C') return CopySelection();
+        }
+        if (key == VK_ESCAPE && !selection_.Empty()) { SetSelection(0, 0); return true; }
         if (maximum_ <= 0) return false;
         switch (key) {
         case VK_LEFT:  ScrollTo(offset_ - 24); break;
@@ -96,7 +129,13 @@ struct CodeBlock : Label {
         return true;
     }
     void OnPress(float x, float y) override {
-        if (maximum_ <= 0 || !Inside(Track(), x, y)) return;
+        if (maximum_ <= 0 || !Inside(Track(), x, y)) {
+            if (surface() && surface()->capturing == Surface::Hand::Finger) return;
+            selecting_ = true;
+            const auto at = HitOffset(surface() ? surface()->fonts : CurrentFonts(), x - rect.left, y - rect.top);
+            SetSelection((GetKeyState(VK_SHIFT) & 0x8000) ? selection_.anchor : at, at);
+            return;
+        }
         const auto thumb = Thumb();
         if (x < thumb.left) ScrollTo(offset_ - Width(Track()));
         else if (x > thumb.right) ScrollTo(offset_ + Width(Track()));
@@ -106,12 +145,22 @@ struct CodeBlock : Label {
             dragOffset_ = offset_;
         }
     }
-    void OnDrag(float x, float) override {
+    void OnDrag(float x, float y) override {
+        if (selecting_) {
+            FollowSelection(x - rect.left);
+            SetSelection(selection_.anchor, HitOffset(surface() ? surface()->fonts : CurrentFonts(),
+                                                      x - rect.left, y - rect.top));
+            return;
+        }
         const float travel = Width(Track()) - Width(Thumb());
         if (dragging_ && travel > 0) ScrollTo(dragOffset_ + (x - dragX_) * maximum_ / travel);
     }
-    void OnRelease() override { dragging_ = false; }
-    void OnPressCanceled() override { dragging_ = false; }
+    void FollowSelection(float x) {
+        if (x < pad) ScrollTo(offset_ + x - pad);
+        if (x > Width(rect) - pad) ScrollTo(offset_ + x - Width(rect) + pad);
+    }
+    void OnRelease() override { dragging_ = selecting_ = false; }
+    void OnPressCanceled() override { OnRelease(); }
 
     micula::Want Measure(const Room &room) const override {
         const float width = BodyWidth(room.width);
@@ -144,6 +193,7 @@ struct CodeBlock : Label {
                           rect.bottom - pad - (maximum_ > 0 ? trackHeight : 0)};
         if (body.layout && Width(inner) > 0 && Height(inner) > 0) {
             p.PushClip(inner);
+            selection_.Paint(p, body.layout.Get(), Point(inner.left - offset_, inner.top));
             p.rt->DrawTextLayout(Point(inner.left - offset_, inner.top), body.layout.Get(),
                                  p.Brush(p.pal->textPrimary));
             p.PopClip();
@@ -168,7 +218,8 @@ private:
     static constexpr float trackHeight = 14;
     float lineHeight_ = defaultLineHeight;
     float offset_ = 0, maximum_ = 0, dragX_ = 0, dragOffset_ = 0;
-    bool dragging_ = false;
+    bool dragging_ = false, selecting_ = false;
+    detail::TextSelection selection_;
 
     static float BodyWidth(float width) { return (std::max)(1.f, width - 2 * pad); }
     RectF Track() const {

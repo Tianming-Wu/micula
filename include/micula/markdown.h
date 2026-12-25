@@ -102,11 +102,133 @@ inline bool ValidPixels(const std::shared_ptr<const ImagePixels> &p) {
     return p && p->width && p->height && p->bytes.size() / (std::uint64_t(p->width) * 4) >= p->height;
 }
 
+// Only a small set of tags has rendering semantics. Attribute values are
+// data for the image resolver, never instructions to navigate or execute.
+struct HtmlTag {
+    std::wstring_view name, alt, src, media, srcset, width;
+    size_t size = 0;
+    bool closing = false;
+
+    static HtmlTag Read(std::wstring_view input) {
+        if (input.size() < 3 || input.front() != L'<') return {};
+        HtmlTag tag;
+        size_t i = 1;
+        if (input[i] == L'/') { tag.closing = true; ++i; }
+        auto word = [&]() {
+            const auto start = i;
+            while (i < input.size() && ((input[i] >= L'a' && input[i] <= L'z') || input[i] == L'-')) ++i;
+            return input.substr(start, i - start);
+        };
+        auto spaces = [&] { while (i < input.size() && iswspace(input[i])) ++i; };
+        tag.name = word();
+        if (tag.name.empty()) return {};
+        for (;;) {
+            spaces();
+            if (input.substr(i, 2) == L"/>") ++i;
+            if (i >= input.size()) return {};
+            if (input[i] == L'>') { tag.size = i + 1; return tag; }
+            const auto key = word();
+            if (key.empty()) return {};
+            spaces();
+            if (i >= input.size() || input[i++] != L'=') return {};
+            spaces();
+            if (i >= input.size() || (input[i] != L'"' && input[i] != L'\'')) return {};
+            const wchar_t quote = input[i++];
+            const auto end = input.find(quote, i);
+            if (end == input.npos) return {};
+            const auto value = input.substr(i, end - i);
+            i = end + 1;
+            if (key == L"src") tag.src = value;
+            if (key == L"alt") tag.alt = value;
+            if (key == L"media") tag.media = value;
+            if (key == L"srcset") tag.srcset = value;
+            if (key == L"width") tag.width = value;
+        }
+    }
+
+    float WidthHint() const {
+        float n = 0;
+        for (auto ch : width) {
+            if (ch < L'0' || ch > L'9' || n > 100000) return 0;
+            n = n * 10 + float(ch - L'0');
+        }
+        return n;
+    }
+};
+
+inline void AppendDecoded(std::wstring &out, std::wstring_view s) {
+    while (!s.empty()) {
+        auto amp = s.find(L'&');
+        out.append(s.substr(0, amp));
+        if (amp == s.npos) break;
+        s.remove_prefix(amp + 1);
+        const auto end = s.substr(0, 12).find(L';');
+        if (end == s.npos) { out += L'&'; continue; }
+        auto entity = s.substr(0, end);
+        unsigned cp = 0;
+        if (entity == L"amp") cp = '&';
+        else if (entity == L"lt") cp = '<';
+        else if (entity == L"gt") cp = '>';
+        else if (entity == L"quot") cp = '"';
+        else if (entity == L"apos") cp = 39;
+        else if (entity == L"nbsp") cp = 160;
+        else if (!entity.empty() && entity.front() == L'#') {
+            entity.remove_prefix(1);
+            const bool hex = !entity.empty() && (entity.front() == L'x' || entity.front() == L'X');
+            if (hex) entity.remove_prefix(1);
+            for (auto ch : entity) {
+                unsigned d = ch >= '0' && ch <= '9' ? ch - '0' :
+                    hex && ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 :
+                    hex && ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : 16;
+                if (d == 16) { cp = 0; break; }
+                cp = cp * (hex ? 16 : 10) + d;
+                if (cp > 0x10ffff) break;
+            }
+        }
+        if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { out += L'&'; continue; }
+        if (cp < 0x10000) out += wchar_t(cp);
+        else {
+            cp -= 0x10000;
+            out += wchar_t(0xd800 + (cp >> 10));
+            out += wchar_t(0xdc00 + (cp & 1023));
+        }
+        s.remove_prefix(end + 1);
+    }
+}
+
+
+// A complete picture on its own line(s), with one fallback and optional
+// dark-mode source. Do not consume the following paragraph if it is malformed.
+struct PictureTags {
+    HtmlTag image;
+    std::wstring_view dark;
+
+    bool Read(std::wstring_view s) {
+        while (!s.empty()) {
+            if (iswspace(s.front())) { s.remove_prefix(1); continue; }
+            auto tag = HtmlTag::Read(s);
+            if (!tag.size || tag.closing) return false;
+            if (tag.name == L"img") image = tag;
+            else if (tag.name == L"source") {
+                if (tag.media == L"(prefers-color-scheme: dark)") dark = tag.srcset;
+            } else return false;
+            s.remove_prefix(tag.size);
+        }
+        return !image.src.empty();
+    }
+};
+
+
 struct MarkdownImage {
     std::wstring_view alt, key;
     size_t length = 0;
 
     static MarkdownImage Read(std::wstring_view s) {
+        if (!s.empty() && s.front() == L'<') {
+            const auto tag = HtmlTag::Read(s);
+            if (tag.name == L"img" && !tag.closing && !tag.src.empty()) return {tag.alt, tag.src, tag.size};
+            return {};
+        }
         if (s.substr(0, 2) != L"![") return {};
         const size_t close = s.find(L']', 2);
         if (close == s.npos || s.substr(close, 2) != L"](") return {};
@@ -147,23 +269,28 @@ struct MarkdownPicture : ImageView {
     }
 
     micula::Want Measure(const Room &room) const override {
-        const auto &pixels = slot->pixels;
+        const auto pixels = slot->pixels ? slot->pixels : dark ? dark->pixels : nullptr;
         if (!pixels) return fallback.Measure(room);
-        const float h = std::clamp(room.width, 0.f, float(pixels->width)) * pixels->height / pixels->width;
+        const float limit = widthHint > 0 ? widthHint : float(pixels->width);
+        const float h = std::clamp(room.width, 0.f, limit) * pixels->height / pixels->width;
         return {Axis::Fill(), Axis::Content(h)};
     }
     void Paint(const Painter &p) override {
-        if (slot->pixels) PaintSource(p, slot->pixels);
+        if (dark && dark->pixels && (p.pal->dark || !slot->pixels)) PaintSource(p, dark->pixels);
+        else if (slot->pixels) PaintSource(p, slot->pixels);
         else {
             fallback.rect = rect;
             fallback.Paint(p);
         }
+        if (selected) p.Fill(rect, Fade(p.pal->accent, .25f));
     }
     const wchar_t *AccessibleName() const override { return fallback.AccessibleName(); }
     int AccessibleType() const override { return UIA_ImageControlTypeId; }
     bool Covers(float, float) const override { return false; }
 
-    std::shared_ptr<ImageSlot> slot;
+    bool selected = false;
+    float widthHint = 0;
+    std::shared_ptr<ImageSlot> slot, dark;
     RichLabel fallback;
 };
 
@@ -242,6 +369,10 @@ struct MarkdownTable : View {
     }
 
     void EndRow() { ends_.push_back(children.size()); }
+    bool Covers(float, float) const override { return false; }
+    size_t RowOf(size_t index) const {
+        return size_t(std::upper_bound(ends_.begin(), ends_.end(), index) - ends_.begin());
+    }
 
     micula::Want Measure(const Room &room) const override {
         return {Axis::Fill(), Axis::Content(ArrangeCells(room, false))};
@@ -369,6 +500,44 @@ struct MarkdownLine {
         std::vector<size_t> open;
         while (!s.empty()) {
             const wchar_t ch = s.front();
+            if (ch == L'<') {
+                auto tag = HtmlTag::Read(s);
+                const auto name = tag.name;
+                if (name == L"br" && !tag.closing) {
+                    tokens.push_back({L"\n", 0});
+                    s.remove_prefix(tag.size);
+                    continue;
+                }
+                if (name == L"img" && !tag.closing && !tag.src.empty()) {
+                    tokens.push_back({s.substr(0, tag.size), L'!'});
+                    s.remove_prefix(tag.size);
+                    continue;
+                }
+                if ((name == L"code" || name == L"kbd") && !tag.closing) {
+                    const auto close = name == L"code" ? L"</code>" : L"</kbd>";
+                    const auto end = s.find(close, tag.size);
+                    if (end != s.npos) {
+                        tokens.push_back({s.substr(tag.size, end - tag.size), L'K'});
+                        s.remove_prefix(end + wcslen(close));
+                        continue;
+                    }
+                }
+                if (name == L"b" || name == L"strong" || name == L"i" || name == L"em" ||
+                    name == L"s" || name == L"del" || name == L"u") {
+                    Token token{s.substr(0, tag.size), L'<'};
+                    if (!tag.closing) open.push_back(tokens.size());
+                    else if (!open.empty() && tokens[open.back()].kind == L'<' &&
+                             HtmlTag::Read(tokens[open.back()].value).name == name) {
+                        token.pair = open.back();
+                        tokens[open.back()].pair = tokens.size();
+                        open.pop_back();
+                    }
+                    tokens.push_back(token);
+                    s.remove_prefix(tag.size);
+                    continue;
+                }
+            }
+
             if (ch == L'!') {
                 const auto image = MarkdownImage::Read(s);
                 if (image.length) {
@@ -417,7 +586,7 @@ struct MarkdownLine {
                 s.remove_prefix(n);
                 continue;
             }
-            size_t n = s.find_first_of(L"\\`$*~!", 1);
+            size_t n = s.find_first_of(L"\\`$*~!<", 1);
             if (n == s.npos) n = s.size();
             tokens.push_back({s.substr(0, n), 0});
             s.remove_prefix(n);
@@ -432,6 +601,9 @@ struct MarkdownLine {
                     code = code.substr(1, code.size() - 2);
                 runs.push_back(Run::Code(text.size(), code.size()));
                 text.append(code);
+            } else if (t.kind == L'K') {
+                AppendDecoded(text, t.value);
+                runs.push_back(Run::Code(t.offset, text.size() - t.offset));
             } else if (t.kind == L'!') {
                 const auto image = MarkdownImage::Read(t.value);
                 const auto description = image.Description();
@@ -450,14 +622,22 @@ struct MarkdownLine {
             } else if (t.kind == L'$') {
                 Formula(t.value, MarkdownPrefix(t.value, t.kind), math);
             } else if (t.pair == s.npos) {
-                text.append(t.value);
+                AppendDecoded(text, t.value);
             } else if (t.pair < i) {
                 Run r;
                 r.at = tokens[t.pair].offset;
                 r.len = text.size() - r.at;
-                r.strike = t.kind == L'~';
-                r.bold = !r.strike && t.value.size() >= 2;
-                r.italic = !r.strike && t.value.size() != 2;
+                if (t.kind == L'<') {
+                    const auto name = HtmlTag::Read(t.value).name;
+                    r.bold = name == L"b" || name == L"strong";
+                    r.italic = name == L"i" || name == L"em";
+                    r.strike = name == L"del" || name == L"s";
+                    r.underline = name == L"u";
+                } else {
+                    r.strike = t.kind == L'~';
+                    r.bold = !r.strike && t.value.size() >= 2;
+                    r.italic = !r.strike && t.value.size() != 2;
+                }
                 runs.push_back(r);
             }
         }
@@ -479,6 +659,192 @@ inline void SetMarkdownInline(RichLabel &label, std::wstring_view source, const 
     line.Apply(label);
 }
 
+namespace detail {
+
+// Text drags belong to the document. Only the code toolbar and scrollbar
+// take their own capture, even when the block lives inside an alert.
+struct DocumentCode : CodeBlock {
+    using CodeBlock::CodeBlock;
+    bool Covers(float x, float y) const override { return ControlHit(x, y); }
+    bool Focusable() const override { return ScrollMax() > 0; }
+};
+
+struct DocumentAlert : MarkdownAlert {
+    using MarkdownAlert::MarkdownAlert;
+    bool Covers(float x, float y) const override {
+        for (const auto &child : children)
+            if (child->visible && child->Covers(x - rect.left, y - rect.top)) return true;
+        return false;
+    }
+};
+
+struct DocumentLabel : RichLabel {
+    using RichLabel::RichLabel;
+    size_t heading = 0;
+};
+
+struct DocumentPart {
+    RectF box;
+    RichLabel *label = nullptr;
+    CodeBlock *code = nullptr;
+    MarkdownPicture *picture = nullptr;
+    MarkdownTable *table = nullptr;
+    MarkdownAlert *alert = nullptr;
+    size_t row = 0;
+
+    const std::wstring &Text() const {
+        return label ? label->GetText() : code ? code->GetText() : picture->fallback.GetText();
+    }
+
+    void Select(size_t a, size_t b) const {
+        if (label) label->SetSelection(a, b);
+        else if (code) code->SetSelection(a, b);
+        else picture->selected = a != b;
+    }
+
+    size_t Hit(const Fonts &fonts, float x, float y) const {
+        if (y < box.top) return 0;
+        if (y >= box.bottom) return Text().size();
+        x -= box.left;
+        y -= box.top;
+        if (code) return code->HitOffset(fonts, x, y);
+        if (label) return label->HitOffset(fonts, x, y);
+        return x > Width(box) / 2 ? Text().size() : 0;
+    }
+};
+
+inline void DocumentParts(const Widget &parent, PointF origin, std::vector<DocumentPart> &out,
+                          MarkdownTable *table = nullptr, MarkdownAlert *alert = nullptr) {
+    for (size_t i = 0; i < parent.children.size(); ++i) {
+        auto *w = parent.children[i].get();
+        if (!w->visible) continue;
+        const auto r = w->VisualBounds();
+        const auto pos = Point(origin.x + r.left, origin.y + r.top);
+        if (auto *grid = dynamic_cast<MarkdownTable *>(w)) {
+            DocumentParts(*grid, pos, out, grid, alert);
+        } else if (auto *note = dynamic_cast<MarkdownAlert *>(w)) {
+            DocumentParts(*note, pos, out, nullptr, note);
+        } else {
+            DocumentPart part{Rect(pos.x, pos.y, Width(r), Height(r))};
+            part.code = dynamic_cast<CodeBlock *>(w);
+            part.label = dynamic_cast<RichLabel *>(w);
+            part.picture = dynamic_cast<MarkdownPicture *>(w);
+            if (!part.code && !part.label && !part.picture) continue;
+            part.table = table;
+            part.alert = alert;
+            if (alert && w == alert->children.front().get()) part.box.left += 24;
+            if (table) part.row = table->RowOf(i);
+            out.push_back(part);
+        }
+    }
+}
+
+struct SelectedContent {
+    std::wstring text, html, markdown;
+};
+
+// Close runs at the selection boundaries as well as their actual ends.
+// Sorting outer spans first keeps nested bold/italic/code tags balanced.
+inline void AppendRuns(SelectedContent &out, const RichLabel &label, size_t first, size_t last) {
+    struct Span { size_t start, end; std::wstring tag, marker; };
+    std::vector<Span> spans;
+    for (auto &r : label.Runs()) {
+        const auto a = (std::max)(first, r.at), b = (std::min)(last, r.at + r.len);
+        if (a >= b) continue;
+        if (r.bold) spans.push_back({a,b,L"strong",L"**"});
+        if (r.italic) spans.push_back({a,b,L"em",L"*"});
+        if (r.underline) spans.push_back({a,b,L"u",L""});
+        if (r.strike) spans.push_back({a,b,L"del",L"~~"});
+        if (r.code) spans.push_back({a,b,L"code",L"`"});
+    }
+    std::stable_sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) {
+        return a.start == b.start ? a.end > b.end : a.start < b.start;
+    });
+    std::vector<const Span *> open;
+    size_t start = first;
+    auto emit = [&](size_t end) {
+        auto t = std::wstring_view(label.GetText()).substr(start, end - start);
+        out.html += EscapeHtml(t, true);
+        out.markdown += t;
+        start = end;
+    };
+    auto close = [&] {
+        const auto &span = *open.back();
+        emit(span.end);
+        out.html += L"</" + span.tag + L">";
+        out.markdown += span.marker;
+        open.pop_back();
+    };
+    for (const auto &span : spans) {
+        while (!open.empty() && open.back()->end <= span.start) close();
+        emit(span.start);
+        out.html += L"<" + span.tag + L">";
+        out.markdown += span.marker;
+        open.push_back(&span);
+    }
+    while (!open.empty()) close();
+    emit(last);
+}
+
+using DocumentPosition = std::pair<size_t, size_t>;
+
+inline SelectedContent FormatSelection(const std::vector<DocumentPart> &parts, DocumentPosition a,
+                                       DocumentPosition b, const std::wstring &source) {
+    SelectedContent out;
+    if (b < a) std::swap(a, b);
+    if (a == b || b.first >= parts.size()) return out;
+    for (size_t i = a.first; i <= b.first; ++i) {
+        const auto &part = parts[i];
+        const auto &s = part.Text();
+        const size_t first = i == a.first ? (std::min)(s.size(), a.second) : 0;
+        const size_t last = i == b.first ? (std::min)(s.size(), b.second) : s.size();
+        const auto t = std::wstring_view(s).substr(first, last - first);
+        const auto *prev = i == a.first ? nullptr : &parts[i - 1];
+        const auto *next = i == b.first ? nullptr : &parts[i + 1];
+        const bool sameGrid = prev && part.table && prev->table == part.table;
+        const bool sameRow = sameGrid && prev->row == part.row;
+        if (prev) {
+            out.text += sameRow ? L"\t" : sameGrid ? L"\n" : L"\n\n";
+            out.markdown += sameRow ? L" | " : sameGrid ? L"\n" : L"\n\n";
+        }
+        out.text += t;
+        if (part.alert && (!prev || prev->alert != part.alert)) out.html += L"<blockquote>";
+        if (part.table && !sameGrid) out.html += L"<table>";
+        if (part.table && !sameRow) out.html += L"<tr>";
+        if (part.code) {
+            out.html += L"<pre><code>" + EscapeHtml(t) + L"</code></pre>";
+            std::wstring fence = L"```";
+            while (t.find(fence) != t.npos) fence += L'`';
+            out.markdown += fence + part.code->LanguageTag() + L"\n";
+            out.markdown += t;
+            out.markdown += L"\n" + fence;
+        } else {
+            auto *line = dynamic_cast<DocumentLabel *>(part.label);
+            std::wstring tag = L"p";
+            if (part.table) tag = part.row ? L"td" : L"th";
+            else if (line && line->heading) {
+                tag = L"h" + std::to_wstring(line->heading);
+                out.markdown += std::wstring(line->heading, L'#') + L" ";
+            }
+            out.html += L"<" + tag + L">";
+            if (part.label) AppendRuns(out, *part.label, first, last);
+            else { out.html += EscapeHtml(t); out.markdown += t; }
+            out.html += L"</" + tag + L">";
+        }
+        if (part.table) {
+            if (!next || next->table != part.table || next->row != part.row) out.html += L"</tr>";
+            if (!next || next->table != part.table) out.html += L"</table>";
+        }
+        if (part.alert && (!next || next->alert != part.alert)) out.html += L"</blockquote>";
+    }
+    if (a.first == 0 && a.second == 0 && b.first + 1 == parts.size() && b.second == parts.back().Text().size())
+        out.markdown = source;
+    return out;
+}
+
+} // namespace detail
+
+
 // A content-sized column. The host decides whether it scrolls with other controls.
 struct MarkdownView : View {
     explicit MarkdownView(std::wstring_view source = {}, MarkdownMath math = {}, MarkdownImages images = {})
@@ -489,6 +855,131 @@ struct MarkdownView : View {
         SetLayout(stack);
         SetMarkdown(source);
     }
+
+    bool Focusable() const override { return true; }
+    bool TextCursor() const override { return true; }
+    bool Dragging() const override { return selecting_; }
+    bool TracksPointer() const override { return selecting_; }
+
+    void ClearSelection() {
+        if (anchor_ != end_) UpdateSelection(Parts(), {}, {});
+        anchor_ = end_ = {};
+    }
+    void SelectAll() {
+        const auto parts = Parts();
+        if (!parts.empty()) UpdateSelection(parts, {}, {parts.size() - 1, parts.back().Text().size()});
+    }
+    std::wstring SelectedText() const { return Selection().text; }
+    std::wstring SelectedMarkdown() const { return Selection().markdown; }
+    bool CopySelection(bool asMarkdown = false) const {
+        if (!surface()) return false;
+        const auto data = Selection();
+        if (asMarkdown) return detail::CopyFormatted(surface()->hwnd, data.markdown, {}, data.markdown);
+        return detail::CopyFormatted(surface()->hwnd, data.text, data.html, data.markdown);
+    }
+
+    void OnPress(float x, float y, MouseButton button) override {
+        if (button == MouseButton::Left) OnPress(x, y);
+    }
+    void OnPress(float x, float y) override {
+        if (surface() && surface()->capturing == Surface::Hand::Finger) return;
+        selecting_ = true;
+        const auto parts = Parts();
+        const auto at = Position(parts, x, y, false);
+        UpdateSelection(parts, (GetKeyState(VK_SHIFT) & 0x8000) ? anchor_ : at, at);
+    }
+    void OnDrag(float x, float y) override {
+        if (!selecting_) return;
+        const auto parts = Parts();
+        UpdateSelection(parts, anchor_, Position(parts, x, y, true));
+        if (!surface()) return;
+        const auto area = VisibleArea();
+        if (y < area.top || y > area.bottom) {
+            if (!autoScroll_.Running()) autoScroll_.Start(surface(), 32, [this] {
+                const auto p = Cursor();
+                const auto area = VisibleArea();
+                const float dy = p.y - std::clamp(p.y, area.top, area.bottom);
+                if (!dy) { autoScroll_.Stop(); return; }
+                for (auto *w = parent; w; w = w->parent)
+                    if (w->DragScroll(std::clamp(dy, -40.f, 40.f))) break;
+                const auto cursor = Cursor();
+                const auto parts = Parts();
+                UpdateSelection(parts, anchor_, Position(parts, cursor.x, cursor.y, false));
+            });
+        } else autoScroll_.Stop();
+    }
+    void OnRelease() override { selecting_ = false; autoScroll_.Stop(); }
+    void OnPressCanceled() override { OnRelease(); }
+    void OnBlur() override { OnRelease(); ClearSelection(); }
+    bool OnKey(WPARAM key) override {
+        if (GetKeyState(VK_CONTROL) & 0x8000) {
+            if (key == 'A') { SelectAll(); return true; }
+            if (key == 'C') return CopySelection((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        }
+        if (key == VK_ESCAPE && anchor_ != end_) { ClearSelection(); return true; }
+        const auto parts = Parts();
+        if (end_.first >= parts.size()) return false;
+        auto *code = parts[end_.first].code;
+        return code && code->OnKey(key);
+    }
+    bool OnHorizontalWheel(float x, float y, float notches) override {
+        for (const auto &part : Parts())
+            if (part.code && Inside(part.box, x, y)) return part.code->OnHorizontalWheel(x, y, notches);
+        return false;
+    }
+    bool OnWheel(float x, float y, float notches) override {
+        return (GetKeyState(VK_SHIFT) & 0x8000) && OnHorizontalWheel(x, y, -notches);
+    }
+
+private:
+    using PositionInText = detail::DocumentPosition;
+    using PartList = std::vector<detail::DocumentPart>;
+    PositionInText anchor_{}, end_{};
+    bool selecting_ = false;
+    Timer autoScroll_;
+
+    PartList Parts() const {
+        PartList parts;
+        detail::DocumentParts(*this, Point(rect.left, rect.top), parts);
+        return parts;
+    }
+    detail::SelectedContent Selection() const {
+        return detail::FormatSelection(Parts(), anchor_, end_, source_);
+    }
+    PositionInText Position(const PartList &parts, float x, float y, bool drag) const {
+        if (parts.empty()) return {};
+        size_t nearest = 0;
+        float best = (std::numeric_limits<float>::max)();
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto &r = parts[i].box;
+            const float dx = (std::max)({0.f, r.left - x, x - r.right});
+            const float dy = (std::max)({0.f, r.top - y, y - r.bottom});
+            const float distance = dx * dx + dy * dy;
+            if (distance < best) { best = distance; nearest = i; }
+            if (best == 0) break;
+        }
+        const auto &part = parts[nearest];
+        if (drag && part.code && nearest == anchor_.first)
+            part.code->FollowSelection(x - part.box.left);
+        const auto &fonts = surface() ? surface()->fonts : CurrentFonts();
+        return {nearest, part.Hit(fonts, x, y)};
+    }
+    void UpdateSelection(const PartList &parts, PositionInText anchor, PositionInText end) {
+        if (anchor == anchor_ && end == end_) return;
+        const auto a = (std::min)(anchor, end), b = (std::max)(anchor, end);
+        const auto first = (std::min)({a.first, anchor_.first, end_.first});
+        const auto last = (std::max)({b.first, anchor_.first, end_.first});
+        for (size_t i = first; i <= last && i < parts.size(); ++i) {
+            if (i < a.first || i > b.first) parts[i].Select(0, 0);
+            else parts[i].Select(i == a.first ? a.second : 0,
+                                 i == b.first ? b.second : parts[i].Text().size());
+        }
+        anchor_ = anchor;
+        end_ = end;
+        Invalidate();
+    }
+
+public:
 
     bool CodeCopyButtonsVisible() const { return copyButtons_; }
 
@@ -517,6 +1008,8 @@ struct MarkdownView : View {
     }
 
     void SetMarkdown(std::wstring_view source) {
+        OnRelease();
+        anchor_ = end_ = {};
         source_ = std::wstring(source);
         generation_ = std::make_shared<int>(0);
         const auto oldCount = children.size();
@@ -553,7 +1046,7 @@ private:
 
     void Append(View &target, std::wstring_view source, detail::ImageRequests *requests) {
         auto addText = [&](View &parent, std::wstring_view text, TextRole role = TextRole::Body) {
-            auto *label = parent.Add(new RichLabel(L"", role));
+            auto *label = parent.Add(new detail::DocumentLabel(L"", role));
             label->wrap = true;
             label->SetLineHeight(detail::markdownLineHeight);
             detail::MarkdownLine line;
@@ -575,6 +1068,7 @@ private:
             return line;
         };
         while (!source.empty()) {
+            const auto remaining = source;
             const auto original = next();
             const auto line = detail::MarkdownTrim(original);
             if (line.empty()) { flush(); continue; }
@@ -608,7 +1102,7 @@ private:
                     body.append(quoted);
                     body += L'\n';
                 }
-                Append(*target.Add(new MarkdownAlert(*kind)), body, requests);
+                Append(*target.Add(new detail::DocumentAlert(*kind)), body, requests);
                 continue;
             }
             if (line.find(L'|') != line.npos && !source.empty() &&
@@ -640,12 +1134,27 @@ private:
                 }
                 source = before;
             }
-            const auto image = detail::MarkdownImage::Read(line);
+            auto image = detail::MarkdownImage::Read(line);
+            detail::PictureTags picture;
+            if (line.substr(0, 9) == L"<picture>") {
+                const auto rest = remaining.substr(size_t(line.data() - remaining.data()));
+                const auto end = rest.find(L"</picture>");
+                if (end != rest.npos && picture.Read(rest.substr(9, end - 9))) {
+                    source = rest.substr(end + 10);
+                    image = {picture.image.alt, picture.image.src, line.size()};
+                }
+            }
             if (image.length == line.size()) {
                 flush();
-                if (auto slot = image.Resolve(images_, requests))
-                    target.Add(new detail::MarkdownPicture(std::move(slot), image.Description()));
-                else {
+                auto slot = image.Resolve(images_, requests);
+                std::shared_ptr<detail::ImageSlot> dark;
+                if (!picture.dark.empty())
+                    dark = detail::MarkdownImage{{}, picture.dark}.Resolve(images_, requests);
+                if (slot || dark) {
+                    auto *view = target.Add(new detail::MarkdownPicture(slot ? slot : dark, image.Description()));
+                    view->dark = std::move(dark);
+                    view->widthHint = (picture.image.size ? picture.image : detail::HtmlTag::Read(line)).WidthHint();
+                } else {
                     auto *alt = target.Add(new RichLabel(image.Description()));
                     alt->wrap = true;
                     alt->SetLineHeight(detail::markdownLineHeight);
@@ -666,7 +1175,7 @@ private:
                     code.append(raw);
                     first = false;
                 }
-                auto *block = target.Add(new CodeBlock(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
+                auto *block = target.Add(new detail::DocumentCode(std::move(code), std::wstring(detail::MarkdownTrim(line.substr(n)))));
                 block->SetCopyButtonVisible(copyButtons_);
                 block->SetWrap(codeWrap_);
                 block->SetLineHeight(codeLineHeight_);
@@ -697,7 +1206,7 @@ private:
                 }
             } else if (ch == L'#' && n <= 6 && n < line.size() && line[n] == L' ') {
                 flush();
-                addText(target, detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong);
+                addText(target, detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong)->heading = n;
             } else if ((ch == L'-' || ch == L'+' || ch == L'*') && line.size() > 2 && line[1] == L' ') {
                 flush();
                 addText(target, L"\u2022  " + std::wstring(line.substr(2)));

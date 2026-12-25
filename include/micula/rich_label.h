@@ -2,6 +2,7 @@
 
 #include "text.h"
 #include "text_run.h"
+#include "text_selection.h"
 
 #include <dwrite_1.h>
 #include <vector>
@@ -44,6 +45,19 @@ struct RichLabel : Label {
         Invalidate();
     }
 
+    const std::vector<Run> &Runs() const { return runs_; }
+
+    size_t HitOffset(const Fonts &fonts, float x, float y) const {
+        const auto layout = MakeLayout(fonts, Width(rect), Height(rect));
+        return detail::TextHit(layout.Get(), x, y, GetText().size());
+    }
+
+    void SetSelection(size_t first, size_t last) {
+        const auto size = GetText().size();
+        selection_ = {(std::min)(first, size), (std::min)(last, size)};
+        Invalidate();
+    }
+
     float NaturalWidth(const Fonts &fonts) const {
         if (!runs_.empty() || !objects_.empty()) {
             const auto layout = MakeLayout(fonts, 100000.f, 100000.f);
@@ -65,7 +79,7 @@ struct RichLabel : Label {
     }
 
     void Paint(const Painter &p) override {
-        if (runs_.empty() && objects_.empty() && !lineHeight_) {
+        if (runs_.empty() && objects_.empty() && !lineHeight_ && selection_.Empty()) {
             Label::Paint(p);
             return;
         }
@@ -99,11 +113,13 @@ struct RichLabel : Label {
                     p.FillRound(Rect(b.left, b.top, b.width, b.height), 3, p.pal->subtlePressed);
             }
         }
+        selection_.Paint(p, layout.Get(), Point(rect.left, rect.top));
         p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg));
         p.rt->PopAxisAlignedClip();
     }
 
 private:
+    detail::TextSelection selection_;
     float lineHeight_ = 0;
     std::vector<Run> runs_;
     std::vector<Inline> objects_;
