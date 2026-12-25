@@ -52,6 +52,16 @@ struct RichLabel : Label {
         return detail::TextHit(layout.Get(), x, y, GetText().size());
     }
 
+    // Unlike the nearest caret, a link hit must be inside the actual text.
+    bool HitCharacter(const Fonts &fonts, float x, float y, size_t &at) const {
+        const auto layout = MakeLayout(fonts, Width(rect), Height(rect));
+        DWRITE_HIT_TEST_METRICS hit{};
+        BOOL trailing = FALSE, inside = FALSE;
+        if (!layout || FAILED(layout->HitTestPoint(x, y, &trailing, &inside, &hit)) || !inside) return false;
+        at = hit.textPosition;
+        return true;
+    }
+
     void SetSelection(size_t first, size_t last) {
         const auto size = GetText().size();
         selection_ = {(std::min)(first, size), (std::min)(last, size)};

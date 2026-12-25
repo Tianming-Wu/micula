@@ -74,8 +74,7 @@ The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
 `**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
 (backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
 become spaces. Two trailing spaces force a line break. The
-optional fence info string is a caption. Links and syntax
-highlighting are outside this subset.
+optional fence info string is a caption. Syntax highlighting is outside this subset.
 
 Use the pieces independently when only part of a page needs formatting.
 
@@ -119,6 +118,44 @@ source details such as image destinations, table alignment and alert markers.
 `CopySelection(bool asMarkdown = false)` are also available on MarkdownView.
 A standalone CodeBlock supports dragging, Ctrl+A and Ctrl+C. Its toolbar
 button always copies the whole literal code, independent of selection.
+
+### Links and navigation
+
+Inside a `MarkdownView`, `[Install](#install)` and `<a href="#install">Install</a>`
+scroll the nearest enclosing `ScrollView`. Dragging across a link selects text.
+Heading IDs use the visible text, lowercase ASCII letters, spaces converted to
+hyphens, and letters, digits, hyphens and underscores retained. Repeated IDs
+get `-1`, `-2` and so on. Put `<a id="install"></a>` on its own line before a
+block for a stable target across translations. An inline ID points to the
+containing block. A table or alert counts as one block.
+
+`FindAnchor(id)` returns a borrowed block pointer or null. Look it up again
+after replacing the document. `ScrollToAnchor(id, glide = true)` accepts an
+optional leading `#` and returns false for unknown IDs or a missing scroll
+view. An empty ID targets the top of the document. The last accepted request
+runs at the next layout, so it can follow `SetMarkdown` immediately. Replacing
+the document cancels pending jumps. Scrolling respects Micula's animation
+setting. Pass `false` for an immediate move at layout.
+
+Other destinations such as `[Install](guide.md#install)` are inert unless
+the application sets `onLink`. It receives the complete destination, including
+the fragment. The application decides which targets to accept, how to load
+the document and whether to change pages. No file or URL is opened by Micula.
+
+```cpp
+// guide is a MarkdownView inside a ScrollView on the guide page.
+auto showInstall = [nav, guidePage, guide] {
+    nav->Select(guidePage);
+    guide->ScrollToAnchor(L"install");
+};
+button->onClick = showInstall;
+indexDoc->onLink = [showInstall](std::wstring target) {
+    if (target == L"guide.md#install") showInstall();
+};
+```
+
+When loading asynchronously, call `SetMarkdown` and then `ScrollToAnchor`
+on the UI thread once the destination document is ready.
 
 ### HTML subset
 

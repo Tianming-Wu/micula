@@ -39,6 +39,60 @@ int main(int argc, char **argv) {
     auto &fonts = CurrentFonts();
     Spec spec;
     Room room{&fonts, &spec, 420};
+    {
+        const auto animationMode = AnimationsSetting();
+        Animations(true);
+        ScrollView reader;
+        reader.rect = Rect(0, 0, 420, 68);
+        reader.Add(new RichLabel(L"Page header"));
+        auto *doc = reader.Add(new MarkdownView(L"[**Open**](guide(1).md#install) and \x60[x](#y)\x60"));
+        ArrangeSubtree(&reader, fonts);
+        CHECK(doc->children.front()->AccessibleName() == std::wstring(L"Open and [x](#y)"));
+        auto clickLink = [&](bool drag = false) {
+            const float x = doc->rect.left + 3, y = doc->rect.top + 9;
+            doc->OnPress(x, y);
+            if (drag) doc->OnDrag(x + 60, y);
+            doc->OnRelease();
+            doc->OnClick();
+        };
+        clickLink(); // no handler, no navigation
+        int opens = 0;
+        doc->onLink = [&](std::wstring target) {
+            CHECK(target == L"guide(1).md#install");
+            ++opens;
+            doc->SetMarkdown(L"[Jump](#install)\n\n# Intro\n\n<a id='install'></a>\n"
+                             L"## Install \u4e2d\u6587!\n\n# Intro\n\nMore\n\nEnd");
+            CHECK(doc->ScrollToAnchor(target.substr(target.find(L'#'))));
+        };
+        clickLink(true);
+        CHECK(!opens && !doc->SelectedText().empty());
+        clickLink();
+        CHECK(opens == 1);
+        CHECK(doc->FindAnchor(L"install") == doc->children[2].get());
+        CHECK(doc->FindAnchor(L"install-\u4e2d\u6587") == doc->children[2].get());
+        CHECK(doc->FindAnchor(L"intro-1") == doc->children[3].get());
+        CHECK(!doc->ScrollToAnchor(L"missing"));
+        ArrangeSubtree(&reader, fonts);
+        const float dest = doc->rect.top + doc->children[2]->rect.top;
+        CHECK(dest > 0 && reader.scroll == dest);
+        CHECK(reader.content->drawn.top == 0);
+        reader.Tick(1.f / 60);
+        CHECK(reader.content->drawn.top < 0 && reader.content->drawn.top > -dest);
+        for (int i = 0; i < 120; ++i) reader.Tick(1.f / 60);
+        CHECK(reader.content->drawn.top == -dest);
+        CHECK(doc->ScrollToAnchor(L"#", false));
+        ArrangeSubtree(&reader, fonts);
+        CHECK(reader.content->drawn.top == -doc->rect.top);
+        clickLink();
+        ArrangeSubtree(&reader, fonts);
+        CHECK(reader.scroll == dest && opens == 1);
+        CHECK(doc->ScrollToAnchor(L"intro"));
+        doc->SetMarkdown(L"new document");
+        CHECK(!doc->FindAnchor(L"intro"));
+        ArrangeSubtree(&reader, fonts);
+        Animations(animationMode);
+    }
+
     CodeBlock snippet(L"  x\n\ty");
     const float plain = snippet.Measure(room).h.size;
     snippet.SetCopyButtonVisible(true);

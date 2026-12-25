@@ -4,12 +4,14 @@
 #include "image_view.h"
 #include "markdown_alert.h"
 #include "rich_label.h"
+#include "scroll_view.h"
 #include "stack_layout.h"
 #include "view.h"
 
 #include <map>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace micula {
 
@@ -105,7 +107,7 @@ inline bool ValidPixels(const std::shared_ptr<const ImagePixels> &p) {
 // Only a small set of tags has rendering semantics. Attribute values are
 // data for the image resolver, never instructions to navigate or execute.
 struct HtmlTag {
-    std::wstring_view name, alt, src, media, srcset, width;
+    std::wstring_view name, alt, src, media, srcset, width, id, href;
     size_t size = 0;
     bool closing = false;
 
@@ -138,6 +140,8 @@ struct HtmlTag {
             if (end == input.npos) return {};
             const auto value = input.substr(i, end - i);
             i = end + 1;
+            if (key == L"id" || key == L"name") tag.id = value;
+            if (key == L"href") tag.href = value;
             if (key == L"src") tag.src = value;
             if (key == L"alt") tag.alt = value;
             if (key == L"media") tag.media = value;
@@ -219,6 +223,16 @@ struct PictureTags {
 };
 
 
+// Both image keys and link targets can contain balanced parentheses.
+inline size_t DestinationEnd(std::wstring_view s, size_t start) {
+    size_t depth = 1;
+    for (size_t i = start; i < s.size(); ++i) {
+        if (s[i] == L'(') ++depth;
+        if (s[i] == L')' && --depth == 0) return i;
+    }
+    return s.npos;
+}
+
 struct MarkdownImage {
     std::wstring_view alt, key;
     size_t length = 0;
@@ -233,15 +247,9 @@ struct MarkdownImage {
         const size_t close = s.find(L']', 2);
         if (close == s.npos || s.substr(close, 2) != L"](") return {};
         const auto start = close + 2;
-        size_t depth = 1;
-        for (size_t i = start; i < s.size(); ++i) {
-            if (s[i] == L'(') ++depth;
-            if (s[i] == L')' && --depth == 0) {
-                if (i == start) return {};
-                return {s.substr(2, close - 2), s.substr(start, i - start), i + 1};
-            }
-        }
-        return {};
+        const auto end = DestinationEnd(s, start);
+        if (end == start || end == s.npos) return {};
+        return {s.substr(2, close - 2), s.substr(start, end - start), end + 1};
     }
 
     std::wstring_view Description() const { return alt.empty() ? key : alt; }
@@ -473,7 +481,14 @@ private:
 };
 
 
+struct MarkdownLink {
+    size_t start, end;
+    std::wstring target;
+};
+
 struct MarkdownLine {
+    std::vector<MarkdownLink> links;
+    std::vector<std::wstring> ids;
     std::wstring text;
     std::vector<Run> runs;
     std::vector<RichLabel::Inline> objects;
@@ -522,7 +537,7 @@ struct MarkdownLine {
                         continue;
                     }
                 }
-                if (name == L"b" || name == L"strong" || name == L"i" || name == L"em" ||
+                if (name == L"a" || name == L"b" || name == L"strong" || name == L"i" || name == L"em" ||
                     name == L"s" || name == L"del" || name == L"u") {
                     Token token{s.substr(0, tag.size), L'<'};
                     if (!tag.closing) open.push_back(tokens.size());
@@ -538,6 +553,23 @@ struct MarkdownLine {
                 }
             }
 
+            if (ch == L'[') {
+                open.push_back(tokens.size());
+                tokens.push_back({s.substr(0, 1), ch});
+                s.remove_prefix(1);
+                continue;
+            }
+            if (ch == L']' && !open.empty() && tokens[open.back()].kind == L'[') {
+                const auto start = open.back();
+                open.pop_back();
+                const auto end = s.substr(0, 2) == L"](" ? DestinationEnd(s, 2) : s.npos;
+                if (end != s.npos && end > 2 && start + 1 < tokens.size()) {
+                    tokens[start].pair = tokens.size();
+                    tokens.push_back({s.substr(2, end - 2), ch, start});
+                    s.remove_prefix(end + 1);
+                    continue;
+                }
+            }
             if (ch == L'!') {
                 const auto image = MarkdownImage::Read(s);
                 if (image.length) {
@@ -586,7 +618,7 @@ struct MarkdownLine {
                 s.remove_prefix(n);
                 continue;
             }
-            size_t n = s.find_first_of(L"\\`$*~!<", 1);
+            size_t n = s.find_first_of(L"\\`$*~!<[]", 1);
             if (n == s.npos) n = s.size();
             tokens.push_back({s.substr(0, n), 0});
             s.remove_prefix(n);
@@ -627,7 +659,14 @@ struct MarkdownLine {
                 Run r;
                 r.at = tokens[t.pair].offset;
                 r.len = text.size() - r.at;
-                if (t.kind == L'<') {
+                if (t.kind == L']' || (t.kind == L'<' && HtmlTag::Read(t.value).name == L"a")) {
+                    const auto tag = HtmlTag::Read(tokens[t.pair].value);
+                    if (!tag.id.empty()) ids.emplace_back(tag.id);
+                    const auto target = t.kind == L']' ? t.value : tag.href;
+                    if (target.empty() || !r.len) continue;
+                    links.push_back({r.at, text.size(), std::wstring(target)});
+                    r.underline = true;
+                } else if (t.kind == L'<') {
                     const auto name = HtmlTag::Read(t.value).name;
                     r.bold = name == L"b" || name == L"strong";
                     r.italic = name == L"i" || name == L"em";
@@ -681,6 +720,7 @@ struct DocumentAlert : MarkdownAlert {
 struct DocumentLabel : RichLabel {
     using RichLabel::RichLabel;
     size_t heading = 0;
+    std::vector<MarkdownLink> links;
 };
 
 struct DocumentPart {
@@ -849,7 +889,7 @@ inline SelectedContent FormatSelection(const std::vector<DocumentPart> &parts, D
 struct MarkdownView : View {
     explicit MarkdownView(std::wstring_view source = {}, MarkdownMath math = {}, MarkdownImages images = {})
         : math_(std::move(math)), images_(std::move(images)) {
-        auto *stack = new StackLayout;
+        auto *stack = new DocumentLayout;
         stack->padX = 0;
         stack->spec.gap = 10;
         SetLayout(stack);
@@ -857,7 +897,39 @@ struct MarkdownView : View {
     }
 
     bool Focusable() const override { return true; }
-    bool TextCursor() const override { return true; }
+    // Only fragment-only links are local. The application owns every other
+    // destination, including its fragment, and may replace this view on click.
+    std::function<void(std::wstring)> onLink;
+
+    const Widget *FindAnchor(std::wstring_view id) const {
+        if (!id.empty() && id.front() == L'#') id.remove_prefix(1);
+        if (id.empty()) return this;
+        const auto found = anchors_.find(id);
+        if (found == anchors_.end() || found->second >= children.size()) return nullptr;
+        return children[found->second].get();
+    }
+
+    bool ScrollToAnchor(std::wstring_view id, bool glide = true) {
+        if (!FindAnchor(id) || !Viewport()) return false;
+        // The document may have just been replaced or its page just shown.
+        pendingJump_ = Jump{std::wstring(id), glide};
+        InvalidateLayout();
+        return true;
+    }
+
+    bool TextCursor() const override {
+        const auto p = Cursor();
+        return selecting_ || LinkAt(p.x, p.y).empty();
+    }
+    bool HandCursor() const override { return true; }
+    void OnClick() override {
+        auto target = std::exchange(pressedLink_, {});
+        if (target.empty()) return;
+        const auto p = Cursor();
+        if (surface() && LinkAt(p.x, p.y) != target) return;
+        if (target.front() == L'#') ScrollToAnchor(target);
+        else if (auto open = onLink) open(std::move(target));
+    }
     bool Dragging() const override { return selecting_; }
     bool TracksPointer() const override { return selecting_; }
 
@@ -882,16 +954,20 @@ struct MarkdownView : View {
         if (button == MouseButton::Left) OnPress(x, y);
     }
     void OnPress(float x, float y) override {
+        const bool extend = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        pressedLink_ = extend ? std::wstring{} : LinkAt(x, y);
         if (surface() && surface()->capturing == Surface::Hand::Finger) return;
         selecting_ = true;
         const auto parts = Parts();
         const auto at = Position(parts, x, y, false);
-        UpdateSelection(parts, (GetKeyState(VK_SHIFT) & 0x8000) ? anchor_ : at, at);
+        UpdateSelection(parts, extend ? anchor_ : at, at);
     }
     void OnDrag(float x, float y) override {
+        if (!pressedLink_.empty() && LinkAt(x, y) != pressedLink_) pressedLink_.clear();
         if (!selecting_) return;
         const auto parts = Parts();
         UpdateSelection(parts, anchor_, Position(parts, x, y, true));
+        if (anchor_ != end_) pressedLink_.clear();
         if (!surface()) return;
         const auto area = VisibleArea();
         if (y < area.top || y > area.bottom) {
@@ -909,8 +985,8 @@ struct MarkdownView : View {
         } else autoScroll_.Stop();
     }
     void OnRelease() override { selecting_ = false; autoScroll_.Stop(); }
-    void OnPressCanceled() override { OnRelease(); }
-    void OnBlur() override { OnRelease(); ClearSelection(); }
+    void OnPressCanceled() override { pressedLink_.clear(); OnRelease(); }
+    void OnBlur() override { OnPressCanceled(); ClearSelection(); }
     bool OnKey(WPARAM key) override {
         if (GetKeyState(VK_CONTROL) & 0x8000) {
             if (key == 'A') { SelectAll(); return true; }
@@ -932,6 +1008,65 @@ struct MarkdownView : View {
     }
 
 private:
+    struct Jump { std::wstring id; bool glide; };
+    std::optional<Jump> pendingJump_;
+    std::map<std::wstring, size_t, std::less<>> anchors_;
+    std::wstring pressedLink_;
+    bool hasLinks_ = false;
+
+    ScrollView *Viewport() const {
+        for (auto *w = parent; w; w = w->parent)
+            if (auto *view = dynamic_cast<ScrollView *>(w)) return view;
+        return nullptr;
+    }
+
+    struct DocumentLayout : StackLayout {
+        void Arrange(const Room &room, const RectF &box) override {
+            StackLayout::Arrange(room, box);
+            auto &doc = *static_cast<MarkdownView *>(host());
+            if (!doc.pendingJump_ || room.width <= 0) return;
+            auto *view = doc.Viewport();
+            if (!view || Height(view->rect) <= 0) return;
+            const auto jump = std::exchange(doc.pendingJump_, std::nullopt);
+            float y = 0;
+            for (auto *w = doc.FindAnchor(jump->id); w; w = w->parent) {
+                if (w == view->content) {
+                    view->ScrollTo(y, jump->glide);
+                    return;
+                }
+                y += w->rect.top;
+            }
+        }
+    };
+
+    std::wstring LinkAt(float x, float y) const {
+        if (!hasLinks_) return {};
+        for (const auto &part : Parts()) {
+            if (!Inside(part.box, x, y)) continue;
+            const auto *line = dynamic_cast<detail::DocumentLabel *>(part.label);
+            if (!line || line->links.empty()) continue;
+            const auto &fonts = surface() ? surface()->fonts : CurrentFonts();
+            size_t at;
+            if (line->HitCharacter(fonts, x - part.box.left, y - part.box.top, at))
+                for (const auto &link : line->links)
+                    if (at >= link.start && at < link.end) return link.target;
+        }
+        return {};
+    }
+
+    void RegisterHeading(const std::wstring &text) {
+        std::wstring base;
+        for (auto ch : text) {
+            if (ch == L' ') base += L'-';
+            else if (ch == L'-' || ch == L'_' || IsCharAlphaNumericW(ch))
+                base += wchar_t(towlower(ch));
+        }
+        if (base.empty()) return;
+        auto id = base;
+        for (size_t n = 1; !anchors_.emplace(id, children.size() - 1).second; ++n)
+            id = base + L"-" + std::to_wstring(n);
+    }
+
     using PositionInText = detail::DocumentPosition;
     using PartList = std::vector<detail::DocumentPart>;
     PositionInText anchor_{}, end_{};
@@ -1008,7 +1143,10 @@ public:
     }
 
     void SetMarkdown(std::wstring_view source) {
-        OnRelease();
+        OnPressCanceled();
+        pendingJump_.reset();
+        anchors_.clear();
+        hasLinks_ = false;
         anchor_ = end_ = {};
         source_ = std::wstring(source);
         generation_ = std::make_shared<int>(0);
@@ -1016,6 +1154,7 @@ public:
         detail::ImageRequests requests;
         Append(*this, source_, loader_ ? &requests : nullptr);
         for (size_t i = oldCount; i > 0; --i) Remove(children[i - 1].get());
+        for (auto &entry : anchors_) entry.second -= oldCount;
         InvalidateLayout();
         Invalidate();
 
@@ -1051,6 +1190,9 @@ private:
             label->SetLineHeight(detail::markdownLineHeight);
             detail::MarkdownLine line;
             line.Parse(text, math_, images_, requests);
+            for (const auto &id : line.ids) anchors_.emplace(id, children.size() - 1);
+            if (!line.links.empty()) hasLinks_ = true;
+            label->links = std::move(line.links);
             line.Apply(*label);
             return label;
         };
@@ -1072,6 +1214,14 @@ private:
             const auto original = next();
             const auto line = detail::MarkdownTrim(original);
             if (line.empty()) { flush(); continue; }
+            // A standalone anchor names the next block without adding an empty row.
+            const auto tag = detail::HtmlTag::Read(line);
+            if (&target == this && tag.name == L"a" && !tag.closing && !tag.id.empty() &&
+                line.substr(tag.size) == L"</a>") {
+                flush();
+                anchors_.emplace(tag.id, children.size());
+                continue;
+            }
             const auto kind = detail::AlertMarker(line);
             if (&target == this && kind) {
                 flush();
@@ -1206,7 +1356,10 @@ private:
                 }
             } else if (ch == L'#' && n <= 6 && n < line.size() && line[n] == L' ') {
                 flush();
-                addText(target, detail::MarkdownTrim(line.substr(n)), n <= 2 ? TextRole::Subtitle : TextRole::Strong)->heading = n;
+                auto *heading = addText(target, detail::MarkdownTrim(line.substr(n)),
+                                        n <= 2 ? TextRole::Subtitle : TextRole::Strong);
+                heading->heading = n;
+                RegisterHeading(heading->GetText());
             } else if ((ch == L'-' || ch == L'+' || ch == L'*') && line.size() > 2 && line[1] == L' ') {
                 flush();
                 addText(target, L"\u2022  " + std::wstring(line.substr(2)));
