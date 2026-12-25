@@ -184,6 +184,44 @@ void InsideDrop() {
     CHECK(t.At(0, folder) == other && t.At(1, folder) == first && t.At(2, folder) == second);
 }
 
+void DragSources() {
+    Scene h;
+    auto &t = *h.tree;
+    auto *action = t.Add(L"Action"), *branch = t.Add(L"Otherwise");
+    branch->Add(L"Existing");
+    t.reorderMode = TreeReorderMode::Hierarchy;
+    t.canDrag = [branch](const TreeNode &n) { return &n != branch; };
+    h.Arrange();
+    h.PressAt(80, 54, Hand::Mouse);
+    CHECK(!h.DragSource());
+    h.MoveTo(80, 18, Hand::Mouse, true);
+    CHECK(!h.DragState());
+    h.CancelCapture();
+    h.PressAt(80, 54, Hand::Mouse);
+    h.ReleaseAt(Hand::Mouse);
+    CHECK(t.Selected() == branch);
+    h.PressAt(18, 54, Hand::Mouse);
+    h.ReleaseAt(Hand::Mouse);
+    CHECK(branch->Expanded());
+    branch->Collapse();
+    h.Arrange();
+    h.NoteInput(InputSource::Touch);
+    for (auto mode : {TreeTouchReorder::Hold, TreeTouchReorder::SelectedHandle, TreeTouchReorder::AlwaysHandle}) {
+        t.touchReorder = mode;
+        h.PressAt(mode == TreeTouchReorder::Hold ? 80.f : 245.f, 54, Hand::Finger);
+        CHECK(!h.DragSource());
+        h.CancelCapture();
+    }
+    t.touchReorder = TreeTouchReorder::Hold;
+    h.PressAt(80, 18, Hand::Finger);
+    CHECK(h.DragSource() && h.DragSource()->touch == TouchDrag::Hold);
+    h.CancelCapture();
+    h.PressAt(80, 18, Hand::Mouse);
+    h.MoveTo(80, 54, Hand::Mouse, true);
+    h.ReleaseAt(Hand::Mouse);
+    CHECK(action->Parent() == branch && branch->Expanded());
+}
+
 void Touch() {
     Scene h;
     auto &t = *h.tree;
@@ -355,6 +393,12 @@ void Rendering() {
     auto red = [&](int x, int y) { return pixels.bits[y * pixels.pitch + x * 4 + 2]; };
     CHECK(red(200, 6) == 255 && red(242, 6) < 250 && red(242, 46) == 255);
     read->Unmap();
+    t.canDrag = [a](const TreeNode &n) { return &n != a; };
+    paint(false);
+    CHECK(SUCCEEDED(read->Map(D2D1_MAP_OPTIONS_READ, &pixels)));
+    CHECK(red(242, 6) == 255);
+    read->Unmap();
+    t.canDrag = {};
     // Move the drawn column without advancing the follower. The mark must move on this frame.
     const auto savedAccent = window.pal.accent;
     window.pal.accent = Rgb(0xff0000);
@@ -703,6 +747,7 @@ int main() {
     Model();
     Automation();
     Drag();
+    DragSources();
     Hierarchy();
     InsideDrop();
     Touch();

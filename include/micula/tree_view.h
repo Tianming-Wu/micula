@@ -133,6 +133,8 @@ struct TreeView : ScrollView {
     std::function<void(TreeNode &)> onInvoked, onExpanded, onCollapsed;
     std::function<void(TreeNode &, PointF)> onContextRequested;
     std::function<void(const Painter &, const TreeRowContext &)> onDrawContent;
+    // Source eligibility is independent of accepting children at a drop destination.
+    std::function<bool(const TreeNode &)> canDrag;
     std::function<bool(const TreeNode &, const TreeNode *, int)> canMove;
     std::function<void(TreeNode &)> onNodeMoved;
 
@@ -881,6 +883,9 @@ private:
         }
     }
     float ArrowX(const TreeNode *n) const { return rect.left + 8 + n->depth_ * indent; }
+    bool SourceAllowed(const TreeNode *n) const {
+        return reorderMode != TreeReorderMode::None && (!canDrag || canDrag(*n));
+    }
     bool Handle(const TreeNode *n) const {
         auto *hostWindow = surface();
         if (!hostWindow || reorderMode == TreeReorderMode::None ||
@@ -888,8 +893,8 @@ private:
                                           : hostWindow->UsingTouch()))
             return false;
         const auto mode = TouchMode();
-        return mode == TreeTouchReorder::AlwaysHandle ||
-               (mode == TreeTouchReorder::SelectedHandle && n == Selected());
+        return (mode == TreeTouchReorder::AlwaysHandle ||
+                (mode == TreeTouchReorder::SelectedHandle && n == Selected())) && SourceAllowed(n);
     }
     int down_ = 0;
     bool arrow_ = false, handle_ = false, checkHit_ = false;
@@ -1014,10 +1019,10 @@ public:
         checkHit_ = checkMode != TreeCheckMode::None && !handle_ && x >= ArrowX(n) + 24 && x < ArrowX(n) + 48;
         if (arrow_ || checkHit_)
             return;
-        if (touch && onContextRequested && !handle_ &&
-            (TouchMode() != TreeTouchReorder::Hold || reorderMode == TreeReorderMode::None))
+        const bool arm = handle_ || ((!touch || TouchMode() == TreeTouchReorder::Hold) && SourceAllowed(n));
+        if (touch && onContextRequested && !arm)
             contextAt_ = MonotonicSeconds() + .5;
-        if (reorderMode != TreeReorderMode::None && (!touch || handle_ || TouchMode() == TreeTouchReorder::Hold))
+        if (arm)
             ArmRow(n, handle_);
     }
     void OnPressCanceled() override {
@@ -1417,7 +1422,7 @@ private:
         drag.origin = Rect(b.left, b.top + Top(n) - rect.top, Width(b), H(n));
         drag.valid = [this, state] {
             auto *n = Find(state->key);
-            if (!n || !n->enabled || reorderMode == TreeReorderMode::None)
+            if (!n || !n->enabled || !SourceAllowed(n))
                 return false;
             if (state->revision != revision_) {
                 Rebuild();
