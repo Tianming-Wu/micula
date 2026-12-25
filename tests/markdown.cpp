@@ -275,6 +275,17 @@ int main(int argc, char **argv) {
     SetMarkdownInline(label, L"Use `long code text that wraps` here");
     const auto wide = label.Measure(room).h.size;
     CHECK(wide > 0 && label.Measure({&fonts, &spec, 64}).h.size > wide);
+    // Ordinary Markdown treats dollar signs like text, including unmatched
+    // display delimiters before a heading and prices around emphasis.
+    MarkdownView plainDoc(L"$5 **to** $10\n$$\n# Next");
+    CHECK(plainDoc.children.size() == 2 && plainDoc.FindAnchor(L"next"));
+    auto *prices = dynamic_cast<RichLabel *>(plainDoc.children.front().get());
+    CHECK(prices && prices->GetText() == L"$5 to $10 $$");
+    CHECK(prices->Runs().size() == 1 && prices->Runs()[0].bold);
+    RichLabel hint(L"");
+    SetMarkdownInline(hint, L"$**bold**$");
+    CHECK(hint.GetText() == L"$bold$" && hint.Runs().size() == 1);
+
     MarkdownMath math;
 #ifdef MICULA_TEST_MATH
     miculaext::MathFonts faces;

@@ -277,7 +277,11 @@ slot reflows the document without rebuilding unrelated controls.
 
 ### Optional formulas
 
-Include `micula/markdown_math.h` and link the application's target to
+By default, `MarkdownView` and `SetMarkdownInline` treat dollar signs as ordinary
+text. Passing a `MarkdownMath` callback enables inline and display formulas.
+Applications can supply their own renderer or opt into the MathView adapter.
+
+For MathView, include `micula/markdown_math.h` and link the application's target to
 `miculaext-scl2::core` (C++23). Keep the loaded faces alive for the lifetime of
 the labels. Micula ships no math fonts. Pass the directory containing the
 seven KaTeX TTF files to `Load`.
@@ -297,7 +301,7 @@ micula::SetMarkdownInline(*hint, LR"(Ratio $\frac{a}{b}$)", math);
 ```
 
 A display formula may also use separate opening and closing `$$` lines.
-The source stays readable if the adapter is absent, fonts are incomplete,
+With formula syntax enabled, the source stays readable if fonts are incomplete,
 parsing fails or a formula is wider than its wrapping column. The base
 Markdown controls stay C++17. To run the optional integration test, configure
 with `-DMICULA_BUILD_TESTS=ON -DMICULA_MATH_EXTENSION=<miculaext-scl2 checkout>`.

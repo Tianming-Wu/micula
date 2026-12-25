@@ -84,7 +84,8 @@ inline Microsoft::WRL::ComPtr<IDWriteInlineObject> MakeInlineWidget(
 
 } // namespace detail
 
-// An empty factory leaves the original delimiters and formula readable.
+// An empty callback disables formula syntax. An enabled callback may return
+// an empty factory to keep an unsupported formula literal.
 using MarkdownMath = std::function<RichLabel::InlineFactory(std::wstring, bool display)>;
 
 // Destinations are exact, application-provided keys. They are never opened as URLs or files.
@@ -584,7 +585,7 @@ struct MarkdownLine {
                 s.remove_prefix(2);
                 continue;
             }
-            if (ch == L'`' || ch == L'$') {
+            if (ch == L'`' || (math && ch == L'$')) {
                 const size_t n = MarkdownPrefix(s, ch);
                 size_t end = n;
                 while ((end = s.find(ch, end)) != s.npos) {
@@ -1346,8 +1347,8 @@ private:
                 block->SetCopyButtonVisible(copyButtons_);
                 block->SetWrap(codeWrap_);
                 block->SetLineHeight(codeLineHeight_);
-            } else if (line == L"$$" || (line.size() > 4 && line.substr(0, 2) == L"$$" &&
-                                          line.substr(line.size() - 2) == L"$$")) {
+            } else if (math_ && (line == L"$$" ||
+                       (line.size() > 4 && line.substr(0, 2) == L"$$" && line.substr(line.size() - 2) == L"$$"))) {
                 flush();
                 std::wstring formula(line);
                 if (line == L"$$") {
