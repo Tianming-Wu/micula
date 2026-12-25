@@ -736,6 +736,22 @@ inline bool Layout::Glide(float dt) {
     return moving;
 }
 
+// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
+// goes rather than gliding it there.
+//
+// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
+// so it is still laid out for the room it had last time -- and the room it has now is usually not that
+// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
+// move is the whole card sliding, leaving the room it should have filled empty behind it until it
+// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
+//
+// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
+// it is shown it wants to be born again too.
+inline void UnplaceSubtree(Widget *w) {
+    w->placed = false;
+    for (auto &child : w->children) UnplaceSubtree(child.get());
+}
+
 // One node and everything under it, placed: a widget's box is what its parent's layout made it, and
 // its own layout then arranges its children inside that box. The window runs exactly this walk,
 // from the root, once per frame if anything asked for it -- and a program that wants the rectangles
@@ -770,8 +786,12 @@ inline void ArrangeSubtree(Widget *w, const Fonts &fonts) {
         w->layout->TrackOccludingChildren();
         w->layout->Glide(0.0f);
     }
-    for (const auto &child : w->children)
+    for (const auto &child : w->children) {
         if (child->visible) ArrangeSubtree(child.get(), fonts);
+        // Hidden children skip arrangement. Retire their last frame once, so a
+        // later reveal cannot glide from coordinates in an obsolete viewport.
+        else if (child->placed) UnplaceSubtree(child.get());
+    }
 }
 
 // Everything under `w`, placed where it was arranged rather than left to glide there.
@@ -788,22 +808,6 @@ inline void PlaceSubtree(Widget *w) {
     for (auto &child : w->children)
         if (child->visible) PlaceSubtree(child.get());
     w->OnGeometryChanged();
-}
-
-// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
-// goes rather than gliding it there.
-//
-// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
-// so it is still laid out for the room it had last time -- and the room it has now is usually not that
-// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
-// move is the whole card sliding, leaving the room it should have filled empty behind it until it
-// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
-//
-// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
-// it is shown it wants to be born again too.
-inline void UnplaceSubtree(Widget *w) {
-    w->placed = false;
-    for (auto &child : w->children) UnplaceSubtree(child.get());
 }
 
 // ---- the fling, in Android's numbers ---------------------------------------------------------------

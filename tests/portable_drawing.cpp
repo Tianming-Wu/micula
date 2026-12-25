@@ -34,6 +34,33 @@ int main(){
     auto paint=[](const Painter &p){auto state=p.Save();p.PushClip(Rect(0,0,8,8));p.PopClip();p.Restore(state);};
     (void)paint;
     Animations(true);
+    {
+        // A status row disappears in a small window, then returns after a resize.
+        Surface window;
+        window.content = std::make_unique<View>();
+        auto *root = window.content.get();
+        root->host = &window;
+        root->SetLayout(new CustomLayout([](auto *host, const auto &, const auto &box) {
+            for (auto &child : host->children)
+                if (child->visible) child->rect = Rect(0, box.bottom - 32, box.right, 32);
+        }));
+        auto *row = root->Add(new View());
+        row->SetLayout(new CustomLayout([](auto *host, const auto &, const auto &box) {
+            host->children.front()->rect = Rect(box.right - 80, 0, 80, 32);
+        }));
+        auto *button = row->Add(new Panel());
+        auto *retained = root->Add(new Panel());
+        root->rect = Rect(0, 0, 200, 100);
+        ArrangeSubtree(root, window.fonts);
+        row->visible = false;
+        root->rect = Rect(0, 0, 800, 600);
+        ArrangeSubtree(root, window.fonts);
+        row->visible = true;
+        ArrangeSubtree(root, window.fonts);
+        Check(row->placed && row->drawn.top == 568, "returning row must start at its current position");
+        Check(button->placed && button->drawn.left == 720, "returning descendants must use the new width");
+        Check(retained->drawn.top == 68 && retained->rect.top == 568, "visible siblings must still glide");
+    }
     Surface host;host.content=std::make_unique<View>();auto *root=host.content.get();
     root->host=&host;root->rect=Rect(0,0,400,300);
     auto *layer=root->Add(new Flyout(Rect(30,30,100,32)));layer->Add(new Panel());
