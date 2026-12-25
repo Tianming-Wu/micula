@@ -94,8 +94,11 @@ struct CodeBlock : Label {
         return (copy_ && Inside(copy_->VisualBounds(), x - rect.left, y - rect.top)) ||
                (maximum_ > 0 && Inside(Track(), x, y));
     }
+    bool BodyHit(float x, float y) const {
+        return Inside(rect, x, y) && y >= rect.top + HeaderHeight();
+    }
     bool Covers(float x, float y) const override {
-        return ControlHit(x, y) || (Inside(rect, x, y) && y >= rect.top + HeaderHeight());
+        return ControlHit(x, y) || BodyHit(x, y);
     }
     bool Focusable() const override { return true; }
     bool TextCursor() const override { return !ControlHit(Cursor().x, Cursor().y); }

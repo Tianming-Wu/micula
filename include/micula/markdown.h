@@ -917,11 +917,10 @@ struct MarkdownView : View {
         return true;
     }
 
-    bool TextCursor() const override {
+    HCURSOR NativeCursor() const override {
         const auto p = Cursor();
-        return selecting_ || LinkAt(p.x, p.y).empty();
+        return LoadCursorW(nullptr, PointerAt(p.x, p.y).cursor);
     }
-    bool HandCursor() const override { return true; }
     void OnClick() override {
         auto target = std::exchange(pressedLink_, {});
         if (target.empty()) return;
@@ -1039,19 +1038,37 @@ private:
         }
     };
 
-    std::wstring LinkAt(float x, float y) const {
-        if (!hasLinks_) return {};
+    struct PointerHit {
+        LPCWSTR cursor = kCursorArrow;
+        std::wstring_view link;
+    };
+
+    // Selection snaps to the nearest caret. Hover must stay inside the text
+    // or the code body, even when the whole column receives pointer events.
+    PointerHit PointerAt(float x, float y) const {
         for (const auto &part : Parts()) {
             if (!Inside(part.box, x, y)) continue;
-            const auto *line = dynamic_cast<detail::DocumentLabel *>(part.label);
-            if (!line || line->links.empty()) continue;
+            const float dx = x - part.box.left, dy = y - part.box.top;
+            if (auto *code = part.code) {
+                const float cx = code->rect.left + dx, cy = code->rect.top + dy;
+                if (code->BodyHit(cx, cy) && !code->ControlHit(cx, cy))
+                    return {kCursorIBeam, {}};
+                return {};
+            }
+            if (!part.label) return {};
             const auto &fonts = surface() ? surface()->fonts : CurrentFonts();
             size_t at;
-            if (line->HitCharacter(fonts, x - part.box.left, y - part.box.top, at))
+            if (!part.label->HitCharacter(fonts, dx, dy, at)) return {};
+            if (auto *line = dynamic_cast<detail::DocumentLabel *>(part.label))
                 for (const auto &link : line->links)
-                    if (at >= link.start && at < link.end) return link.target;
+                    if (at >= link.start && at < link.end) return {kCursorHand, link.target};
+            return {kCursorIBeam, {}};
         }
         return {};
+    }
+
+    std::wstring LinkAt(float x, float y) const {
+        return hasLinks_ ? std::wstring(PointerAt(x, y).link) : std::wstring{};
     }
 
     void RegisterHeading(const std::wstring &text) {

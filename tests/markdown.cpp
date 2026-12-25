@@ -297,6 +297,26 @@ int main(int argc, char **argv) {
     CHECK(copy->Focusable() && copy->AccessibleType() == UIA_ButtonControlTypeId);
     CHECK(std::wstring(copy->AccessibleLabel()) == L"Copy code");
     Surface probe;
+    {
+        MarkdownView hover(L"[Link](#here)\n\nText\n\n```cpp\nx\n```");
+        hover.rect = Rect(12, 16, room.width, hover.Measure(room).h.size);
+        ArrangeSubtree(&hover, fonts);
+        hover.host = &probe;
+        auto cursor = [&](size_t i, float x, float y, LPCWSTR expected) {
+            const auto box = hover.children[i]->rect;
+            probe.pointerX = hover.rect.left + box.left + x;
+            probe.pointerY = hover.rect.top + box.top + y;
+            CHECK(hover.NativeCursor() == LoadCursorW(nullptr, expected));
+        };
+        cursor(0, 4, 9, kCursorHand);
+        cursor(0, 300, 9, kCursorArrow);
+        cursor(1, 4, 9, kCursorIBeam);
+        cursor(1, 4, -4, kCursorArrow);
+        cursor(1, 300, 9, kCursorArrow);
+        cursor(2, 300, 8, kCursorArrow);
+        cursor(2, 300, Height(hover.children[2]->rect) - 8, kCursorIBeam);
+        hover.host = nullptr;
+    }
     CHECK(probe.HitTestIn(&doc, block->rect.left + copy->rect.left + 8,
                           block->rect.top + copy->rect.top + 8) == copy);
     CHECK(!block->Covers(block->rect.left + 16, block->rect.bottom - 16));
