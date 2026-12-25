@@ -187,4 +187,17 @@ public:
     }
 };
 
+inline Button *Window::SetBackButton(std::function<void()> back) {
+    if (!back) {
+        SetCaptionLeading(nullptr);
+        return nullptr;
+    }
+    auto *button = new Button(L"", ButtonStyle::Subtle, std::move(back));
+    button->glyph = Glyph(L"\uE72B");
+    button->SetAccessibleName(L"Back");
+    button->SetTips(L"Back");
+    SetCaptionLeading(button);
+    return button;
+}
+
 }  // namespace micula

@@ -184,6 +184,10 @@ grab point and indentation. A bent arrow marks the first-child slot. If the prev
 covers the parent, a label repeats its name at the trailing edge. The root occupies one slot and descendants
 appear in the preview. Adjust
 `rootOpacity`, `childOpacity` and `previewStroke` to tune the backgrounds and outline.
+`canDrag(const TreeNode &)` optionally restricts which nodes can start a drag.
+Returning false suppresses mouse pickup, touch hold and the handle. The node
+remains selectable, expandable and eligible to receive drops. Keep this predicate
+side-effect free because rendering and drag validation also consult it.
 `canMove` validates a proposed drag destination and `onNodeMoved` reports a committed move.
 Programmatic moves perform structural validation independently of drag policy.
 

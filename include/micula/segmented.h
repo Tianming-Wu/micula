@@ -61,7 +61,13 @@ public:
     // the control altogether, so the window has to keep repainting either way.
     bool TracksPointer() const override { return hover || dragging; }
     bool Dragging() const override { return dragging; }
-    float CellW() const { return Width(rect) / (float)(std::max)(size_t(1), Options().size()); }
+    // PaintTree and hit testing translate the origin to the gliding left edge.
+    // Use the width from the same frame so the other edge follows the layout too.
+    RectF CellStrip() const {
+        return Rect(rect.left, rect.top, Width(placed ? drawn : rect), Height(rect));
+    }
+    bool Covers(float x, float y) const override { return Inside(CellStrip(), x, y); }
+    float CellW() const { return Width(placed ? drawn : rect) / float((std::max)(size_t(1), options_.Size())); }
 
     // Every cell is the same width -- that is what makes the labels line up with the indicator --
     // so the control is the widest word's cell, repeated.
@@ -79,18 +85,19 @@ public:
     // as the control is repainted on every move, and anything reading it -- a click, an IME
     // position -- then depends on a frame having been drawn since the pointer last moved.
     int IndexAtX(float x) const {
-        const int n = (int)Options().size();
-        if (n <= 0) return -1;
-        const int i = (int)((x - rect.left) / CellW());
-        return (i < 0 || i >= n) ? -1 : i;
+        const auto &box = placed ? drawn : rect;
+        return x >= box.left && x < box.right ? ClampedIndexX(x) : -1;
     }
 
     // The same, kept between the ends -- what a drag wants, since dragging past the last
     // option means the last option.
     int ClampedIndexX(float x) const {
-        const int n = (int)Options().size();
+        const int n = (int)options_.Size();
         if (n <= 0) return -1;
-        return std::clamp((int)((x - rect.left) / CellW()), 0, n - 1);
+        const auto &box = placed ? drawn : rect;
+        if (x <= box.left) return 0;
+        if (x >= box.right) return n - 1;
+        return (std::min)(int((x - box.left) / CellW()), n - 1);
     }
 
     // The indicator's two edges, in cells. The leading one is where the move has got to and
@@ -145,8 +152,9 @@ public:
         out.type = UIA_RadioButtonControlTypeId;
         out.index = i;
         out.selected = (i == selected);
-        const float x = rect.left + CellW() * (float)i;
-        out.box = { x, rect.top, x + CellW(), rect.bottom };
+        const auto box = VisualBounds();
+        const float x = box.left + CellW() * (float)i;
+        out.box = { x, box.top, x + CellW(), box.bottom };
         const D2D1_RECT_F seen = VisibleArea();
         out.onscreen = out.box.right > seen.left && out.box.left < seen.right;
         return true;
@@ -183,8 +191,9 @@ public:
         // which is also why TracksPointer is true. Nothing is stored: which cell the
         // pointer is over is a question about the pointer, not state this control keeps.
         const int hot = hover ? IndexAtX(Cursor().x) : -1;
-        p.FillRound(rect, metric::kRadiusControl, c.controlBg);
-        p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
+        const auto strip = CellStrip();
+        p.FillRound(strip, metric::kRadiusControl, c.controlBg);
+        p.StrokeRound(strip, metric::kRadiusControl, c.controlStroke);
         if (options_.Size() == 0) return;
         // The hover fill goes under the indicator, so a block on its way to a cell the
         // pointer is already on is not covered by that cell's own highlight.
@@ -204,22 +213,28 @@ public:
         // either side of the block's edge -- which cuts the glyph in two exactly where the fill
         // changes. Turning the whole word over the moment the option is chosen instead reads as
         // the text arriving before the block does, which is what it is.
-        for (size_t i = 0; i < Options().size(); i++) {
+        // Centre the full label while the cells resize. Clip the ink separately
+        // so neighbouring labels keep a gap even on the first frame of a switch.
+        constexpr float inset = 4.0f;
+        const auto &labels = Options();
+        for (size_t i = 0; i < labels.size() && w > 2 * inset; ++i) {
             const float x = rect.left + w * i;
-            const D2D1_RECT_F cell = { x, rect.top, x + w, rect.bottom };
-            const float tw = p.MeasureWidth(Options()[i], p.font->body);
-            const D2D1_RECT_F text = { cell.left + (w - tw) / 2, cell.top, cell.right, cell.bottom };
-            if (!enabled) { p.Text(Options()[i], text, p.font->body, c.textDisabled); continue; }
-            // Where the block's edges fall inside this cell: three slices, of which the middle
-            // one is empty whenever the block misses the cell entirely or covers all of it.
-            const float cutLo = std::clamp(blockLo, cell.left, cell.right);
-            const float cutHi = std::clamp(blockHi, cell.left, cell.right);
-            Label(p, Options()[i], text, cell.left, cutLo, c.textPrimary);
-            Label(p, Options()[i], text, cutLo, cutHi, c.accentText);
-            Label(p, Options()[i], text, cutHi, cell.right, c.textPrimary);
+            const float left = x + inset, right = x + w - inset;
+            const float tw = p.MeasureWidth(labels[i], p.font->body);
+            const float start = x + (w - tw) / 2;
+            const RectF text = { start, rect.top, (std::max)(x + w, start + tw + 1), rect.bottom };
+            if (!enabled) {
+                Label(p, labels[i], text, left, right, c.textDisabled);
+                continue;
+            }
+            const float cutLo = std::clamp(blockLo, left, right);
+            const float cutHi = std::clamp(blockHi, left, right);
+            Label(p, labels[i], text, left, cutLo, c.textPrimary);
+            Label(p, labels[i], text, cutLo, cutHi, c.accentText);
+            Label(p, labels[i], text, cutHi, right, c.textPrimary);
         }
         if (ShowFocusRing()) {
-            const RectF ring = FocusRingBox(rect);
+            const RectF ring = FocusRingBox(strip);
             p.StrokeRound(ring, metric::kRadiusControl + rect.left - ring.left, c.textPrimary, 2.0f);
         }
     }

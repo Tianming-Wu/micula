@@ -1,4 +1,5 @@
 #include <micula/tab_strip.h>
+#include <micula/button.h>
 #include <micula/navigation_view.h>
 #include <cstdio>
 #include <cstdlib>
@@ -186,6 +187,7 @@ int main() {
     CHECK(selected == -1 && !strip.Select(0));
 
     TestWindow w;
+    CHECK(w.CaptionPadding() == 8);
     w.showCommand = SW_HIDE;
     auto *body = w.EnsureContent();
     auto *tabs = new TabStrip;
@@ -360,7 +362,9 @@ int main() {
     CHECK(tabs->AccessibleItem(0,item) && item.box.left == tabs->rect.left);
     w.SetCaptionHeight(38);
     w.SetCompactCaptionButtons(true);
+    auto *leading = w.SetBackButton([] {});
     w.ArrangeTree();
+    CHECK(tabs->rect.left == 48 && leading->rect.top == 5);
     CHECK(body->rect.top == 38 && tabs->rect.top == 6);
     CHECK(tabs->rect.right == w.ClientW()-3*32-32);
     w.animateCaptionWhenHidden = true;
@@ -370,6 +374,8 @@ int main() {
     w.Tick(motion::kFaster / 4);
     const float midway = w.CaptionHeight();
     CHECK(midway > 38 && midway < 48);
+    CHECK(w.CaptionPadding() == (midway-16)*0.5f);
+    CHECK(leading->rect.top == (midway-28)*0.5f && tabs->rect.left == 48);
     CHECK(body->rect.top == midway && tabs->drawn.bottom == midway);
     CHECK(hit(80,midway-34) == HTCAPTION);
     CHECK(hit(80,midway-28) == HTCLIENT && w.HitTest(80,midway-28) == tabs);
@@ -385,6 +391,10 @@ int main() {
     w.SetCaptionContent(nullptr);
     w.ArrangeTree();
     CHECK(!w.CaptionContent() && hit(80,25) == HTCAPTION);
+    CHECK(w.CaptionLeading() == leading && hit(24,24) == HTCLIENT);
+    w.SetBackButton(nullptr);
+    w.ArrangeTree();
+    CHECK(!w.CaptionLeading() && hit(24,24) == HTCAPTION);
     auto *column = new StackLayout;
     column->padX = 0;
     w.SetLayout(column);
@@ -415,14 +425,55 @@ int main() {
     CHECK(bar->rect.left == pane->compactW);
     w.SetCaptionTitleVisible(true);
     w.ArrangeTree();
-    CHECK(bar->rect.left == w.CaptionTitleEnd(12) && bar->rect.left > pane->compactW);
+    CHECK(w.CaptionPadding() == 16);
+    CHECK(bar->rect.left == w.CaptionTitleEnd(16) && bar->rect.left > pane->compactW);
+    w.appIcon = LoadIconW(nullptr,IDI_APPLICATION);
+    w.ArrangeTree();
+    CHECK(bar->rect.left == w.CaptionTitleEnd(40));
+    w.SetCaptionPadding(12);
+    w.ArrangeTree();
+    CHECK(bar->rect.left == w.CaptionTitleEnd(36));
+    w.appIcon = nullptr;
+    w.SetCaptionPadding();
+    w.ArrangeTree();
     CHECK(hit(24,32) == HTCAPTION && hit(bar->rect.left+12,32) == HTCLIENT);
+    int backs = 0;
+    auto *back = w.SetBackButton([&] { ++backs; });
+    w.ArrangeTree();
+    CHECK(w.CaptionLeading() == back && w.CaptionContent() == bar);
+    CHECK(SameRect(back->rect,Rect(6,10,36,28)));
+    CHECK(bar->rect.left == w.CaptionTitleEnd(48));
+    CHECK(hit(24,24) == HTCLIENT && w.HitTest(24,24) == back);
+    CHECK(w.PressAt(24,24,Hand::Mouse));
+    w.ReleaseAt(Hand::Mouse);
+    CHECK(backs == 1);
+    w.SetBackButtonEnabled(false);
+    CHECK(w.HitTest(24,24) != back && !back->enabled);
+    w.SetBackButtonEnabled(true);
+    CHECK(w.PressAt(24,24,Hand::Mouse));
+    w.SetBackButtonVisible(false);
+    w.ArrangeTree();
+    CHECK(!w.capture && !w.focused && backs == 1);
+    CHECK(hit(24,24) == HTCAPTION && bar->rect.left == w.CaptionTitleEnd(16));
+    w.SetBackButtonVisible(true);
+    w.appIcon = LoadIconW(nullptr,IDI_APPLICATION);
+    w.ArrangeTree();
+    CHECK(bar->rect.left == w.CaptionTitleEnd(72));
+    w.appIcon = nullptr;
+    auto *custom = new View;
+    w.SetCaptionLeading(custom,56,26);
+    w.ArrangeTree();
+    CHECK(SameRect(custom->rect,Rect(6,11,56,26)));
+    CHECK(bar->rect.left == w.CaptionTitleEnd(68));
+    w.SetCaptionLeading(nullptr);
+    w.ArrangeTree();
+    CHECK(!w.CaptionLeading() && w.CaptionContent() == bar);
     pane->SetOpen(true);
     w.Tick(motion::kNormal);
     CHECK(bar->rect.left == pane->openW);
     pane->SetOpen(false);
     w.Tick(motion::kNormal);
-    CHECK(bar->rect.left == w.CaptionTitleEnd(12));
+    CHECK(bar->rect.left == w.CaptionTitleEnd(16));
     w.SetCaptionTitleVisible(false);
     w.ArrangeTree();
     CHECK(bar->rect.left == pane->compactW);
