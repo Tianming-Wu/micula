@@ -279,32 +279,22 @@ slot reflows the document without rebuilding unrelated controls.
 
 By default, `MarkdownView` and `SetMarkdownInline` treat dollar signs as ordinary
 text. Passing a `MarkdownMath` callback enables inline and display formulas.
-Applications can supply their own renderer or opt into the MathView adapter.
-
-For MathView, include `micula/markdown_math.h` and link the application's target to
-`miculaext-scl2::core` (C++23). Keep the loaded faces alive for the lifetime of
-the labels. Micula ships no math fonts. Pass the directory containing the
-seven KaTeX TTF files to `Load`.
+The callback receives the source without its delimiters and a display flag.
+It returns a `RichLabel::InlineFactory`. Return an empty factory to preserve
+the original formula as text. A renderer can wrap a detached widget with
+`micula::MakeInlineWidget`, supplying its width, height and baseline in DIPs.
+Keep any borrowed renderer resources alive while the document uses them.
 
 ```cpp
-// Window member
-miculaext::MathFonts faces;
-
-// During page construction
-faces.Load(L"fonts");
-auto math = micula::MarkdownMathView(faces);
-page->Add(new micula::MarkdownView(
-    LR"(Inline $x^2$ and a display formula.
-
-$$x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}$$)", math));
-micula::SetMarkdownInline(*hint, LR"(Ratio $\frac{a}{b}$)", math);
+micula::MarkdownMath render = [](std::wstring source, bool display) {
+    return MakeFormulaFactory(std::move(source), display); // Application code
+};
+page->Add(new micula::MarkdownView(L"Inline $x^2$ and display math.\n\n$$x^2$$", render));
+micula::SetMarkdownInline(*hint, L"Ratio $a/b$", render);
 ```
 
 A display formula may also use separate opening and closing `$$` lines.
-With formula syntax enabled, the source stays readable if fonts are incomplete,
-parsing fails or a formula is wider than its wrapping column. The base
-Markdown controls stay C++17. To run the optional integration test, configure
-with `-DMICULA_BUILD_TESTS=ON -DMICULA_MATH_EXTENSION=<miculaext-scl2 checkout>`.
+Micula provides no formula renderer or fonts.
 
 ## Button
 

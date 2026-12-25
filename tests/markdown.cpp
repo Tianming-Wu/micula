@@ -1,15 +1,11 @@
 #include <micula/micula.h>
-#ifdef MICULA_TEST_MATH
-#include <micula/markdown_math.h>
-#include <filesystem>
-#endif
 #include <cstdio>
 #include <cstdlib>
 
 using namespace micula;
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); std::exit(1); } } while (0)
 
-int main(int argc, char **argv) {
+int main() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     detail::MarkdownLine line;
     line.Parse(L"\U0001F600 **a *b* c** ~~d~~ `` `**x**` `` \\* *open", {});
@@ -286,20 +282,18 @@ int main(int argc, char **argv) {
     SetMarkdownInline(hint, L"$**bold**$");
     CHECK(hint.GetText() == L"$bold$" && hint.Runs().size() == 1);
 
-    MarkdownMath math;
-#ifdef MICULA_TEST_MATH
-    miculaext::MathFonts faces;
-    CHECK(argc >= 2);
-    math = MarkdownMathView(faces);
-    CHECK(!math(L"x", false));
-    CHECK(faces.Load(std::filesystem::path(argv[1]).wstring()));
-    CHECK(math(L"x", false));
-    CHECK(!math(L"\\unknowncommand", false));
-#endif
+    std::vector<std::pair<std::wstring, bool>> formulas;
+    MarkdownMath math = [&](std::wstring source, bool display) -> RichLabel::InlineFactory {
+        formulas.emplace_back(std::move(source), display);
+        return {}; // An unsupported formula keeps the literal source.
+    };
     MarkdownView doc(L"## Markdown\nUse **bold**, *italic*, ~~old~~ and `code`.\n\n"
                      L"Inline $\\frac{a}{b}$ here.\n\n$$\n\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n$$\n"
                      L"```cpp\n  auto x = 42;\n```", math);
+    CHECK(formulas.size() == 2 && !formulas[0].second && formulas[1].second);
+    CHECK(formulas[0].first == L"\\frac{a}{b}");
     CHECK(doc.children.size() == 5);
+    CHECK(std::wstring(doc.children[2]->AccessibleName()) == L"Inline $\\frac{a}{b}$ here.");
     doc.SetCodeCopyButtonsVisible(true);
     doc.rect = Rect(0, 0, room.width, doc.Measure(room).h.size);
     ArrangeSubtree(&doc, fonts);
@@ -331,9 +325,6 @@ int main(int argc, char **argv) {
     CHECK(probe.HitTestIn(&doc, block->rect.left + copy->rect.left + 8,
                           block->rect.top + copy->rect.top + 8) == copy);
     CHECK(!block->Covers(block->rect.left + 16, block->rect.bottom - 16));
-#ifdef MICULA_TEST_MATH
-    CHECK(Height(doc.children[2]->rect) > wide);
-#endif
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
     CHECK(Device().d2dDevice);

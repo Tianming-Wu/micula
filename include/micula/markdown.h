@@ -73,16 +73,17 @@ public:
     }
 };
 
+} // namespace detail
+
+// Wrap a detached widget for a RichLabel inline factory. Dimensions are in DIPs.
 inline Microsoft::WRL::ComPtr<IDWriteInlineObject> MakeInlineWidget(
     const std::shared_ptr<Widget> &view, const Painter *p, Surface *surface,
     float width, float height, float baseline, float pad = 0) {
     Microsoft::WRL::ComPtr<IDWriteInlineObject> object;
-    object.Attach(new InlineWidget(view, p, surface,
+    object.Attach(new detail::InlineWidget(view, p, surface,
         {width + 2 * pad, height + 2 * pad, baseline + pad, FALSE}, pad));
     return object;
 }
-
-} // namespace detail
 
 // An empty callback disables formula syntax. An enabled callback may return
 // an empty factory to keep an unsupported formula literal.
