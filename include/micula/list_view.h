@@ -1284,10 +1284,9 @@ struct ListView : ScrollView {
             const float opacity = RowOpacity(i);
             if (opacity <= 0) return;
             if (opacity < 1)
-                p.rt->PushLayer(D2D1::LayerParameters(row, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                     D2D1::IdentityMatrix(), opacity), nullptr);
+                p.PushOpacity(row, opacity);
             Draw(p, i, row, false, i == hot && Enabled(i));
-            if (opacity < 1) p.rt->PopLayer();
+            if (opacity < 1) p.PopOpacity();
         });
         if (!Sorting() && !AccessibleMultiple() && current_ >= 0) {
             // Never search the backing collection on a paint. A selected item

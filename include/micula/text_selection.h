@@ -1,6 +1,6 @@
 #pragma once
 
-#include "window.h"
+#include "text_layout.h"
 #include <algorithm>
 #include <cstring>
 #include <string_view>
@@ -8,10 +8,7 @@
 namespace micula::detail {
 
 inline size_t TextHit(IDWriteTextLayout *layout, float x, float y, size_t size) {
-    BOOL trailing = FALSE, inside = FALSE;
-    DWRITE_HIT_TEST_METRICS m{};
-    if (!layout || FAILED(layout->HitTestPoint(x, y, &trailing, &inside, &m))) return 0;
-    return (std::min)(size, size_t(m.textPosition) + (trailing ? m.length : 0));
+    return (std::min)(size, TextLayout(layout).Hit(Point(x, y)).caret);
 }
 
 struct TextSelection {
@@ -22,16 +19,8 @@ struct TextSelection {
 
     void Paint(const Painter &p, IDWriteTextLayout *layout, PointF origin) const {
         if (!layout || Empty()) return;
-        UINT32 count = 0;
-        layout->HitTestTextRange(UINT32(First()), UINT32(Last() - First()), origin.x, origin.y,
-                                 nullptr, 0, &count);
-        if (!count) return;
-        std::vector<DWRITE_HIT_TEST_METRICS> boxes(count);
-        if (FAILED(layout->HitTestTextRange(UINT32(First()), UINT32(Last() - First()), origin.x, origin.y,
-                                            boxes.data(), count, &count))) return;
-        const auto color = Fade(p.pal->accent, p.pal->dark ? .42f : .25f);
-        for (const auto &b : boxes)
-            p.Fill(Rect(b.left, b.top, (std::max)(b.width, 2.f), b.height), color);
+        TextLayout(layout).PaintSelection(p, origin, First(), Last(),
+                                          Fade(p.pal->accent, p.pal->dark ? .42f : .25f));
     }
 };
 

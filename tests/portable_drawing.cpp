@@ -1,4 +1,5 @@
 #include <micula/platform.h>
+#include <micula/text_layout.h>
 #include <micula/custom_layout.h>
 #include <micula/flyout.h>
 #include <micula/button.h>
@@ -18,6 +19,15 @@ struct Panel:Widget {
     void Paint(const Painter &)override{}
 };
 int main(){
+    auto &fonts = CurrentFonts();
+    TextLayout wide(fonts, fonts.body, L"A\U0001f600B", 400);
+    TextLayout lines(fonts, fonts.body, L"A\nB", 400);
+    Check(wide && wide.Extent().width > 0 && lines.Extent().height > wide.Extent().height,
+          "layout measures line breaks");
+    Check(!wide.Hit(Point(500, 2)).inside && wide.Hit(Point(500, 2)).caret == 4,
+          "outside hit at UTF-16 end");
+    Check(wide.Hit(Point(1, 5)).inside && wide.Hit(Point(1, 5)).character == 0,
+          "first character hit");
     const RectF box=Rect(1,2,3,4);const PointF point=Point(5,6);
     const SizeF size=Size(7,8);const ColorF color=Rgba(.1f,.2f,.3f);
     Check(box.right==4&&box.bottom==6&&point.x==5&&size.height==8&&color.a==1,"public value helpers");

@@ -941,11 +941,10 @@ private:
                 if (a.node == n)
                     t = a.value;
             auto mid = D2D1::Point2F(x + 12, (r.top + r.bottom) * .5f);
-            D2D1::Matrix3x2F old;
-            p.rt->GetTransform(&old);
-            p.rt->SetTransform(D2D1::Matrix3x2F::Rotation(90 * t, mid) * old);
+            const auto old = p.Save();
+            p.Rotate(90 * t, mid.x, mid.y);
             p.Text(glyph::kChevronRight, Rect(mid.x - 6, mid.y - 9, 12, 18), p.font->iconSmall, fg);
-            p.rt->SetTransform(old);
+            p.Restore(old);
         }
         RectF area{x + 24, r.top, right, r.bottom};
         if (checkMode != TreeCheckMode::None) {

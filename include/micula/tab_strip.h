@@ -515,7 +515,7 @@ inline void TabStrip::Paint(const Painter &p) {
     auto clip = rect;
     clip.left = (std::max)(clip.left,coveredUntil_);
     if (clip.left >= clip.right) return;
-    p.rt->PushAxisAlignedClip(clip,D2D1_ANTIALIAS_MODE_ALIASED);
+    p.PushClip(clip);
     auto action = [&](Part part, Glyph icon, bool available, int i = -1, float shift = 0) {
         auto r = ButtonBox(g,part,i);
         r.left += shift;
@@ -592,7 +592,7 @@ inline void TabStrip::Paint(const Painter &p) {
         p.PopClip();
     }
     if (g.overflow) p.PopClip();
-    p.rt->PopAxisAlignedClip();
+    p.PopClip();
 }
 
 } // namespace micula

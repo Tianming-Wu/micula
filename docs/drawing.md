@@ -47,7 +47,36 @@ measure.font = &fonts;
 const float w = measure.MeasureWidth(L"Label", fonts.body);
 ```
 
-### Geometry
+### Transform and opacity
+
+`Painter::Translation()` returns the current translation in surface DIPs without
+changing the saved state. Treat the result of `Save()` as an opaque token and
+pass it back to `Restore()`. Pair `PushOpacity(bounds, alpha)` with `PopOpacity()`
+to composite a group of primitives at one opacity. Use local bounds and alpha in [0, 1].
+
+### Paragraph layout
+
+Include `micula/text_layout.h` or the aggregate header. Create and use layouts
+on the UI thread. Recreate the layout when text, format or available width changes.
+
+```cpp
+micula::TextLayout paragraph(*p.font, p.font->body, text, micula::Width(rect));
+if (paragraph) {
+    const auto origin = micula::Point(rect.left, rect.top);
+    paragraph.PaintSelection(p, origin, first, last, p.pal->subtlePressed);
+    paragraph.Paint(p, origin, p.pal->textPrimary);
+}
+```
+
+`Extent()` measures the laid-out text in DIPs. `Hit(point)` takes a point relative
+to the paragraph origin. Use `caret` for a nearby insertion position and check
+`inside` before using `character` for a link. Offsets and half-open selection
+ranges count UTF-16 code units, even on hosts with 32-bit `wchar_t`.
+On Windows the constructor taking an existing DirectWrite layout retains it,
+including any styled runs and inline objects. The common constructor accepts
+one format for the paragraph.
+
+### Geometry helpers
 
 `micula/platform.h` exposes `RectF`, `PointF`, `SizeF`, `ColorF`, `TextFormat`
 and `KeyCode`. On Windows these are exact aliases for the corresponding SDK types;

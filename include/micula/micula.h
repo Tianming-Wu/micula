@@ -24,6 +24,7 @@
 #pragma once
 
 #include "widgets.h"
+#include "text_layout.h"
 
 #include "custom_layout.h"
 #include "row_layout.h"

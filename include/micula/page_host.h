@@ -151,9 +151,10 @@ inline void PageHost::Paint(const Painter &p) {
     const auto distance = SlideDistance();
     // The old page is hidden from layout and input. Draw its last geometry under the new page.
     const auto transform = p.Save();
+    const auto offset = p.Translation();
     p.PushClip(rect);
-    PaintTree(p, old, transform._31 + rect.left + departureStart_.x - distance.x * travel,
-              transform._32 + rect.top + departureStart_.y - distance.y * travel, nullptr, true,
+    PaintTree(p, old, offset.x + rect.left + departureStart_.x - distance.x * travel,
+              offset.y + rect.top + departureStart_.y - distance.y * travel, nullptr, true,
               departureOpacity_ * remaining * remaining * remaining);
     p.PopClip();
     p.Restore(transform);

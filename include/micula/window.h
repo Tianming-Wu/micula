@@ -467,6 +467,12 @@ struct Painter {
     }
 
     D2D1::Matrix3x2F Save() const { D2D1::Matrix3x2F m; rt->GetTransform(&m); return m; }
+    PointF Translation() const { const auto m = Save(); return Point(m._31, m._32); }
+    void PushOpacity(const RectF &bounds, float opacity) const {
+        rt->PushLayer(D2D1::LayerParameters(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                            D2D1::IdentityMatrix(), opacity), nullptr);
+    }
+    void PopOpacity() const { rt->PopLayer(); }
     void Restore(const D2D1_MATRIX_3X2_F &m) const { rt->SetTransform(m); }
     void Rotate(float degrees, float x, float y) const {
         rt->SetTransform(D2D1::Matrix3x2F::Rotation(degrees, Point(x, y)) * Save());

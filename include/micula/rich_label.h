@@ -55,10 +55,9 @@ struct RichLabel : Label {
     // Unlike the nearest caret, a link hit must be inside the actual text.
     bool HitCharacter(const Fonts &fonts, float x, float y, size_t &at) const {
         const auto layout = MakeLayout(fonts, Width(rect), Height(rect));
-        DWRITE_HIT_TEST_METRICS hit{};
-        BOOL trailing = FALSE, inside = FALSE;
-        if (!layout || FAILED(layout->HitTestPoint(x, y, &trailing, &inside, &hit)) || !inside) return false;
-        at = hit.textPosition;
+        const auto hit = TextLayout(layout.Get()).Hit(Point(x, y));
+        if (!hit.inside) return false;
+        at = hit.character;
         return true;
     }
 
@@ -100,7 +99,7 @@ struct RichLabel : Label {
             return;
         }
         const auto fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
-        p.rt->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED);
+        p.PushClip(rect);
         // DirectWrite splits a range at line wraps and changes of reading direction.
         std::vector<DWRITE_HIT_TEST_METRICS> boxes;
         for (const auto &run : runs_) {
@@ -124,8 +123,8 @@ struct RichLabel : Label {
             }
         }
         selection_.Paint(p, layout.Get(), Point(rect.left, rect.top));
-        p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg));
-        p.rt->PopAxisAlignedClip();
+        TextLayout(layout.Get()).Paint(p, Point(rect.left, rect.top), fg);
+        p.PopClip();
     }
 
 private:

@@ -245,10 +245,9 @@ public:
     static void Label(const Painter &p, const std::wstring &s, const D2D1_RECT_F &text,
                       float from, float to, const D2D1_COLOR_F &c) {
         if (to <= from) return;
-        p.rt->PushAxisAlignedClip({ from, text.top, to, text.bottom },
-                                  D2D1_ANTIALIAS_MODE_ALIASED);
+        p.PushClip({ from, text.top, to, text.bottom });
         p.Text(s, text, p.font->body, c);
-        p.rt->PopAxisAlignedClip();
+        p.PopClip();
     }
 };
 

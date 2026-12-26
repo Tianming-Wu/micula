@@ -8,6 +8,9 @@ library can be: a minor version may break.
 
 ### Added
 
+- `TextLayout` measures wrapped text, maps points to UTF-16 offsets and draws text and selections.
+  Painter exposes translation and bounded opacity groups for custom controls.
+
 - Added live localization with embedded catalogs, per-window and per-widget overrides,
   deferred formatting, and an optional `micula-tr` tool for extracting and checking translations.
   See the [migration table](docs/localization.md#migration) for text fields replaced by accessors.
