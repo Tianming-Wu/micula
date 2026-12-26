@@ -14,6 +14,11 @@
 | `const Fonts *font` | The window's text formats. |
 | `ID2D1Brush *Brush(const D2D1_COLOR_F &c) const` | A solid brush set to `c`. One brush is reused, so use it before asking for another color. |
 | `void Fill(const D2D1_RECT_F &r, const D2D1_COLOR_F &c) const` | Fills a rectangle. |
+| `void StrokeEllipse(float x, float y, float rx, float ry, const ColorF &c, float width = 1) const` | Strokes an ellipse centred at (x, y) with the given radii. |
+| `void FillTriangle(PointF a, PointF b, PointF c, ColorF color) const` | Fills the triangle through three points. |
+| `FillLinearGradient(RectF r, PointF start, PointF end, stops)` | Fills a rectangle along the axis from start to end. Pass an array of `GradientStop{position, color}` in ascending order from 0 to 1. |
+| `DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels)` | Scales immutable premultiplied BGRA8 pixels into the destination. On Windows the owning surface reuses uploaded bitmaps. |
+| `void Rotate(float degrees, float x, float y) const` | Rotates clockwise around (x, y) in the current coordinate system. Use `Save` and `Restore` to scope the transform. |
 | `void FillRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c) const` | Fills a rounded rectangle. |
 | `void StrokeRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c, float width = 1) const` | Strokes a rounded rectangle inside `r`, so a 1-DIP border is sharp. The radius comes in with it -- an 8-DIP corner inset by 0.5 is a 7.5-DIP corner -- because outer radius minus the margin is the inner radius, and anything else leaves the corner not quite round where the stroke meets it. |
 | `void Panel(const D2D1_RECT_F &r, const Corners &c, const D2D1_COLOR_F &fill, const D2D1_COLOR_F &border = transparent, unsigned edges = edge::kAll, float width = 1) const` | Fills a panel whose four corners are chosen one by one, and strokes `border` inside its edge. `edges` is which edges the border runs along -- a corner needs both of the edges meeting there -- and a transparent border or `edges = 0` draws none. |

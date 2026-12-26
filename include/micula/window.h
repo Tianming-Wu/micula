@@ -445,6 +445,9 @@ inline double MonotonicSeconds();
 // has to be invalidated on every theme change and on every device loss, which is two
 // more places to get wrong for no measurable gain in a window that repaints when
 // somebody moves the mouse.
+struct ImagePixels;
+struct GradientStop { float position; ColorF color; };
+
 struct Painter {
     ID2D1DeviceContext   *rt = nullptr;
     ID2D1SolidColorBrush *br = nullptr;
@@ -453,6 +456,7 @@ struct Painter {
 
     // Ancestor clips in surface DIPs. A custom transform may rotate or scale the drawing.
     RectF clipBounds = D2D1::InfiniteRect();
+    Surface *imageSurface = nullptr;
     bool IntersectsClip(const RectF &r) const {
         if (clipBounds.top == D2D1::InfiniteRect().top && clipBounds.left == D2D1::InfiniteRect().left)
             return true;
@@ -464,11 +468,41 @@ struct Painter {
 
     D2D1::Matrix3x2F Save() const { D2D1::Matrix3x2F m; rt->GetTransform(&m); return m; }
     void Restore(const D2D1_MATRIX_3X2_F &m) const { rt->SetTransform(m); }
+    void Rotate(float degrees, float x, float y) const {
+        rt->SetTransform(D2D1::Matrix3x2F::Rotation(degrees, Point(x, y)) * Save());
+    }
     void PushClip(const RectF &r) const { rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
     void PopClip() const { rt->PopAxisAlignedClip(); }
     void FillEllipse(float x, float y, float rx, float ry, const ColorF &color) const {
         rt->FillEllipse(D2D1::Ellipse(Point(x, y), rx, ry), Brush(color));
     }
+    void StrokeEllipse(float x, float y, float rx, float ry, const ColorF &c, float w = 1) const {
+        rt->DrawEllipse(D2D1::Ellipse(Point(x, y), rx, ry), Brush(c), w);
+    }
+    void FillTriangle(PointF a, PointF b, PointF c, ColorF color) const {
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        rt->GetFactory(&factory);
+        if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+        sink->BeginFigure(a, D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(b);
+        sink->AddLine(c);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) rt->FillGeometry(path.Get(), Brush(color));
+    }
+    template<size_t N>
+    void FillLinearGradient(RectF r, PointF start, PointF end, const GradientStop (&stops)[N]) const {
+        D2D1_GRADIENT_STOP native[N];
+        for (size_t i = 0; i < N; ++i) native[i] = {stops[i].position, stops[i].color};
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(native, UINT32(N), &colors)) &&
+            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
+                                                    colors.Get(), &brush)))
+            rt->FillRectangle(r, brush.Get());
+    }
+    void DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const;
 
     ID2D1Brush *Brush(const D2D1_COLOR_F &c) const { br->SetColor(c); return br; }
 
@@ -2717,6 +2751,7 @@ inline void Surface::Paint() {
     BeforeDraw();
     Painter p;
     p.rt = dc; p.br = brush; p.font = &fonts; p.pal = &pal;
+    p.imageSurface = this;
     auto *lifted = LiftedWidget();
     const auto drag = DragState() && localDrag->position.phase == DragPhase::Dragging ? localDrag : nullptr;
     const float opacity = drag && std::isfinite(drag->source.previewOpacity)
@@ -3031,6 +3066,25 @@ inline ID2D1Bitmap1 *Surface::CachedImage(ImageKey key) {
     }
     auto entry = images.emplace(std::move(key), ImageEntry{std::move(bitmap), ++imageCacheClock});
     return entry.first->second.bitmap.Get();
+}
+
+inline void Painter::DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const {
+    if (!pixels || !IntersectsClip(dest)) return;
+    // A drag preview can be drawn on another device, outside the surface cache.
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> local;
+    ID2D1Bitmap1 *bitmap = nullptr;
+    if (imageSurface && imageSurface->dc == rt) {
+        bitmap = imageSurface->Image(pixels);
+    } else {
+        const auto w = pixels->width, h = pixels->height;
+        if (!w || !h || w > rt->GetMaximumBitmapSize() || h > rt->GetMaximumBitmapSize() ||
+            pixels->bytes.size() / (std::uint64_t(w) * 4) < h) return;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(rt->CreateBitmap(D2D1::SizeU(w, h), pixels->bytes.data(), w * 4, &props, &local))) return;
+        bitmap = local.Get();
+    }
+    if (bitmap) rt->DrawBitmap(bitmap, &dest, 1.f, D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
 inline void Window::SetCaptionButtons(std::vector<CaptionButton> buttons) {
