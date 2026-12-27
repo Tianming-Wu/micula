@@ -6,12 +6,24 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
 ### Breaking changes
 
 - Rename `Button::glyph` and `NavItem::glyph` to `icon`, and `TextBox::clearGlyph` to
   `clearIcon`. Update member access before rebuilding. `Glyph` and `glyph::` remain available.
+- Localizable text and option fields now use accessors. For example, replace
+  `button.label = value` with `button.SetLabel(value)` and read it with `GetLabel()`.
+  See the [migration table](docs/localization.md#migration) for the other controls.
 
 ### Added
+
+- Windows captions support a leading widget, a back button, adaptive title padding
+  and a visible title alongside tabs. Nested strips can share the page outline.
+- Markdown supports tables, alerts, images, selection, copying, anchor navigation
+  and code blocks. Formula syntax requires an application-provided renderer.
+- Windows color pickers support inline and popup layouts, a color wheel and
+  optional HEX, RGB and HSV inputs. Text boxes support opt-in drag and drop.
 
 - Windows `TabStrip::SetMotion` offers slide, stretch and rise transitions with
   hover fades. The default `TabMotion::None` keeps selection immediate.
@@ -59,6 +71,10 @@ library can be: a minor version may break.
 
 ### Fixed
 
+- Layer smoke fades over the caption and page together. Peeking navigation panes
+  still dim only the page.
+- Single-line labels reserve their natural line height. Segmented controls keep
+  drawing, hit testing and accessibility bounds aligned during width changes.
 - Vector icon factories compile with Clang. Layer animations and navigation icon effects balance Painter saves and clips.
 - Release incomplete rendering resources so a later paint can rebuild a missing target.
 
