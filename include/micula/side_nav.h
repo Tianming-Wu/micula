@@ -1260,8 +1260,8 @@ public:
                 if (chosen && IconPlaying() && phase_.value > 0) {
                     const auto clip = MotionBox(r);
                     if (Height(clip) > 0 && micula::Width(clip) > 0) {
-                        const auto saved = p.Save();
                         p.PushClip(clip);
+                        const auto saved = p.Save();
                         if (effect.sample) {
                             const auto pose = effect.sample(phase_.value);
                             const auto center = Point(iconX+10, top+rowH/2);

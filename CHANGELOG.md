@@ -49,6 +49,7 @@ library can be: a minor version may break.
 
 ### Fixed
 
+- Vector icon factories compile with Clang. Layer animations and navigation icon effects balance Painter saves and clips.
 - Release incomplete rendering resources so a later paint can rebuild a missing target.
 
 ## [0.14.0] - 2026-12-18

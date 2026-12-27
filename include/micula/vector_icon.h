@@ -53,9 +53,9 @@ class Shape final : public IconShape {
     mutable Painter::Path path_;
 
 public:
-    template<auto &path>
-    Shape(Source<path>, float view, float size, Frame still, Sample sample)
-        : commands_(Source<path>::data.data()), count_(Source<path>::data.size()), view_(view), size_(size),
+    template<class Compiled>
+    Shape(Compiled, float view, float size, Frame still, Sample sample)
+        : commands_(Compiled::data.data()), count_(Compiled::data.size()), view_(view), size_(size),
           still_(still), sample_(std::move(sample)) {}
     float Width(const Fonts &, TextFormat *) const override { return size_; }
     bool AnimationWanted() const override { return sample_ && Animations(); }
@@ -134,11 +134,10 @@ public:
         const float side = (std::min)({size_, micula::Width(box), Height(box)});
         if (!(side > 0 && view_ > 0)) return;
         const auto bounds = Rect((box.left+box.right-side)/2, (box.top+box.bottom-side)/2, side, side);
-        const auto original = p.Save();
         p.PushClip(bounds);
+        const auto original = p.Save();
         p.Translate(bounds.left, bounds.top);
         p.Scale(side/view_, side/view_, 0, 0);
-        const auto base = p.Save();
         for (size_t i = 0; i < layers_.size(); ++i) {
             const auto &layer = layers_[i];
             LayerFrame frame{layer.style, ink, Point(view_/2,view_/2)};
@@ -150,6 +149,7 @@ public:
             frame.ink.a *= alpha;
             frame.style.from.a *= alpha;
             frame.style.to.a *= alpha;
+            const auto base = p.Save();
             if (frame.offset.x || frame.offset.y) p.Translate(frame.offset.x, frame.offset.y);
             if (frame.degrees) p.Rotate(frame.degrees, frame.pivot.x, frame.pivot.y);
             if (frame.scaleX != 1 || frame.scaleY != 1)
