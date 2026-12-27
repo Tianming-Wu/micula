@@ -113,7 +113,7 @@ public:
     }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 
     // **Words are not something the pointer can act on.** A line of text is a widget because the
     // arrangement and the screen reader both have to reach it, and the pointer is the one thing that
@@ -195,7 +195,7 @@ public:
     bool Covers(float, float) const override { return false; }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 };
 
 // The page's own title: the one line at the top of a page, in the window's title size.
@@ -236,7 +236,7 @@ public:
     bool Covers(float, float) const override { return false; }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 };
 
 }  // namespace micula

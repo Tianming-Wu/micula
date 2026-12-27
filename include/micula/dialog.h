@@ -286,7 +286,7 @@ public:
 
     // A question is a group of things: what it asks, and how to answer it.
     const wchar_t *AccessibleName() const override { return GetTitle().empty() ? nullptr : GetTitle().c_str(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
 
 private:
     bool picked = false;

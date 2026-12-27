@@ -221,7 +221,7 @@ public:
 
     // A row of a page is a group of things: the words, the control, and what the control is set to.
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
 };
 
 inline D2D1_RECT_F CardLayout::Content(const D2D1_RECT_F &box) const {

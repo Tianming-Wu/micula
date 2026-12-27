@@ -134,7 +134,7 @@ struct TabStrip : Widget {
         }
         return true;
     }
-    int AccessibleType() const override { return UIA_TabControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Tab; }
     int AccessibleItems() const override { return Count(); }
     std::vector<int> AccessibleSelection() const override {
         return SelectedIndex(selected_, AccessibleItems());
@@ -148,7 +148,7 @@ struct TabStrip : Widget {
         if (i < 0 || i >= Count()) return false;
         const auto g = Geometry();
         const auto box = VisibleCell(g,i);
-        out = {TitleAt(i).c_str(), UIA_TabItemControlTypeId, i, i == selected_,box,Width(box)>0};
+        out = {TitleAt(i).c_str(), detail::LegacyControlType(AccessibleRole::TabItem), i, i == selected_,box,Width(box)>0};
         return true;
     }
     Tip TipAt(float x, float y) const override {

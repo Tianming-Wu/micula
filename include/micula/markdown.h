@@ -295,7 +295,7 @@ struct MarkdownPicture : ImageView {
         if (selected) p.Fill(rect, Fade(p.pal->accent, .25f));
     }
     const wchar_t *AccessibleName() const override { return fallback.AccessibleName(); }
-    int AccessibleType() const override { return UIA_ImageControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Image; }
     bool Covers(float, float) const override { return false; }
 
     bool selected = false;

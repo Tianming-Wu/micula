@@ -112,6 +112,25 @@ void Automation() {
     int called = -1;
     l.onInvoked = [&](int i) { called = i; };
     UiaElement root(&s, l.uid), a(&s, l.uid, 0), b(&s, l.uid, 999);
+    CHECK(l.GetAccessibleRole() == AccessibleRole::List && l.AccessibleType() == UIA_ListControlTypeId);
+    CHECK(l.AccessibleNeighbor(0, AccessibleDirection::NextSibling) == 1);
+    Widget::Item row;
+    CHECK(l.AccessibleItem(0, row) && row.GetAccessibleRole() == AccessibleRole::ListItem);
+    VARIANT value{};
+    CHECK(root.GetPropertyValue(UIA_AutomationIdPropertyId, &value) == S_OK && value.vt == VT_EMPTY);
+    l.SetAutomationId(L"files");
+    l.SetTips(L"Tip");
+    CHECK(l.GetAccessibleDescription() == L"Tip");
+    l.SetAccessibleDescription(L"Choose files");
+    l.SetAccessibleName(L"Files");
+    CHECK(root.GetPropertyValue(UIA_AutomationIdPropertyId, &value) == S_OK &&
+          value.vt == VT_BSTR && std::wstring(value.bstrVal) == L"files");
+    VariantClear(&value);
+    CHECK(a.GetPropertyValue(UIA_AutomationIdPropertyId, &value) == S_OK && value.vt == VT_EMPTY);
+    CHECK(root.GetPropertyValue(UIA_HelpTextPropertyId, &value) == S_OK &&
+          value.vt == VT_BSTR && std::wstring(value.bstrVal) == L"Choose files");
+    VariantClear(&value);
+    CHECK(l.GetTips() == L"Tip");
     IUnknown *pattern = nullptr;
     for (auto id :
          {UIA_SelectionItemPatternId, UIA_InvokePatternId, UIA_TogglePatternId, UIA_ScrollItemPatternId}) {

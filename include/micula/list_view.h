@@ -1307,7 +1307,7 @@ struct ListView : ScrollView {
     mutable std::wstring accessibleName_;
 
   public:
-    int AccessibleType() const override { return UIA_ListControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::List; }
     bool AccessibleHierarchy() const override { return true; }
     int AccessibleStructureVersion() const override { return version_; }
     int AccessibleItems() const override { return count_; }
@@ -1384,19 +1384,19 @@ struct ListView : ScrollView {
         edits_.clear();
         return out;
     }
-    int AccessibleRelative(int key, int dir) const override {
+    int NavigateAccessible(int key, AccessibleDirection dir) const override {
         if (key < 0) {
-            if (dir == NavigateDirection_FirstChild)
+            if (dir == AccessibleDirection::FirstChild)
                 return KeyAt(0);
-            if (dir == NavigateDirection_LastChild)
+            if (dir == AccessibleDirection::LastChild)
                 return KeyAt(count_ - 1);
         }
         int i = IndexOf(key);
         if (i < 0)
             return -1;
-        if (dir == NavigateDirection_NextSibling)
+        if (dir == AccessibleDirection::NextSibling)
             return KeyAt(i + 1);
-        if (dir == NavigateDirection_PreviousSibling)
+        if (dir == AccessibleDirection::PreviousSibling)
             return KeyAt(i - 1);
         return -1;
     }
@@ -1407,7 +1407,7 @@ struct ListView : ScrollView {
         Build();
         accessibleName_ = Name(i);
         it.name = accessibleName_.c_str();
-        it.type = UIA_ListItemControlTypeId;
+        it.SetRole(AccessibleRole::ListItem);
         it.enabled = Enabled(i);
         it.selected = IsSelected(i);
         it.index = mode_ == ListSelectionMode::None ? -1 : key;

@@ -213,7 +213,7 @@ public:
     }
 
     bool Focusable() const override { return true; }
-    int AccessibleType() const override { return UIA_ComboBoxControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ComboBox; }
     bool AccessibleActionable() const override { return true; }
     // **What is chosen is the control's value, not its name**: a combo box is named by the words beside
     // it -- which is the card it is on, and what `Card::Set` puts on it -- and read out as "Move files
@@ -640,7 +640,7 @@ struct DropDownList : Widget {
         }
     }
 
-    int AccessibleType() const override { return UIA_ListControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::List; }
 
     // **The rows, one element each.** A list of forty options is one widget and forty things a client
     // has to be able to read one at a time -- "Row 14, 15 of 40, selected" -- so the children of this
@@ -652,7 +652,7 @@ struct DropDownList : Widget {
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= Count()) return false;
         out.name = dd->Options()[i].c_str();
-        out.type = UIA_ListItemControlTypeId;
+        out.SetRole(AccessibleRole::ListItem);
         out.index = i;                        // the page's own number for the option
         out.selected = (i == dd->selected);
         const float top = RowTop(i);

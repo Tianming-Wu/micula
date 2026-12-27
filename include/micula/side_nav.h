@@ -296,7 +296,7 @@ struct SideNav : Widget {
     // selected" rather than one pane with a name and nothing under it. A heading is an item too, since
     // a client has to be able to read the group it labels, and it is not a place a choice can be: the
     // difference is the index, which a heading does not have. See `Widget::AccessibleItems`.
-    int AccessibleType() const override { return UIA_ListControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::List; }
     int AccessibleItems() const override { return int(items.size() + footer.size()); }
     std::vector<int> AccessibleSelection() const override {
         // UIA includes headings in its row indices. Application selection skips them.
@@ -316,7 +316,7 @@ struct SideNav : Widget {
         const Row &r = local[i];
         if (!r.item) return false;
         out.name = r.item->label.Get(LanguageContext()).c_str();
-        out.type = r.item->header ? UIA_TextControlTypeId : UIA_ListItemControlTypeId;
+        out.SetRole(r.item->header ? AccessibleRole::Text : AccessibleRole::ListItem);
         out.index = r.item->header ? -1 : r.index;
         out.selected = !r.item->header && r.index == selected;
         // The row's box in this widget's own space, which is the space its `rect` is in and the space the

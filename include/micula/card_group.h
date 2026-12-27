@@ -98,7 +98,7 @@ struct CardGroup : View {
         return { GroupLayout().topConnected ? 0.0f : r,
                  GroupLayout().topConnected ? 0.0f : r, r, r };
     }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
     bool Animating() const override {
         if (moving_) return true;
         for (const auto &child : children)
@@ -342,7 +342,7 @@ struct CardExpanderHeader : Card {
     bool Focusable() const override { return true; }
     void OnClick() override;
     bool OnKey(WPARAM key) override;
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
     int AccessibleExpanded() const override;
     bool AccessibleWritable() const override { return true; }
@@ -418,7 +418,7 @@ struct CardExpander : View {
         return { r, r, r, r };
     }
     const wchar_t *AccessibleName() const override { return header->AccessibleLabel(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
     int AccessibleExpanded() const override { return open_ ? 1 : 0; }
     bool AccessibleWritable() const override { return true; }
     bool AccessibleSetExpanded(bool open) override { SetExpanded(open); return true; }

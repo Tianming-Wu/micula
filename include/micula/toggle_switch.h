@@ -60,7 +60,7 @@ public:
     // with the Toggle pattern rather than as a check box, and so does this. See the UIA section
     // of window.h.
     const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Switch; }
     int AccessibleToggle() const override { return on ? 1 : 0; }
     // A switch is a client's to flip: this is what the Toggle pattern asks before it acts. True
     // here, and in `CheckBox` only when the page has not taken the state for itself.

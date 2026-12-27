@@ -431,13 +431,30 @@ for it. The events below are the one half it does not get: the comparison that r
 a `Window`'s own frame, so a menu's rows are there to be read but the row the arrow keys are on is not
 announced as it moves.
 
-What a control has to say is a handful of virtuals, and one string for the page's half of it:
+Controls expose roles, names, state and actions through `Widget`. A backend reads
+`GetAccessibleRole()` on a widget or a virtual item. A custom control overrides
+`DescribeRole()` and uses `Item::SetRole()` for virtual rows. For hierarchy navigation,
+override `NavigateAccessible(key, AccessibleDirection)` and query `AccessibleNeighbor(key, direction)`.
+Existing integer overrides of `AccessibleType()` and `AccessibleRelative()` remain supported.
 
+```cpp
+button.SetAutomationId(L"start_stop");
+button.SetAccessibleName(L"Stop");
+button.SetAccessibleDescription(L"Stop the running task");
+```
+
+Keep the ID stable across language and label changes. Choose a distinct ID among siblings.
+Virtual rows do not inherit the owning widget's ID.
+
+| API | Meaning |
 |---|---|
-| `SetTips(Text)`, `GetTips()` | The tooltip text, and the same string is what a client reads as the help text. One string, because what a control says in a tooltip and what it says to somebody who cannot see it are the same thought. `Tips` (tip.h) is what shows it -- see [Tips](#tips). |
+| `SetTips(Text)`, `GetTips()` | Tooltip text and default help text. See [Tips](#tips). |
+| `SetAutomationId(std::wstring)`, `GetAutomationId()` | Optional unlocalized identifier exposed as UIA AutomationId. |
+| `SetAccessibleDescription(Text)`, `GetAccessibleDescription()` | Localizable help text exposed as UIA HelpText. An empty description falls back to the tooltip. |
+| `virtual AccessibleRole DescribeRole() const` | Defaults to `Custom`. Windows exposes `Switch` as Button and `ScrollView` as Pane. |
 | `SetAccessibleName(Text)`, `GetAccessibleName()` | What the page calls the control, for the times the page knows a name the control does not -- the words beside a switch are page text and are not part of it, and a page cannot override a virtual on a control it did not write. Set, and it wins over `AccessibleName()` below. |
 | `virtual const wchar_t *AccessibleName() const` | What the control is called. Null for a control whose whole content is a glyph, which is an honest answer and better than a name made up from the class. |
-| `virtual int AccessibleType() const` | The UIA control type -- `UIA_ButtonControlTypeId` and the rest. `UIA_CustomControlTypeId` by default. |
+| `virtual int AccessibleType() const` | Legacy UIA control type derived from the role by default. |
 | `virtual int AccessibleToggle() const` | -1 when the control is not a switch; otherwise 0 off, 1 on, 2 indeterminate. |
 | `virtual bool AccessibleValue(std::wstring &out) const` | False when there is no value worth reading. True fills `out` with what a client should say -- `"40%"` rather than 0.4, because the formatting is the control's business, not the client's. |
 | `virtual bool AccessibleActionable() const` | Whether `OnActivate` -- Space -- does something a client may ask for. Invoke and Toggle both land on it, so a control wired up for the keyboard is wired up for a screen reader by the same code. |

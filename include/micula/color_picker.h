@@ -706,7 +706,7 @@ struct ColorPickerButton : ColorPreview {
             Post(popup_->ownerWindow, [hold = popup_] {});
     }
     bool Focusable() const override { return true; }
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     int AccessibleExpanded() const override { return Editor() ? 1 : 0; }
     bool AccessibleSetExpanded(bool open) override {
         SetOpen(open);

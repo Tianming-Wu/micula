@@ -8,6 +8,8 @@ library can be: a minor version may break.
 
 ### Added
 
+- Widgets and virtual items expose platform-independent accessibility roles and hierarchy navigation.
+  Widgets accept stable automation IDs and localized descriptions for Windows UI Automation.
 - `TextLayout` measures wrapped text, maps points to UTF-16 offsets and draws text and selections.
   Painter exposes translation and bounded opacity groups for custom controls.
 

@@ -18,7 +18,25 @@ struct Panel:Widget {
     micula::Want Measure(const Room &)const override{return {Axis::Fixed(100),Axis::Fixed(100)};}
     void Paint(const Painter &)override{}
 };
+struct LegacyPanel : Panel {
+    int AccessibleType() const override { return UIA_EditControlTypeId; }
+    int AccessibleRelative(int key, int direction) const override {
+        return direction == NavigateDirection_Parent ? key - 1 : -1;
+    }
+};
 int main(){
+    LegacyPanel legacy;
+    Check(legacy.GetAccessibleRole() == AccessibleRole::Edit &&
+          legacy.AccessibleNeighbor(4, AccessibleDirection::Parent) == 3, "legacy overrides");
+    ScrollView scrollView;
+    Check(scrollView.GetAccessibleRole() == AccessibleRole::ScrollView &&
+          scrollView.AccessibleType() == UIA_PaneControlTypeId, "scroll view role");
+    Widget::Item item;
+    item.SetRole(AccessibleRole::Switch);
+    Check(item.type == UIA_ButtonControlTypeId && item.GetAccessibleRole() == AccessibleRole::Switch,
+          "switch role");
+    item.type = UIA_RadioButtonControlTypeId;
+    Check(item.GetAccessibleRole() == AccessibleRole::RadioButton, "legacy item type");
     auto &fonts = CurrentFonts();
     TextLayout wide(fonts, fonts.body, L"A\U0001f600B", 400);
     TextLayout lines(fonts, fonts.body, L"A\nB", 400);

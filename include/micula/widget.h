@@ -13,8 +13,7 @@
 #include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
-#include <uiautomationcore.h>
-#include <uiautomationclient.h>     // the UIA_* control type ids
+#include "accessibility.h"
 
 #include <algorithm>
 #include <cmath>
@@ -460,7 +459,8 @@ public:
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
 private:
-    detail::ControlText accessiblename_;
+    detail::ControlText accessiblename_, accessibleDescription_;
+    std::wstring automationId_;
 public:
     const std::wstring &GetAccessibleName() const { return accessiblename_.Get(LanguageContext()); }
     void SetAccessibleName(micula::Text value) {
@@ -468,6 +468,13 @@ public:
         InvalidateLayout();
         Invalidate();
     }
+    const std::wstring &GetAutomationId() const { return automationId_; }
+    void SetAutomationId(std::wstring id) { automationId_ = std::move(id); }
+    const std::wstring &GetAccessibleDescription() const {
+        const auto &description = accessibleDescription_.Get(LanguageContext());
+        return description.empty() ? GetTips() : description;
+    }
+    void SetAccessibleDescription(micula::Text value) { accessibleDescription_.Set(std::move(value)); }
     bool useParentName = false;
     // A subtree may still be painting its closing animation after it has logically collapsed.
     // Its elements leave the automation tree immediately, without destroying the widgets.
@@ -482,7 +489,13 @@ public:
     }
     // Custom rather than Pane: a widget that has not said what it is has not said it is a container
     // either, and a client guessing from Custom guesses less wrong.
-    virtual int AccessibleType() const { return UIA_CustomControlTypeId; }
+    virtual AccessibleRole DescribeRole() const { return AccessibleRole::Custom; }
+    virtual int AccessibleType() const { return detail::LegacyControlType(DescribeRole()); }
+    AccessibleRole GetAccessibleRole() const {
+        const auto role = DescribeRole();
+        const int type = AccessibleType();
+        return detail::LegacyControlType(role) == type ? role : detail::RoleFromControlType(type);
+    }
     // -1 when this is not a switch; otherwise 0 off, 1 on, 2 indeterminate.
     virtual int AccessibleToggle() const { return -1; }
     // False when there is no value worth reading. True fills `out` with what a screen reader should
@@ -504,7 +517,14 @@ public:
     // from zero, and neither of those is the place.
     struct Item {
         const wchar_t *name = nullptr;   // what a screen reader reads out
-        int type = UIA_ListItemControlTypeId;
+        int type = detail::LegacyControlType(AccessibleRole::ListItem);
+        AccessibleRole GetAccessibleRole() const {
+            return detail::LegacyControlType(semanticRole) == type ? semanticRole : detail::RoleFromControlType(type);
+        }
+        void SetRole(AccessibleRole role) {
+            semanticRole = role;
+            type = detail::LegacyControlType(role);
+        }
         int index = -1;                  // the page's own number for it, when it has one
         bool selected = false;
         // Where it is drawn **in the space this widget's `rect` is measured in** -- the space a pointer hook
@@ -513,12 +533,13 @@ public:
         // carried out of its panel is an item a client is told about and cannot reach. The element adds the
         // accumulated origin of the widget's ancestors to this; the widget's own origin is already in it, and
         // a widget that got that wrong reports a row somewhere the row is not.
-        D2D1_RECT_F box = {};
+        RectF box = {};
         bool onscreen = false;
         int level = 0, position = 0, siblings = 0;
         int expanded = -1, toggle = -1;
         bool invokable = false;
         bool enabled = true;
+        AccessibleRole semanticRole = AccessibleRole::ListItem;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
     // then a client's children of it are its child widgets, which is the tree the page built.
@@ -549,7 +570,7 @@ public:
             const int key = AccessibleKey(i);
             Item it;
             if (AccessibleItem(key, it))
-                out.Add(key, AccessibleRelative(key, NavigateDirection_Parent), it.expanded, it.toggle, it.name);
+                out.Add(key, AccessibleNeighbor(key, AccessibleDirection::Parent), it.expanded, it.toggle, it.name);
         }
     }
     // Indices whose names or toggle values changed without changing the hierarchy.
@@ -576,7 +597,13 @@ public:
     virtual bool AccessibleInvokeKey(int) { return false; }
     virtual bool AccessibleToggleKey(int) { return false; }
     virtual int AccessibleKey(int i) const { return i; }
-    virtual int AccessibleRelative(int, int) const { return -1; }
+    virtual int NavigateAccessible(int, AccessibleDirection) const { return -1; }
+    virtual int AccessibleRelative(int key, int direction) const {
+        return NavigateAccessible(key, static_cast<AccessibleDirection>(direction));
+    }
+    int AccessibleNeighbor(int key, AccessibleDirection direction) const {
+        return AccessibleRelative(key, static_cast<int>(direction));
+    }
     virtual int AccessibleFocusedKey() const { return -1; }
     virtual int AccessibleKeyAt(float, float) const { return -1; }
     virtual bool AccessibleFocusKey(int) { return false; }
@@ -598,7 +625,7 @@ public:
     // labels are already drawn answers: a tip that repeats the word beside the cursor is noise.
     struct Tip {
         std::wstring text;
-        D2D1_RECT_F box = {};
+        RectF box = {};
         // **Beside rather than under**, for a tip about one thing in a column of them: a rail has the next
         // icon under every row, and a box of words that lands on it hides the thing next to the one it is
         // about. WinUI's own compact navigation pane asks for its tooltips on the right.

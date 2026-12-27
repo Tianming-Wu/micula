@@ -1237,7 +1237,7 @@ public:
         p.PopClip();
     }
 
-    int AccessibleType() const override { return UIA_TreeControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Tree; }
     bool AccessibleHierarchy() const override { return true; }
     int AccessibleStructureVersion() const override {
         if (accessMode_ != checkMode) {
@@ -1341,23 +1341,23 @@ public:
         SetExpanded(n, open);
         return true;
     }
-    int AccessibleRelative(int key, int dir) const override {
+    int NavigateAccessible(int key, AccessibleDirection dir) const override {
         Rebuild();
         auto *n = Find(key);
         if (key >= 0 && !n)
             return -1;
-        if (dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild) {
+        if (dir == AccessibleDirection::FirstChild || dir == AccessibleDirection::LastChild) {
             const auto &kids = n ? n->children_ : roots_;
             if (kids.empty() || (n && !n->open_))
                 return -1;
-            return (dir == NavigateDirection_FirstChild ? kids.front() : kids.back())->id;
+            return (dir == AccessibleDirection::FirstChild ? kids.front() : kids.back())->id;
         }
         if (!n)
             return -1;
-        if (dir == NavigateDirection_Parent)
+        if (dir == AccessibleDirection::Parent)
             return n->parent_ ? n->parent_->id : -1;
         auto &list = n->parent_ ? n->parent_->children_ : roots_;
-        int i = n->slot_ + (dir == NavigateDirection_NextSibling ? 1 : -1);
+        int i = n->slot_ + (dir == AccessibleDirection::NextSibling ? 1 : -1);
         return i >= 0 && i < int(list.size()) ? list[i]->id : -1;
     }
     bool AccessibleItem(int key, Item &it) const override {
@@ -1365,7 +1365,7 @@ public:
         auto *n = Find(key);
         if (!n)
             return false;
-        it.type = UIA_TreeItemControlTypeId;
+        it.SetRole(AccessibleRole::TreeItem);
         it.name = n->GetText().c_str();
         it.index = n->selectable ? key : -1;
         it.selected = IsSelected(n);

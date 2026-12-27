@@ -6294,7 +6294,10 @@ struct UiaElement : IRawElementProviderSimple,
             return SmallInt(out, isItem ? it.type : w->AccessibleType());
         case UIA_NamePropertyId:
             return Text(out, isItem ? it.name : w->AccessibleLabel());
-        case UIA_HelpTextPropertyId:                 return Text(out, w->GetTips().c_str());
+        case UIA_AutomationIdPropertyId:
+            return isItem ? S_OK : Text(out, w->GetAutomationId().c_str());
+        case UIA_HelpTextPropertyId:
+            return Text(out, isItem ? w->GetTips().c_str() : w->GetAccessibleDescription().c_str());
         case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled && it.enabled);
         // **A control nothing can show is off screen**, and so is an item a list has carried out of its
         // panel: what is not drawn is not there as far as a client is concerned, and a screen reader
