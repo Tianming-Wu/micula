@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cwchar>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <string>
@@ -20,8 +21,22 @@ struct ChartPoint { double x, y; };
 
 struct ChartRange {
     double min = 0, max = 0;
-    bool Fixed() const { return max > min && std::isfinite(max - min); }
+    bool logarithmic = false;             // requires fixed positive endpoints
+    bool Fixed() const { return max > min && std::isfinite(max - min) && (!logarithmic || min > 0); }
+    double Fraction(double value) const {
+        if (!logarithmic) return (value - min) / (max - min);
+        if (value <= 0) return -1;
+        return (std::log(value) - std::log(min)) / (std::log(max) - std::log(min));
+    }
+    double At(double t) const {
+        if (t == 0) return min;
+        if (t == 1) return max;
+        if (logarithmic) return std::exp(std::log(min) + t * (std::log(max) - std::log(min)));
+        return min + t * (max - min);
+    }
 };
+
+enum class ChartTime { None, UtcTime, UtcDate };
 
 struct ChartAxis {
     ChartRange range;                    // {} fits the series
@@ -33,9 +48,28 @@ struct ChartAxis {
     float labelWidth = 52;               // DIPs reserved for vertical-axis labels
     std::function<std::wstring(double)> format;
 
+    ChartTime time = ChartTime::None;
+    std::vector<std::wstring> categories;
+    void SetCategories(std::vector<std::wstring> names) {
+        categories = std::move(names);
+        range = categories.empty() ? ChartRange{} : ChartRange{-.5, double(categories.size()) - .5};
+        labelsVisible = !categories.empty();
+    }
+
     std::wstring Label(double value) const {
         if (format) return format(value);
+        if (!categories.empty()) {
+            const auto i = std::round(value);
+            return i >= 0 && i < double(categories.size()) ? categories[size_t(i)] : std::wstring{};
+        }
         wchar_t text[48];
+        if (time != ChartTime::None && value >= 0 && value < 32503680000.) {
+            const auto stamp = static_cast<std::time_t>(value);
+            std::tm utc{};
+            if (gmtime_s(&utc, &stamp) == 0 &&
+                std::wcsftime(text, 48, time == ChartTime::UtcDate ? L"%Y-%m-%d" : L"%H:%M:%S", &utc))
+                return text;
+        }
         std::swprintf(text, 48, L"%.6g", value);
         return text;
     }
@@ -59,6 +93,7 @@ struct ChartGuide {
     bool useRightAxis = false;
 };
 
+enum class ChartType { Line, Area, Scatter, Bar };
 enum class ChartInterpolation { Linear, Monotone };
 enum class ChartAppear { None, Reveal, Fade };
 
@@ -76,13 +111,12 @@ struct ChartTransform {
     ChartRange x, y;
 
     PointF ToPoint(ChartPoint v) const {
-        return Point(plot.left + float((v.x - x.min) / (x.max - x.min)) * Width(plot),
-                     plot.bottom - float((v.y - y.min) / (y.max - y.min)) * Height(plot));
+        return Point(plot.left + float(x.Fraction(v.x)) * Width(plot),
+                     plot.bottom - float(y.Fraction(v.y)) * Height(plot));
     }
     ChartPoint ToValue(PointF pt) const {
         if (Width(plot) <= 0 || Height(plot) <= 0) return {x.min, y.min};
-        return {x.min + (pt.x - plot.left) / Width(plot) * (x.max - x.min),
-                y.min + (plot.bottom - pt.y) / Height(plot) * (y.max - y.min)};
+        return {x.At((pt.x - plot.left) / Width(plot)), y.At((plot.bottom - pt.y) / Height(plot))};
     }
 };
 
@@ -103,6 +137,19 @@ public:
     std::wstring name;
     bool useRightAxis = false;
     float markerRadius = 0;
+    double barWidth = .7;                // X units
+    bool downsample = false;             // retain column extrema in dense linear traces
+    ChartType Type() const { return kind_; }
+    bool StackOn(const ChartSeries &lower) { return Bind(lower, true); }
+    bool FillTo(const ChartSeries &lower) { return Bind(lower, false); }
+    void Unbind();
+
+    // Top of a stack in chart coordinates. Displayed() is this layer alone.
+    ChartPoint Plotted(size_t index) const {
+        auto v = Displayed(index);
+        if (stacked_) v.y += Bottom(index);
+        return v;
+    }
     bool labelsVisible = false;
     std::function<void(const Painter &, const ChartMarker &)> drawPoint;
     float thickness = 2;
@@ -131,9 +178,22 @@ public:
 
 private:
     friend struct Chart;
-    ChartSeries(Chart &owner, bool area) : owner_(owner), area_(area) {}
+    ChartSeries(Chart &owner, ChartType kind) : owner_(owner), kind_(kind) {
+        if (kind == ChartType::Scatter) markerRadius = 3;
+    }
     Chart &owner_;
-    bool area_;
+    ChartType kind_;
+    const ChartSeries *lower_ = nullptr;
+    bool stacked_ = false;
+    bool Bind(const ChartSeries &lower, bool stack);
+    double Bottom(size_t index) const;
+    struct Reduction {
+        ChartRange range;
+        float width = 0;
+        std::vector<size_t> indices;
+    };
+    mutable Reduction reduced_;
+    const std::vector<size_t> &Reduce(const ChartTransform &map, size_t first, size_t last) const;
     size_t capacity_ = 0;
     std::deque<ChartPoint> data_;
     std::vector<double> from_;
@@ -157,8 +217,10 @@ struct Chart : Widget {
     std::wstring title;
     std::optional<ColorF> background, gridColor, borderColor;
 
-    ChartSeries &AddLine() { return AddSeries(false); }
-    ChartSeries &AddArea() { return AddSeries(true); }
+    ChartSeries &AddLine() { return AddSeries(ChartType::Line); }
+    ChartSeries &AddArea() { return AddSeries(ChartType::Area); }
+    ChartSeries &AddScatter() { return AddSeries(ChartType::Scatter); }
+    ChartSeries &AddBar() { return AddSeries(ChartType::Bar); }
     void ClearSeries() {
         selection_ = nullptr;
         view_.reset();
@@ -177,7 +239,7 @@ struct Chart : Widget {
     // the caller advances their common time window once.
     bool ScrollTo(double right, std::optional<bool> animate = {}) {
         const auto old = xAxis.range;
-        if (!old.Fixed()) return false;
+        if (!old.Fixed() || old.logarithmic) return false;
         const ChartRange next{right - (old.max - old.min), right};
         if (!next.Fixed()) return false;
         scrollStart_ = DisplayX().min;
@@ -271,8 +333,8 @@ private:
     double scrollStart_ = 0;
     bool started_ = false;
 
-    ChartSeries &AddSeries(bool area) {
-        series_.push_back(std::unique_ptr<ChartSeries>(new ChartSeries(*this, area)));
+    ChartSeries &AddSeries(ChartType kind) {
+        series_.push_back(std::unique_ptr<ChartSeries>(new ChartSeries(*this, kind)));
         return *series_.back();
     }
     bool CanAnimate() const {
@@ -306,6 +368,7 @@ private:
 };
 
 inline void ChartSeries::SetCapacity(size_t count) {
+    reduced_.width = 0;
     capacity_ = count;
     if (!count || data_.size() <= count) return;
     Finish();
@@ -317,6 +380,7 @@ inline bool ChartSeries::Push(double x, double y) {
     if (!std::isfinite(x) || !std::isfinite(y) || (!data_.empty() && x <= data_.back().x))
         return false;
     Finish();
+    reduced_.width = 0;
     data_.push_back({x, y});
     if (capacity_ && data_.size() > capacity_) data_.pop_front();
     owner_.Changed(true);
@@ -347,6 +411,7 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
     }
     if (!play) from_.clear();
     owner_.Start(blend_, play);
+    reduced_.width = 0;
     data_.assign(begin, points.end());
     owner_.Changed(count != 0);
     return true;
@@ -399,13 +464,18 @@ inline Chart::Ranges Chart::BaseRanges() const {
     for (const auto &s : series_) {
         if (!s->visible || s->data_.empty()) continue;
         if (!r.x.Fixed()) {
-            x.Add(s->data_.front().x);
-            x.Add(s->data_.back().x);
+            const auto half = s->kind_ == ChartType::Bar ? std::abs(s->barWidth) / 2 : 0;
+            x.Add(s->data_.front().x - half);
+            x.Add(s->data_.back().x + half);
         }
         auto &y = s->useRightAxis ? right : left;
         if ((s->useRightAxis ? r.right : r.y).Fixed()) continue;
-        if (s->area_) y.Add(s->baseline);
-        for (size_t k = 0; k < s->data_.size(); ++k) y.Add(s->Displayed(k).y);
+        const bool filled = s->kind_ == ChartType::Area || s->kind_ == ChartType::Bar;
+        if (filled && !s->lower_) y.Add(s->baseline);
+        for (size_t k = 0; k < s->data_.size(); ++k) {
+            y.Add(s->Plotted(k).y);
+            if (s->lower_) y.Add(s->Bottom(k));
+        }
     }
     return {x.Resolve(r.x), left.Resolve(r.y), right.Resolve(r.right)};
 }
@@ -414,11 +484,12 @@ inline Chart::Ranges Chart::DisplayRanges() const {
     const auto to = view_ ? *view_ : BaseRanges();
     if (!zoom_.Moving() || !CanAnimate()) return to;
     const auto mix = [t = zoom_.value](ChartRange a, ChartRange b) {
-        return ChartRange{a.min + (b.min - a.min)*t, a.max + (b.max - a.max)*t};
+        return ChartRange{a.min + (b.min - a.min)*t, a.max + (b.max - a.max)*t, a.logarithmic && b.logarithmic};
     };
     return {mix(source_.x, to.x), mix(source_.y, to.y), mix(source_.right, to.right)};
 }
 
+#include "chart/series.inc"
 #include "chart/drawing.inc"
 #include "chart/interaction.inc"
 

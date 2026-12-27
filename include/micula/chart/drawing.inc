@@ -11,34 +11,53 @@ inline double ChartSlope(ChartPoint a, ChartPoint b, ChartPoint c) {
 
 inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const {
     const auto &data = s.data_;
-    if (data.empty() || data.front().x > map.x.max || data.back().x < map.x.min) return;
+    if (data.empty() || s.kind_ == ChartType::Scatter) return;
     const auto stroke = s.color.value_or(p.pal->accent);
+    const auto firstAt = [&](double x) {
+        return size_t(std::lower_bound(data.begin(), data.end(), x,
+            [](ChartPoint v, double key) { return v.x < key; }) - data.begin());
+    };
+    if (s.kind_ == ChartType::Bar) {
+        const double half = std::abs(s.barWidth) / 2;
+        if (!(half > 0 && std::isfinite(half))) return;
+        for (size_t i = firstAt(map.x.min - half); i < data.size() && data[i].x - half <= map.x.max; ++i) {
+            const auto v = s.Plotted(i);
+            const auto a = map.ToPoint({v.x - half, v.y});
+            const auto b = map.ToPoint({v.x + half, s.Bottom(i)});
+            p.Fill({a.x, (std::min)(a.y, b.y), b.x, (std::max)(a.y, b.y)}, s.fill.value_or(stroke));
+        }
+        return;
+    }
+    if (data.front().x > map.x.max || data.back().x < map.x.min) return;
     auto fill = stroke;
     fill.a *= .18f;
-    fill = s.area_ ? s.fill.value_or(fill) : Rgb(0, 0);
+    fill = s.kind_ == ChartType::Area ? s.fill.value_or(fill) : Rgb(0, 0);
     const float width = (std::max)(0.f, s.thickness);
     if (data.size() == 1) {
         if (s.markerRadius > 0 || s.drawPoint) return;
-        const auto pt = map.ToPoint(s.Displayed(0));
+        const auto pt = map.ToPoint(s.Plotted(0));
         p.FillEllipse(pt.x, pt.y, width, width, stroke);
         return;
     }
 
-    // Include the segment crossing the left clip and evaluate tangents with
-    // neighbours beyond both edges so a pan does not change the curve.
-    auto it = std::lower_bound(data.begin(), data.end(), map.x.min,
-        [](ChartPoint v, double x) { return v.x < x; });
-    size_t i = size_t(it - data.begin());
-    if (i) --i;
-    auto a = s.Displayed(i);
-    const auto first = map.ToPoint(a);
-    Painter::Path path(p, first);
-    for (; i + 1 < data.size() && a.x < map.x.max; ++i) {
-        const auto b = s.Displayed(i + 1);
-        if (s.interpolation == ChartInterpolation::Monotone) {
+    // Keep the segment crossing each clip edge, with original neighbours for tangents.
+    size_t first = firstAt(map.x.min);
+    if (first) --first;
+    const size_t last = (std::min)(data.size() - 1, firstAt(map.x.max));
+    const bool smooth = s.interpolation == ChartInterpolation::Monotone;
+    const bool reduce = s.downsample && !smooth && !s.lower_ && !s.blend_.Moving() &&
+                        last - first > Width(map.plot) * 4;
+    const auto *indices = reduce ? &s.Reduce(map, first, last) : nullptr;
+    const auto count = indices ? indices->size() : last - first + 1;
+    auto a = s.Plotted(first);
+    Painter::Path path(p, map.ToPoint(a));
+    for (size_t j = 1; j < count; ++j) {
+        const auto i = indices ? (*indices)[j] : first + j;
+        const auto b = s.Plotted(i);
+        if (smooth) {
             const double dx = b.x - a.x, slope = (b.y - a.y) / dx;
-            const double left = i ? detail::ChartSlope(s.Displayed(i - 1), a, b) : slope;
-            const double right = i + 2 < data.size() ? detail::ChartSlope(a, b, s.Displayed(i + 2)) : slope;
+            const double left = i >= 2 ? detail::ChartSlope(s.Plotted(i - 2), a, b) : slope;
+            const double right = i + 1 < data.size() ? detail::ChartSlope(a, b, s.Plotted(i + 1)) : slope;
             path.CubicTo(map.ToPoint({a.x + dx/3, a.y + left*dx/3}),
                          map.ToPoint({b.x - dx/3, b.y - right*dx/3}), map.ToPoint(b));
         } else {
@@ -47,9 +66,14 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         a = b;
     }
     if (fill.a > 0) {
-        const auto bottom = map.ToPoint({a.x, std::clamp(s.baseline, map.y.min, map.y.max)});
-        path.UnstrokedLineTo(bottom);
-        path.UnstrokedLineTo(Point(first.x, bottom.y));
+        if (s.lower_) {
+            for (size_t i = last + 1; i > first; --i)
+                path.UnstrokedLineTo(map.ToPoint({data[i-1].x, s.Bottom(i-1)}));
+        } else {
+            const double y = std::clamp(s.baseline, map.y.min, map.y.max);
+            path.UnstrokedLineTo(map.ToPoint({data[last].x, y}));
+            path.UnstrokedLineTo(map.ToPoint({data[first].x, y}));
+        }
     }
     path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
 }
@@ -90,14 +114,17 @@ inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map, ChartRa
     const auto grid = gridColor.value_or(p.pal->controlStroke);
     const auto axis = [&](const ChartAxis &a, ChartRange range, bool horizontal, bool rightSide = false) {
         const float span = horizontal ? Width(box) : Height(box);
-        if (a.divisions < 1 || a.divisions > span) return;
+        const bool categories = !a.categories.empty();
+        if (!categories && (a.divisions < 1 || a.divisions > span)) return;
         const float gap = a.ticksVisible ? 5.f : 0.f;
         float edge = horizontal ? box.left : box.bottom;
-        for (int i = 0; i <= a.divisions; ++i) {
-            const double t = double(i) / a.divisions;
+        const size_t count = categories ? a.categories.size() : size_t(a.divisions) + 1;
+        for (size_t i = 0; i < count; ++i) {
+            const double t = categories ? range.Fraction(double(i)) : double(i) / a.divisions;
+            if (t < 0 || t > 1) continue;
             const float x = box.left + float(t) * Width(box);
             const float y = box.bottom - float(t) * Height(box);
-            if (i && i < a.divisions && a.gridVisible) {
+            if (t > 0 && t < 1 && a.gridVisible) {
                 if (horizontal) p.Fill(Rect(std::floor(x), box.top, 1, Height(box)), grid);
                 else p.Fill(Rect(box.left, std::floor(y), Width(box), 1), grid);
             }
@@ -106,7 +133,7 @@ inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map, ChartRa
                 else p.Fill(Rect(rightSide ? box.right : box.left - 4, (std::min)(y, box.bottom - 1), 4, 1), ink);
             }
             if (!a.labelsVisible) continue;
-            const auto text = a.Label(range.min + t * (range.max - range.min));
+            const auto text = a.Label(range.At(t));
             if (horizontal) {
                 const float w = (std::min)(Width(box), std::ceil(p.MeasureWidth(text, p.font->caption)) + 1);
                 const float left = std::clamp(x - w/2, box.left, (std::max)(box.left, box.right - w));
@@ -145,7 +172,7 @@ inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, cons
     const auto first = std::lower_bound(data.begin(), data.end(), map.x.min,
         [](ChartPoint pt, double x) { return pt.x < x; });
     for (size_t i = size_t(first - data.begin()); i < data.size() && data[i].x <= map.x.max; ++i) {
-        const auto v = s.Displayed(i);
+        const auto v = s.Plotted(i);
         if (v.y < map.y.min || v.y > map.y.max) continue;
         const auto pt = map.ToPoint(v);
         if (s.drawPoint) s.drawPoint(p, {s, i, v, pt, ink});
@@ -154,7 +181,7 @@ inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, cons
             const float gap = 3 + s.markerRadius;
             float y = pt.y - gap - 18;
             if (y < map.plot.top) y = pt.y + gap;
-            const auto label = (s.useRightAxis ? rightAxis : yAxis).Label(v.y);
+            const auto label = (s.useRightAxis ? rightAxis : yAxis).Label(s.Displayed(i).y);
             const float w = (std::min)(Width(map.plot), std::ceil(p.MeasureWidth(label, p.font->caption)) + 1);
             const float x = (std::max)(map.plot.left, (std::min)(pt.x - w/2, map.plot.right - w));
             p.Text(label, Rect(x, y, w, 18), p.font->caption, p.pal->textPrimary);

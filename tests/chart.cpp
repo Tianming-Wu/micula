@@ -153,6 +153,44 @@ static void Interaction() {
     CHECK(!c.Nearest({111, 41}));
 }
 
+static void SeriesTypes() {
+    Chart c;
+    c.rect = Rect(0, 0, 240, 180);
+    auto &a = c.AddBar();
+    auto &b = c.AddBar();
+    CHECK(!a.StackOn(b) && b.StackOn(a) && !b.StackOn(b));
+    a.SetData({{0, 10}, {1, 30}, {2, 10}});
+    b.SetData({{1, 15}, {2, 5}});
+    CHECK(b.Plotted(0).y == 45 && b.Data()[0].y == 15);
+    CHECK(c.Transform().y.max == 45 && c.Transform().x.min < 0);
+    b.Unbind();
+    CHECK(b.Plotted(0).y == 15);
+    auto &lower = c.AddArea();
+    auto &upper = c.AddArea();
+    auto &points = c.AddScatter();
+    CHECK(!points.StackOn(a) && !a.FillTo(lower));
+    lower.Push(1, 20);
+    upper.Push(1, 32);
+    CHECK(upper.FillTo(lower) && upper.Plotted(0).y == 32);
+    CHECK(upper.StackOn(lower) && upper.Plotted(0).y == 52);
+    c.xAxis.SetCategories({L"A", L"B", L"C"});
+    CHECK(c.xAxis.Label(1) == L"B" && c.xAxis.Label(-1).empty());
+    CHECK(std::abs(c.Transform().ToPoint({1, 20}).x - 120) < .001);
+    c.xAxis.SetCategories({});
+    c.xAxis.time = ChartTime::UtcTime;
+    CHECK(c.xAxis.Label(3601) == L"01:00:01");
+    c.xAxis.time = ChartTime::UtcDate;
+    CHECK(c.xAxis.Label(86400) == L"1970-01-02");
+    c.xAxis.range = {1, 100, true};
+    c.yAxis.range = {1, 10000, true};
+    auto mid = c.Transform().ToPoint({10, 100});
+    CHECK(mid.x == 120 && mid.y == 90);
+    c.interaction.wheelZoom = true;
+    CHECK(c.OnWheel(mid.x, mid.y, 1));
+    CHECK(std::abs(c.Transform().ToValue(mid).y - 100) < .001);
+    CHECK(!c.ScrollTo(120));
+}
+
 static void Render() {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
@@ -225,6 +263,48 @@ static void Render() {
     }
     read->Unmap();
 
+    line.visible = false;
+    auto &dense = chart.AddLine();
+    dense.downsample = true;
+    dense.thickness = 2;
+    for (int i = 0; i < 100000; ++i) dense.Push(i*.001, i == 50456 ? 90 : 20);
+    render();
+    CHECK(alpha(60, 40) > 0 && dense.Data().size() == 100000);
+    read->Unmap();
+    render();
+    CHECK(alpha(60, 40) > 0);
+    read->Unmap();
+    dense.SetCapacity(1000);
+    render();
+    CHECK(alpha(60, 40) == 0);
+    read->Unmap();
+    dense.visible = false;
+    auto &bars = chart.AddBar();
+    bars.barWidth = 20;
+    bars.Push(50, 40);
+    auto &top = chart.AddBar();
+    top.barWidth = 20;
+    CHECK(top.StackOn(bars));
+    top.Push(50, 20);
+    auto &dots = chart.AddScatter();
+    dots.SetData({{10, 80}, {90, 80}});
+    render();
+    CHECK(alpha(60, 55) > 0 && alpha(60, 80) > 0 && alpha(60, 45) == 0);
+    CHECK(alpha(20, 30) > 0 && alpha(60, 30) == 0);
+    read->Unmap();
+    bars.visible = top.visible = dots.visible = false;
+    auto &base = chart.AddLine();
+    base.SetData({{10, 35}, {90, 35}});
+    CHECK(!s.FillTo(base)); // Only earlier series may form a lower boundary.
+    auto &band = chart.AddArea();
+    band.SetData({{10, 50}, {90, 50}});
+    CHECK(band.FillTo(base));
+    render();
+    CHECK(alpha(60, 65) > 0 && alpha(60, 80) == 0);
+    read->Unmap();
+    band.visible = base.visible = false;
+    line.visible = true;
+
     chart.hover = true;
     chart.interaction = {true, true, true, true, ChartDrag::Pan};
     chart.OnPointerMove(34, 31);
@@ -265,5 +345,6 @@ int main() {
     DataAndAxes();
     Transitions();
     Interaction();
+    SeriesTypes();
     Render();
 }

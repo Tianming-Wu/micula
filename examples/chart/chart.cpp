@@ -28,7 +28,7 @@ struct ChartDemo : Window {
 
     Timer clock;
     PageHost *pages = nullptr;
-    View *monitor = nullptr, *daily = nullptr;
+    View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr;
     Chart *network = nullptr, *gpu = nullptr;
     ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
     Label *reading = nullptr;
@@ -78,8 +78,9 @@ struct ChartDemo : Window {
         stack->spec.gap = 10;
         stack->maxWidth = 1060;
         SetLayout(stack);
-        Add(new Segmented({L"实时监控", L"每日统计"}, 0, [this](int index) {
-            pages->Show(index == 0 ? monitor : daily, PageTransition::None);
+        Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样"}, 0, [this](int index) {
+            View *targets[] = {monitor, daily, weekly, dense};
+            pages->Show(targets[index], PageTransition::None);
         }));
         pages = Add(new PageHost);
         monitor = pages->AddPage(new View);
@@ -186,6 +187,90 @@ struct ChartDemo : Window {
             received.Push(1.5 + 3*i, amounts[i]);
             sent.Push(1.5 + 3*i, 5 + amounts[i]/3);
         }
+        weekly = pages->AddPage(new View);
+        auto *weekLayout = new StackLayout;
+        weekLayout->padX = 0;
+        weekLayout->spec.gap = 18;
+        weekly->SetLayout(weekLayout);
+        auto *totals = weekly->Add(new Chart);
+        totals->SetAccessibleName(L"本周传输量与平均延迟");
+        totals->height = 0;
+        totals->title = L"传输量与延迟";
+        totals->legendVisible = true;
+        totals->interaction.tooltip = true;
+        totals->xAxis.SetCategories({L"周一", L"周二", L"周三", L"周四", L"周五", L"周六", L"周日"});
+        totals->xAxis.gridVisible = false;
+        totals->yAxis.range = {0, 160};
+        totals->yAxis.title = L"GB";
+        totals->rightAxis.range = {0, 80};
+        totals->rightAxis.title = L"ms";
+        totals->rightAxis.labelsVisible = totals->yAxis.labelsVisible = true;
+        auto &in = totals->AddBar();
+        in.name = L"下载";
+        in.color = Rgb(0x267ccc);
+        auto &out = totals->AddBar();
+        out.name = L"上传";
+        out.color = Rgb(0x64c7c0);
+        out.StackOn(in);
+        auto &latency = totals->AddScatter();
+        latency.name = L"延迟";
+        latency.useRightAxis = true;
+        latency.color = Rgb(0xe57715);
+        latency.markerRadius = 4;
+        auto *layers = weekly->Add(new Chart);
+        layers->height = 0;
+        layers->SetAccessibleName(L"本周流量构成");
+        layers->title = L"流量构成 (GB)";
+        layers->legendVisible = true;
+        layers->interaction.tooltip = true;
+        layers->xAxis.SetCategories(totals->xAxis.categories);
+        layers->xAxis.range = {0, 6};
+        layers->yAxis = totals->yAxis;
+        layers->yAxis.title.clear();
+        auto &local = layers->AddArea();
+        local.name = L"局域网";
+        local.color = Rgb(0x008e83);
+        local.fill = Rgb(0x00b897, .35f);
+        auto &cloud = layers->AddArea();
+        cloud.name = L"互联网";
+        cloud.color = Rgb(0x8361ca);
+        cloud.fill = Rgb(0x916be3, .32f);
+        cloud.StackOn(local);
+        const double volumes[] = {74, 93, 64, 108, 87, 51, 69};
+        const double uploads[] = {20, 31, 26, 34, 19, 13, 22};
+        for (int i = 0; i < 7; ++i) {
+            in.Push(volumes[i]);
+            out.Push(uploads[i]);
+            latency.Push(48 + 14 * std::sin(1.6*i));
+            local.Push(uploads[i] * 2);
+            cloud.Push(volumes[i] - uploads[i]);
+        }
+
+        dense = pages->AddPage(new View);
+        auto *traceLayout = new StackLayout;
+        traceLayout->padX = 0;
+        dense->SetLayout(traceLayout);
+        dense->Add(new Label(L"滚轮放大尖峰，拖动平移，双击复位。悬停查看原始样本。"));
+        auto *scope = dense->Add(new Chart);
+        scope->SetAccessibleName(L"十万点波形");
+        scope->height = 0;
+        scope->title = L"100,000 个样本";
+        scope->interaction = {true, true, true, true, ChartDrag::Pan};
+        scope->xAxis = {{0, 100000}, 5};
+        scope->yAxis = {{-1.2, 1.2}, 6};
+        scope->xAxis.labelsVisible = scope->yAxis.labelsVisible = true;
+        auto &signal = scope->AddLine();
+        signal.downsample = true;
+        signal.thickness = 1;
+        signal.color = Rgb(0x1781d6);
+        std::vector<ChartPoint> samples;
+        samples.reserve(100000);
+        for (int i = 0; i < 100000; ++i) {
+            const double value = .35 * std::sin(i * .00048) + .16 * std::cos(i * .027)
+                               + .07 * std::sin(i * .58);
+            samples.push_back({double(i), i % 13601 == 6200 ? 1.1 : value});
+        }
+        signal.SetData(samples);
         pages->Show(monitor, PageTransition::None);
         Motion(true);
         Traffic();

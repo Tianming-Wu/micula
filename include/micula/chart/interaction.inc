@@ -2,7 +2,7 @@
 inline void Chart::ChangeView(const Ranges &base, double x0, double x1, double y0, double y1,
                               bool animate) {
     const auto crop = [](ChartRange a, double lo, double hi) {
-        return ChartRange{a.min + (a.max - a.min)*lo, a.min + (a.max - a.min)*hi};
+        return ChartRange{a.At(lo), a.At(hi), a.logarithmic};
     };
     Ranges next{crop(base.x, x0, x1), crop(base.y, y0, y1), crop(base.right, y0, y1)};
     if (!next.x.Fixed() || !next.y.Fixed() || !next.right.Fixed()) return;
@@ -91,7 +91,7 @@ inline std::optional<ChartMarker> Chart::Hit(const Ranges &r, PointF point, bool
         auto it = std::lower_bound(data.begin(), data.end(), x,
             [](ChartPoint v, double key) { return v.x < key; });
         const auto consider = [&](size_t i) {
-            auto v = s.Displayed(i);
+            auto v = s.Plotted(i);
             if (selected && v.x != x) return;
             if (v.x < map.x.min || v.x > map.x.max || v.y < map.y.min || v.y > map.y.max) return;
             const auto pt = map.ToPoint(v);
@@ -129,6 +129,8 @@ inline void Chart::DrawGuides(const Painter &p, const Ranges &r) const {
     for (const auto &g : guides) {
         const auto map = Map(r, g.useRightAxis);
         const auto box = map.plot;
+        const auto range = g.vertical ? map.x : map.y;
+        if (!(g.value >= range.min && g.value <= range.max)) continue;
         const auto pt = map.ToPoint(g.vertical ? ChartPoint{g.value, map.y.min}
                                                : ChartPoint{map.x.min, g.value});
         if (g.vertical) p.Line(pt.x, box.top, pt.x, box.bottom, g.color, 1, StrokePattern::Dash);

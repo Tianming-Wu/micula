@@ -21,7 +21,7 @@ line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
 
 ## Series and ranges
 
-- `AddLine()` and `AddArea()` return references owned by the chart. Adding another series
+- `AddLine()`, `AddArea()`, `AddBar()` and `AddScatter()` return references owned by the chart. Adding another series
   keeps existing references valid. `ClearSeries()` invalidates them all. Series paint in
   insertion order. Add filled series first to keep other lines on top.
 - Linear segments are the default. Monotone cubic segments flatten at local extrema and
@@ -36,6 +36,38 @@ line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
   `background`, `gridColor`, `borderVisible` and `borderColor` belong to the chart.
 - After layout, `chart->Transform()` gives the displayed ranges and plot rectangle.
   Call `ToPoint({x, y})` and `ToValue(point)` on that transform in widget coordinates.
+
+## Categories, bars, bands and stacks
+
+```cpp
+chart->xAxis.SetCategories({L"Mon", L"Tue", L"Wed"});
+auto &a = chart->AddBar();
+auto &b = chart->AddBar();
+b.color = Rgb(0x64c7c0);
+b.StackOn(a);
+a.SetData({{0, 10}, {1, 30}, {2, 24}});
+b.SetData({{0, 12}, {1, 16}, {2, 10}});
+```
+
+Category centers are integers starting at zero. The range includes a half category at
+either end. Bar widths are measured in X units (`barWidth`, default 0.7).
+Scatter uses the same strictly increasing X data contract as lines and starts with
+a marker radius of 3 DIPs.
+
+`StackOn` adds a bar or area to an earlier series of the same type. `FillTo` uses an
+earlier line or area as the lower edge of an area without adding the values. Both
+return false across charts or Y axes and reject forward references. Use matching X
+coordinates and linear boundaries. The lower edge connects matching samples with
+straight segments. A missing X uses the baseline. Hiding a lower series hides its
+drawing but keeps its values. Call `Unbind()` to return to a constant baseline.
+`Plotted(i)` includes the stack below, while `Displayed(i)` is this layer's value.
+Stacking adds signed values in order, with no separate positive and negative totals.
+
+For logarithmic spacing set a positive fixed range such as `{1, 1000, true}`.
+Use positive samples on that axis. `ScrollTo` requires a linear X axis. For numeric
+Unix seconds set `axis.time` to `ChartTime::UtcTime` or `ChartTime::UtcDate`.
+These format ticks in UTC between 1970 and 2999. Divisions stay equally spaced
+in seconds. Supply `format` for a local time zone or other units.
 
 ## Titles, ticks and markers
 
@@ -71,6 +103,12 @@ value being drawn at a valid index. `Clear()` empties the series.
 `SetCapacity(n)` retains the latest n samples, dropping old ones from the front.
 Zero means unlimited. Data changes invalidate the chart. After direct style changes,
 call `Invalidate()`, or `InvalidateLayout()` for a height change.
+
+For dense linear traces, set `series.downsample = true`. Above four samples per DIP
+the renderer keeps each column's first, minimum, maximum and last in sample order.
+It caches their indices until a data, width or X range change. This optimization
+skips smooth paths, bound areas and active value morphs. Hit testing, markers and
+labels still see every sample. Leave per-point decoration off on large traces.
 
 ## Interaction and a second scale
 
