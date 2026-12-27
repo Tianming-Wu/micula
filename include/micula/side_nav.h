@@ -28,6 +28,10 @@ struct IconMotion {
     float seconds = 0;
     std::function<IconPose(float)> sample;
 
+    // Forward the playhead to the artwork with no whole-icon transformation.
+    static IconMotion Play(float seconds) {
+        return {seconds, {}};
+    }
     static IconMotion Hop() {
         return {.42f, [](float t) {
             const float h = std::sin(3.14159265f*t);
@@ -761,7 +765,7 @@ public:
             for (const auto &row : rows) {
                 if (row.index != i || !row.item->icon) continue;
                 const auto &effect = row.item->selectionMotion;
-                if (effect.sample && effect.seconds > 0 && std::isfinite(effect.seconds)) {
+                if (effect.seconds > 0 && std::isfinite(effect.seconds)) {
                     playing_ = i;
                     duration_ = effect.seconds;
                     phase_.Set(0);
@@ -924,7 +928,7 @@ public:
         const auto band = Band();
         for (const auto &r : rows) {
             if (r.index < 0 || !r.item->icon) continue;
-            if (r.index == playing_ && IconPlaying() && r.item->selectionMotion.sample) {
+            if (r.index == playing_ && IconPlaying()) {
                 const auto box = MotionBox(r);
                 if (Height(box) > 0 && micula::Width(box) > 0 && ContinuousAnimation(box)) return true;
             }
@@ -1253,17 +1257,19 @@ public:
                 // the one thing in a rail of icons there is to line up with.
                 const auto slot = IconSlot(r, *p.font);
                 const auto &effect = r.item->selectionMotion;
-                if (chosen && IconPlaying() && effect.sample && phase_.value > 0) {
+                if (chosen && IconPlaying() && phase_.value > 0) {
                     const auto clip = MotionBox(r);
                     if (Height(clip) > 0 && micula::Width(clip) > 0) {
-                        const auto pose = effect.sample(phase_.value);
-                        const auto center = Point(iconX+10, top+rowH/2);
                         const auto saved = p.Save();
                         p.PushClip(clip);
-                        p.Translate(pose.x, pose.y);
-                        p.Rotate(pose.degrees, center.x, center.y);
-                        p.Scale(pose.scale, pose.scale, center.x, center.y);
-                        r.item->icon.Paint(p,slot,label,p.font->icon);
+                        if (effect.sample) {
+                            const auto pose = effect.sample(phase_.value);
+                            const auto center = Point(iconX+10, top+rowH/2);
+                            if (pose.x || pose.y) p.Translate(pose.x, pose.y);
+                            if (pose.degrees) p.Rotate(pose.degrees, center.x, center.y);
+                            if (pose.scale != 1) p.Scale(pose.scale, pose.scale, center.x, center.y);
+                        }
+                        r.item->icon.PaintProgress(p, slot, label, p.font->icon, phase_.value);
                         p.Restore(saved);
                         p.PopClip();
                     }

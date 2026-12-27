@@ -3,6 +3,7 @@
 #include "path_literal.h"
 #include <cmath>
 #include <functional>
+#include <vector>
 
 namespace micula::vector_icon {
 using Frame = PathStyle;
@@ -91,5 +92,79 @@ Icon Static(float view, Frame frame={}, float size=16) {
 template<auto &path>
 Icon Animated(float view, Sample sample, float size=16) {
     return Icon{std::make_shared<Shape>(Source<path>{},view,size,Frame{},std::move(sample))};
+}
+// Each layer receives the host's normalized progress. No clock or mutable
+// animation state lives in the shared artwork.
+struct LayerFrame {
+    PathStyle style;
+    ColorF ink;
+    PointF pivot;
+    PointF offset{};
+    float scaleX = 1, scaleY = 1, degrees = 0, opacity = 1;
+};
+using LayerSample = std::function<void(LayerFrame &, float)>;
+
+struct LayerSpec {
+    const Command *commands;
+    size_t count;
+    PathStyle style;
+    LayerSample sample;
+};
+
+template<auto &path>
+LayerSpec Layer(PathStyle style = {}, LayerSample sample = {}) {
+    return {Source<path>::data.data(), Source<path>::data.size(), style, std::move(sample)};
+}
+
+namespace detail {
+class LayeredShape final : public IconShape {
+    float view_, size_;
+    std::vector<LayerSpec> layers_;
+    std::unique_ptr<Painter::Path[]> paths_;
+public:
+    LayeredShape(float view, std::vector<LayerSpec> layers, float size)
+        : view_(view), size_(size), layers_(std::move(layers)),
+          paths_(std::make_unique<Painter::Path[]>(layers_.size())) {}
+    float Width(const Fonts &, TextFormat *) const override { return size_; }
+    void Paint(const Painter &p, const RectF &box, const ColorF &ink, TextFormat *format) const override {
+        PaintProgress(p, box, ink, format, 0);
+    }
+    void PaintProgress(const Painter &p, const RectF &box, const ColorF &ink,
+                       TextFormat *, float t) const override {
+        const float side = (std::min)({size_, micula::Width(box), Height(box)});
+        if (!(side > 0 && view_ > 0)) return;
+        const auto bounds = Rect((box.left+box.right-side)/2, (box.top+box.bottom-side)/2, side, side);
+        const auto original = p.Save();
+        p.PushClip(bounds);
+        p.Translate(bounds.left, bounds.top);
+        p.Scale(side/view_, side/view_, 0, 0);
+        const auto base = p.Save();
+        for (size_t i = 0; i < layers_.size(); ++i) {
+            const auto &layer = layers_[i];
+            LayerFrame frame{layer.style, ink, Point(view_/2,view_/2)};
+            if (layer.sample) layer.sample(frame, t);
+            if (!(frame.opacity > 0) || !frame.scaleX || !frame.scaleY) continue;
+            auto &path = paths_[i];
+            if (!path.Ready(p) && !build(path, p, layer.commands, layer.count)) continue;
+            const float alpha = (std::min)(1.f, frame.opacity);
+            frame.ink.a *= alpha;
+            frame.style.from.a *= alpha;
+            frame.style.to.a *= alpha;
+            if (frame.offset.x || frame.offset.y) p.Translate(frame.offset.x, frame.offset.y);
+            if (frame.degrees) p.Rotate(frame.degrees, frame.pivot.x, frame.pivot.y);
+            if (frame.scaleX != 1 || frame.scaleY != 1)
+                p.Scale(frame.scaleX, frame.scaleY, frame.pivot.x, frame.pivot.y);
+            p.DrawPath(path, frame.ink, frame.style, Point(0,0), Point(view_,0));
+            p.Restore(base);
+        }
+        p.Restore(original);
+        p.PopClip();
+    }
+};
+} // namespace detail
+
+inline Icon Layers(float view, std::vector<LayerSpec> layers, float size = 16) {
+    if (layers.empty() || !(view > 0 && size > 0)) return {};
+    return std::make_shared<detail::LayeredShape>(view, std::move(layers), size);
 }
 } // namespace micula::vector_icon

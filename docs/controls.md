@@ -716,6 +716,9 @@ nav->AddFooter(NavItem::Animated(glyph::kSettings, L"Settings", IconMotion::Tilt
 ```
 
 Use any `Icon` for `favorite`, including a [compiled path](drawing.md#vector-icons).
+Use `IconMotion::Play(seconds)` to advance only the internal artwork. An optional
+`IconShape::PaintProgress` override receives the normalized phase. See
+[layered artwork](../examples/vector_icon/README.md#layered-artwork) for a path example.
 The pane owns the clock. Selecting a different row through `Select`, input or accessibility
 starts the new effect and restores the previous row immediately. Initial construction,
 assigning `selected` directly and selecting the same row do not start playback.

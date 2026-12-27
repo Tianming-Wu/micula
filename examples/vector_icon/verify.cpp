@@ -9,6 +9,9 @@ namespace vi=micula::vector_icon;
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x); std::exit(1); } } while(0)
 
+constexpr auto panel=vi::CompilePath("M1 12 H23 V22 H1 Z");
+constexpr auto slip=vi::CompilePath("M8 8 H16 V16 H8 Z");
+constexpr auto line=vi::CompilePath("M2 12 H22");
 constexpr auto curves=vi::CompilePath("M1,1 L3 4 Q.5 -1 2 2 C1 2 3 4 5 6 Z M0 0 H1 V2");
 static_assert(curves.count==8 && curves.commands[2].v[0]==.5f);
 static_assert(icons::steps.count==6 && icons::ring.count==4);
@@ -72,6 +75,37 @@ int main() {
     auto render=[&](const vi::Shape &shape,double time) {
         return draw([&]{ shape.PaintAt(p,{0,0,120,120},Rgb(0xffffff),time); });
     };
+
+    auto artwork=vi::Layers(24,{
+        vi::Layer<slip>(fill,[](vi::LayerFrame &f,float t) {
+            f.offset.y=-6*t;
+            f.ink=Rgb(0xff0000);
+        }),
+        vi::Layer<panel>(fill,[](vi::LayerFrame &f,float t) {
+            f.pivot=Point(12,22);
+            f.scaleY=1-t*.5f;
+            f.opacity=.5f;
+        })
+    },120);
+    const auto copy=artwork;
+    CHECK(!artwork.AnimationWanted());
+    auto paintAt=[&](const Icon &icon,float phase) {
+        draw([&]{icon.PaintProgress(p,{0,0,120,120},Rgb(0xffffff),nullptr,phase);});
+    };
+    paintAt(artwork,0);
+    CHECK(!at(60,20) && at(60,50)==0xffff0000 && (at(60,95)>>24)==128);
+    const auto rest=pixels;
+    paintAt(copy,1);
+    CHECK(at(60,20)==0xffff0000 && !at(60,70) && (at(60,95)>>24)==128);
+    draw([&]{artwork.Paint(p,{0,0,120,120},Rgb(0xffffff),nullptr);});
+    CHECK(rest==pixels);
+    auto trace=vi::Layers(24,{vi::Layer<line>({},[](vi::LayerFrame &f,float t) {
+        f.style.duty=t;
+    })},120);
+    paintAt(trace,.5f);
+    CHECK(at(30,60) && !at(90,60));
+    paintAt(trace,2);
+    CHECK(at(90,60));
 
     // A caller can build and reuse paths directly, without a path literal or icon.
     Painter::Path path;

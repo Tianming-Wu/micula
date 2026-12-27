@@ -16,9 +16,43 @@ ctest --test-dir build-probe/mingw --output-on-failure
 ## Navigation demo
 
 Switch between Home, Favorites and Settings to try the single-play hop, pulse and tilt.
-Activity shows two continuous strokes. The caption heart jumps to Favorites, which
+Activity retracts and redraws the step path on selection and shows two continuous strokes. The caption heart jumps to Favorites, which
 also uses custom tab icons and a path for the clear button. Run `demo.exe --check`
-to switch between all four pages in a hidden window and verify idle behavior.
+to switch between all five pages in a hidden window and verify idle behavior.
+Files animates the paper and front cover of a folder independently. Its card shares the
+same artwork with the sidebar and stays at rest.
+
+## Layered artwork
+
+```cpp
+namespace vi = micula::vector_icon;
+inline constexpr auto outline = vi::CompilePath("M12 2 A10 10 0 0 1 12 22 A10 10 0 0 1 12 2 Z");
+inline constexpr auto check = vi::CompilePath("M6 12 L10 16 L18 8");
+
+auto done = vi::Layers(24, {
+    vi::Layer<outline>(),
+    vi::Layer<check>({}, [](vi::LayerFrame &layer, float t) {
+        layer.style.duty = std::abs(2*t - 1);
+    })
+});
+nav->AddPage(micula::NavItem::Animated(done, L"Done", micula::IconMotion::Play(.6f)),
+             new micula::View);
+```
+
+Declare path constants at namespace scope. `Layers(view, layers, size)` builds a square
+icon with a default width of 16 DIPs. Layer order goes from back to front. Each layer
+has its own cached path, initial `PathStyle` and optional sampler. The sampler edits a
+fresh `LayerFrame` for each draw. `ink` starts as the control foreground. `opacity`
+multiplies both gradient stops or the solid ink alpha. Scale X and Y around `pivot`
+(default center), then rotate clockwise in degrees and apply `offset` in path units.
+Drawing is clipped to the view box.
+
+The host supplies progress through `Icon::PaintProgress(p, box, ink, format, t)`.
+This also lets a custom widget use a slider, a reversible track or another state value
+as the playhead. Ordinary Paint samples zero. Callers control invalidation and timing.
+A one-shot navigation effect returns to the ordinary icon at completion. Choose
+matching endpoints for a smooth return. `IconMotion::Play(seconds)` only advances
+the artwork. Hop, Pulse and Tilt combine internal motion with a whole-icon transform.
 
 ## Path and time model
 
@@ -45,14 +79,14 @@ The vector renderer clips strokes to the same square used in the probe. A custom
 
 [verify.cpp](verify.cpp) reads back 120 x 120 Direct2D pixels. It checks fill, lines, arc coverage over time, direction, round cap, gradient, periodicity, dash count, transform restoration, animation policy and distinct consecutive samples at 60, 144 and 240 Hz. Fixed-time sampling does not measure actual monitor presentation or sustainable throughput.
 
-[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 after integrating Painter paths on base b6049f9.
+[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 with layered artwork on base 9c2bf82.
 
 | Toolchain | baseline | unused | used |
 |---|---:|---:|---:|
 | MSVC 19.44 /Gy /Gw /OPT:REF /OPT:ICF | 60928 | 60928 | 70144 |
-| MinGW GCC 13.2 default Release | 597269 | 596528 | 619276 |
+| MinGW GCC 13.2 default Release | 597835 | 598118 | 618844 |
 
-Both baselines already include the common icon scheduling code. Including unused vector headers adds no further file size in these builds. Executable sizes include linker metadata. These results cover this prototype only.
+Both baselines already include the common icon scheduling code. Unused definitions add zero file bytes on MSVC and 283 bytes on MinGW. GNU size reports 40 extra text bytes on MinGW, with no change to data or BSS. The unused executable has no vector_icon symbols in nm -C. Executable sizes include linker metadata. These results cover this prototype only.
 
 For future SVG import, test real documents against SCL2 XML2 before integration. Its standalone marker describes independence. Namespace URI resolution and custom entities are among its declared limitations. Fix missing XML syntax support upstream in SCL2 before relying on it here.
 

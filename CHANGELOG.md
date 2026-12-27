@@ -13,6 +13,8 @@ library can be: a minor version may break.
 
 ### Added
 
+- Added independently transformed vector layers and `IconMotion::Play` for one-shot
+  navigation effects with a host-controlled playhead.
 - Added optional C++17 vector path icons, time-sampled strokes and bounded icon repainting.
   Tabs, caption buttons and text clear buttons accept custom icons. Navigation rows can
   play a short selection effect with `NavItem::Animated`.

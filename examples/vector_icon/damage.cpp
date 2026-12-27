@@ -28,6 +28,12 @@ struct Legacy : IconShape {
 };
 struct RecordedIcon final : IconShape {
     mutable int paints = 0;
+    mutable float phase = 0;
+    void PaintProgress(const Painter &p,const RectF &box,const ColorF &ink,
+                       TextFormat *format,float t) const override {
+        phase=t;
+        Paint(p,box,ink,format);
+    }
     mutable RectF last{};
     mutable D2D1_MATRIX_3X2_F matrix{};
     bool moving = false;
@@ -106,7 +112,7 @@ static void Selection() {
     CHECK(!pane->IconPlaying() && shape->paints>0);
     CHECK(nav->Select(1) && pane->IconPlaying());
     advance(19);
-    CHECK(shape->matrix._11>1.2f);
+    CHECK(shape->matrix._11>1.2f && std::abs(shape->phase-.5f)<.01f);
     CHECK(!nav->Select(1));
     advance(20);
     CHECK(!pane->IconPlaying() && shape->matrix._11==1);

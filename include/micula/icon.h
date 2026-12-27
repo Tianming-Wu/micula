@@ -54,6 +54,12 @@ struct IconShape {
                        TextFormat *glyphFormat) const = 0;
     virtual float Width(const Fonts &fonts, TextFormat *glyphFormat) const = 0;
 
+    // A host may supply a normalized phase without mutating a shared icon.
+    virtual void PaintProgress(const Painter &p, const RectF &box, const ColorF &ink,
+                               TextFormat *format, float /*progress*/) const {
+        Paint(p, box, ink, format);
+    }
+
     // **The three a shape adds if it has more than one face.** A still icon answers 0, refuses the
     // change, and never wants a frame -- which is why the forwarding in `Icon` costs nothing for
     // the icons that are one glyph and nothing else.
@@ -115,6 +121,12 @@ public:
 
     void Paint(const Painter &p, const RectF &box, const ColorF &colour,
                TextFormat *glyphFormat) const;
+
+    void PaintProgress(const Painter &p, const RectF &box, const ColorF &ink,
+                       TextFormat *format, float progress) const {
+        if (shape_) shape_->PaintProgress(p, box, ink, format, std::clamp(progress, 0.f, 1.f));
+        else Paint(p, box, ink, format);
+    }
 
     RectF Centered(RectF slot, const Fonts &fonts, TextFormat *format) const {
         const float width = Width(fonts, format);
