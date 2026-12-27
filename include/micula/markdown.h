@@ -955,7 +955,7 @@ struct MarkdownView : View {
         if (button == MouseButton::Left) OnPress(x, y);
     }
     void OnPress(float x, float y) override {
-        const bool extend = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool extend = KeyDown(Key::Shift);
         pressedLink_ = extend ? std::wstring{} : LinkAt(x, y);
         if (surface() && surface()->capturing == Surface::Hand::Finger) return;
         selecting_ = true;
@@ -988,12 +988,12 @@ struct MarkdownView : View {
     void OnRelease() override { selecting_ = false; autoScroll_.Stop(); }
     void OnPressCanceled() override { pressedLink_.clear(); OnRelease(); }
     void OnBlur() override { OnPressCanceled(); ClearSelection(); }
-    bool OnKey(WPARAM key) override {
-        if (GetKeyState(VK_CONTROL) & 0x8000) {
+    bool OnKey(KeyCode key) override {
+        if (KeyDown(Key::Control)) {
             if (key == 'A') { SelectAll(); return true; }
-            if (key == 'C') return CopySelection((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            if (key == 'C') return CopySelection(KeyDown(Key::Shift));
         }
-        if (key == VK_ESCAPE && anchor_ != end_) { ClearSelection(); return true; }
+        if (key == Key::Escape && anchor_ != end_) { ClearSelection(); return true; }
         const auto parts = Parts();
         if (end_.first >= parts.size()) return false;
         auto *code = parts[end_.first].code;
@@ -1005,7 +1005,7 @@ struct MarkdownView : View {
         return false;
     }
     bool OnWheel(float x, float y, float notches) override {
-        return (GetKeyState(VK_SHIFT) & 0x8000) && OnHorizontalWheel(x, y, -notches);
+        return KeyDown(Key::Shift) && OnHorizontalWheel(x, y, -notches);
     }
 
 private:

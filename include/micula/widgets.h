@@ -51,7 +51,9 @@
 #include "code_block.h"
 #include "color_picker.h"
 #include "dialog.h"
+#ifdef _WIN32
 #include "drag_controls.h"
+#endif
 #include "drop_down.h"
 #include "image_view.h"
 #include "markdown.h"

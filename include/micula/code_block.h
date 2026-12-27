@@ -113,20 +113,20 @@ struct CodeBlock : Label {
     }
     bool OnWheel(float x, float y, float notches) override {
         // Plain wheel input still belongs to the enclosing vertical ScrollView.
-        return (GetKeyState(VK_SHIFT) & 0x8000) && OnHorizontalWheel(x, y, -notches);
+        return KeyDown(Key::Shift) && OnHorizontalWheel(x, y, -notches);
     }
-    bool OnKey(WPARAM key) override {
-        if (GetKeyState(VK_CONTROL) & 0x8000) {
+    bool OnKey(KeyCode key) override {
+        if (KeyDown(Key::Control)) {
             if (key == 'A') { SelectAll(); return true; }
             if (key == 'C') return CopySelection();
         }
-        if (key == VK_ESCAPE && !selection_.Empty()) { SetSelection(0, 0); return true; }
+        if (key == Key::Escape && !selection_.Empty()) { SetSelection(0, 0); return true; }
         if (maximum_ <= 0) return false;
         switch (key) {
-        case VK_LEFT:  ScrollTo(offset_ - 24); break;
-        case VK_RIGHT: ScrollTo(offset_ + 24); break;
-        case VK_HOME:  ScrollTo(0); break;
-        case VK_END:   ScrollTo(maximum_); break;
+        case Key::Left:  ScrollTo(offset_ - 24); break;
+        case Key::Right: ScrollTo(offset_ + 24); break;
+        case Key::Home:  ScrollTo(0); break;
+        case Key::End:   ScrollTo(maximum_); break;
         default: return false;
         }
         return true;
@@ -136,7 +136,7 @@ struct CodeBlock : Label {
             if (surface() && surface()->capturing == Surface::Hand::Finger) return;
             selecting_ = true;
             const auto at = HitOffset(surface() ? surface()->fonts : CurrentFonts(), x - rect.left, y - rect.top);
-            SetSelection((GetKeyState(VK_SHIFT) & 0x8000) ? selection_.anchor : at, at);
+            SetSelection(KeyDown(Key::Shift) ? selection_.anchor : at, at);
             return;
         }
         const auto thumb = Thumb();

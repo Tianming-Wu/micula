@@ -743,6 +743,7 @@ void TwoBranches() {
 }
 
 int main() {
+    platform::InputScope input({});
     Animations(false);
     Model();
     Automation();

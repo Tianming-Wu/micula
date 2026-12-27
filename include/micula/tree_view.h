@@ -1046,7 +1046,7 @@ public:
                 focus_ = n->id;
                 Invalidate();
             } else
-                Select(n, TreeSelectionReason::Pointer, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0);
+                Select(n, TreeSelectionReason::Pointer, KeyDown(Key::Shift), KeyDown(Key::Control));
         }
     }
     void OnDoubleClick() override {
@@ -1058,7 +1058,7 @@ public:
         else if (onInvoked)
             onInvoked(*n);
     }
-    void OnActivate() override { OnKey(VK_SPACE); }
+    void OnActivate() override { OnKey(Key::Space); }
     Tip TipAt(float x, float y) const override {
         auto *n = Hit(x, y);
         if (n) {
@@ -1068,7 +1068,7 @@ public:
         return Widget::TipAt(x, y);
     }
     bool OnChar(wchar_t c) override {
-        if (!prefixSearch || c <= 32 || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
+        if (!prefixSearch || c <= 32 || KeyDown(Key::Control) || KeyDown(Key::Alt))
             return false;
         Rebuild();
         if (rows_.empty())
@@ -1091,7 +1091,7 @@ public:
         }
         return true;
     }
-    bool OnKey(WPARAM key) override {
+    bool OnKey(KeyCode key) override {
         Rebuild();
         auto *n = FocusedNode();
         int i = n ? n->row_ : -1;
@@ -1099,63 +1099,63 @@ public:
         auto navigate = [&](TreeNode *to) {
             if (!to || !to->enabled)
                 return;
-            if (!to->selectable || (multiple_ && key != VK_SPACE && GetKeyState(VK_CONTROL) < 0)) {
+            if (!to->selectable || (multiple_ && key != Key::Space && KeyDown(Key::Control))) {
                 focus_ = to->id;
                 EnsureVisible(to);
                 Invalidate();
             } else
-                Select(to, TreeSelectionReason::Keyboard, GetKeyState(VK_SHIFT) < 0,
-                       key == VK_SPACE && GetKeyState(VK_CONTROL) < 0);
+                Select(to, TreeSelectionReason::Keyboard, KeyDown(Key::Shift),
+                       key == Key::Space && KeyDown(Key::Control));
         };
         int dir = 1;
         switch (key) {
-        case VK_F10:
-            if (!(GetKeyState(VK_SHIFT) & 0x8000))
+        case Key::F10:
+            if (!KeyDown(Key::Shift))
                 return false;
             [[fallthrough]];
-        case VK_APPS:
+        case Key::ContextMenu:
             if (!n || !onContextRequested)
                 return false;
             onContextRequested(*n, {ArrowX(n) + 24, Top(n) + H(n)});
             return true;
-        case VK_UP:
+        case Key::Up:
             --i;
             dir = -1;
             break;
-        case VK_DOWN:
+        case Key::Down:
             ++i;
             break;
-        case VK_HOME:
+        case Key::Home:
             i = 0;
             break;
-        case VK_END:
+        case Key::End:
             i = int(rows_.size()) - 1;
             dir = -1;
             break;
-        case VK_PRIOR:
+        case Key::PageUp:
             i = (std::max)(0, offsets_.At((n ? offsets_.Top(i) : 0) - page));
             dir = -1;
             break;
-        case VK_NEXT:
+        case Key::PageDown:
             i = (std::min)(int(rows_.size()) - 1, offsets_.At((n ? offsets_.Top(i) : 0) + page));
             break;
-        case VK_LEFT:
+        case Key::Left:
             if (n && n->open_)
                 SetExpanded(n, false);
             else if (n && n->parent_)
                 navigate(n->parent_);
             return true;
-        case VK_RIGHT:
+        case Key::Right:
             if (n && !n->open_)
                 SetExpanded(n, true);
             else if (n && !n->Leaf())
                 navigate(n->children_.empty() ? nullptr : n->children_.front());
             return true;
-        case VK_RETURN:
+        case Key::Enter:
             if (n && n->enabled && onInvoked)
                 onInvoked(*n);
             return true;
-        case VK_SPACE:
+        case Key::Space:
             if (n && checkMode != TreeCheckMode::None && n->enabled) {
                 n->SetChecked(n->Checked() != TreeCheck::On);
                 return true;

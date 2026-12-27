@@ -4,6 +4,10 @@ Windows drag and drop uses OLE and works between controls in a window, between M
 and with applications that accept the offered data formats. Include `micula/drag_controls.h`
 or `micula/micula.h`. A source-only application can include `micula/drag_drop.h` for `StartDrag`.
 
+The OLE headers and widget hooks are available only on Windows. Guard calls to
+`StartDrag`, `ArmOleDrag` and `SetDropHandler` with `_WIN32` in shared sources.
+`local_drag.h` exposes the in-process drag data types independently of OLE.
+
 OLE sources and targets are opt-in. Use [local drag and drop](local-drag.md) for interactions
 such as rearranging items within a surface. Moving a local drag outside the window keeps its
 local session. The application can define its own gesture or window-boundary policy and call

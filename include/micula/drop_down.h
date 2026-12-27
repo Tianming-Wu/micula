@@ -176,8 +176,8 @@ public:
     // a way of pointing at one option, not a query that stays.
     detail::LanguageRef typedLanguage;
     std::wstring typed;
-    ULONGLONG typedAt = 0;
-    static constexpr ULONGLONG kTypeWindow = 1000;
+    std::uint64_t typedAt = 0;
+    static constexpr std::uint64_t kTypeWindow = 1000;
 
     // The panel's margin, which the list draws and this measures against.
     static constexpr float kPad = 4.0f;
@@ -336,7 +336,7 @@ public:
     // scroll the page out from under the open list.
     bool Wheel(float notches) {
         if (Options().empty()) return true;
-        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+        if (KeyDown(Key::Shift)) {
             ScrollBy(notches);
             return true;
         }
@@ -432,8 +432,8 @@ public:
     void Dismiss() override { SetOpen(false); }
     void OnBlur() override { if (open) SetOpen(false); }
 
-    bool OnKey(WPARAM vk) override {
-        if (vk == VK_ESCAPE && open) { SetOpen(false); return true; }
+    bool OnKey(KeyCode vk) override {
+        if (vk == Key::Escape && open) { SetOpen(false); return true; }
         // **A control that is off answers no key but Escape.** The arrows reach the same steps the wheel
         // does, and the wheel is the one place this was already right: a page turns the picker off while
         // it waits for what the choice it has just taken means, the list is a child of the flyout rather
@@ -441,9 +441,9 @@ public:
         // a picker that had been told not to take one. Escape stays: what is open is still the control's
         // to close, whatever it has been told about taking a choice.
         if (!enabled) return false;
-        if (vk != VK_UP && vk != VK_DOWN) return false;
+        if (vk != Key::Up && vk != Key::Down) return false;
         if (Options().empty()) return false;
-        const int dir = vk == VK_DOWN ? 1 : -1;
+        const int dir = vk == Key::Down ? 1 : -1;
         // Open, a step goes through the same path the wheel's does, so the rows travel under the mark
         // as the choice moves. Closed, the label is the only thing that moves and there is no mark on
         // screen to give way, so the ends are silent.
@@ -471,7 +471,7 @@ public:
         // Only while the list is open: a closed drop-down is a button with a label on it, and it has
         // nothing to search in.
         if (!open) return true;
-        const ULONGLONG now = GetTickCount64();
+        const std::uint64_t now = ControlMilliseconds();
         if (typedLanguage != LanguageContext()) {
             typedLanguage = LanguageContext();
             typed.clear();

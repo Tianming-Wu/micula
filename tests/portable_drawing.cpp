@@ -14,6 +14,26 @@ static_assert(std::is_same_v<RectF,D2D1_RECT_F> && std::is_same_v<PointF,D2D1_PO
 static_assert(std::is_same_v<SizeF,D2D1_SIZE_F> && std::is_same_v<ColorF,D2D1_COLOR_F>);
 static_assert(std::is_same_v<TextFormat,IDWriteTextFormat> && std::is_same_v<KeyCode,WPARAM>);
 static_assert(std::is_same_v<decltype(std::declval<const Painter>().Save()),D2D1::Matrix3x2F>);
+static_assert(Key::Backspace == VK_BACK);
+static_assert(Key::Tab == VK_TAB);
+static_assert(Key::Enter == VK_RETURN);
+static_assert(Key::Shift == VK_SHIFT);
+static_assert(Key::Control == VK_CONTROL);
+static_assert(Key::Alt == VK_MENU);
+static_assert(Key::Escape == VK_ESCAPE);
+static_assert(Key::Space == VK_SPACE);
+static_assert(Key::PageUp == VK_PRIOR);
+static_assert(Key::PageDown == VK_NEXT);
+static_assert(Key::End == VK_END);
+static_assert(Key::Home == VK_HOME);
+static_assert(Key::Left == VK_LEFT);
+static_assert(Key::Up == VK_UP);
+static_assert(Key::Right == VK_RIGHT);
+static_assert(Key::Down == VK_DOWN);
+static_assert(Key::Insert == VK_INSERT);
+static_assert(Key::Delete == VK_DELETE);
+static_assert(Key::ContextMenu == VK_APPS);
+static_assert(Key::F10 == VK_F10);
 struct Panel:Widget {
     micula::Want Measure(const Room &)const override{return {Axis::Fixed(100),Axis::Fixed(100)};}
     void Paint(const Painter &)override{}

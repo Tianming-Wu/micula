@@ -8,6 +8,9 @@ library can be: a minor version may break.
 
 ### Added
 
+- `micula::Key` names keyboard codes for `OnKey` and `KeyDown`. Hosts can scope Shift, Ctrl and Alt
+  state to an input event. Controls share a monotonic clock for timeouts.
+- Local drag data uses `PixelRect` for desktop previews. OLE hooks are Windows-only.
 - Widgets and virtual items expose platform-independent accessibility roles and hierarchy navigation.
   Widgets accept stable automation IDs and localized descriptions for Windows UI Automation.
 - `TextLayout` measures wrapped text, maps points to UTF-16 offsets and draws text and selections.

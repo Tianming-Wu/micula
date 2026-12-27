@@ -46,7 +46,7 @@ struct ScrollBar : Widget {
     static constexpr float kSize     = 12.0f;   // ScrollBarSize
     static constexpr float kThumbMin = 30.0f;   // ScrollBarVerticalThumbMinHeight
     static constexpr float kLine     = 16.0f;   // ScrollViewerLineDelta
-    static constexpr ULONGLONG kExpandDelay = 400, kContractDelay = 500, kHideDelay = 2000;
+    static constexpr std::uint64_t kExpandDelay = 400, kContractDelay = 500, kHideDelay = 2000;
 
     enum class Part { None, Up, Down, PageUp, PageDown, Thumb };
 
@@ -80,7 +80,7 @@ struct ScrollBar : Widget {
     float grabY = 0.0f, grabValue = 0.0f;
     bool  repeating = false;             // past RepeatButton's Delay, on to its Interval
     bool  shown = false, expanded = false, held = false;
-    ULONGLONG activeAt = 0, heldAt = 0, armedFor = 0;
+    std::uint64_t activeAt = 0, heldAt = 0, armedFor = 0;
     float showT = 0.0f;                  // the thumb's opacity
     float fadeT = 0.0f;                  // the track's and the arrows' opacity
     motion::Track sizeT;                 // 0 the line, 1 the expanded thumb
@@ -89,7 +89,7 @@ struct ScrollBar : Widget {
 
     // The page scrolled, or the pointer moved over it: show the line, and start its 2 s
     // again.
-    void Wake() { activeAt = GetTickCount64(); shown = true; }
+    void Wake() { activeAt = ControlMilliseconds(); shown = true; }
 
     // --- geometry, in window DIPs ------------------------------------------------
     float MaxValue() const { return (std::max)(0.0f, extent - viewport); }
@@ -214,14 +214,14 @@ struct ScrollBar : Widget {
     // change -- so a bar waiting out its 2 s costs one timer rather than two seconds of
     // frames.
     void Poll() {
-        const ULONGLONG now = GetTickCount64();
+        const std::uint64_t now = ControlMilliseconds();
         const bool h = Held();
         if (h != held) {
             held = h;
             heldAt = now;
             if (!h) activeAt = now;   // leaving the bar is the pointer moving over the page
         }
-        ULONGLONG next = 0;
+        std::uint64_t next = 0;
         if (!visible) {
             // Nothing to scroll. Put away at once, so that a page which does need the bar
             // does not arrive with this one's fading out on it.
@@ -232,7 +232,7 @@ struct ScrollBar : Widget {
             if (!expanded) { showT = fadeT = 1.0f; sizeT.Set(1.0f); }
             shown = expanded = true;
         } else {
-            auto due = [&](ULONGLONG at) {
+            auto due = [&](std::uint64_t at) {
                 if (at <= now) return true;
                 if (next == 0 || at < next) next = at;
                 return false;

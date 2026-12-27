@@ -121,15 +121,15 @@ struct TabStrip : Widget {
         return scroll_.Moving() || flingDuration_ > 0 || Widget::Animating();
     }
     void Tick(float dt) override;
-    bool OnKey(WPARAM key) override {
-        if (key == VK_INSERT && onAddRequested) { onAddRequested(); return true; }
+    bool OnKey(KeyCode key) override {
+        if (key == Key::Insert && onAddRequested) { onAddRequested(); return true; }
         if (!Count()) return false;
         switch (key) {
-        case VK_LEFT: Select((selected_ + Count() - 1) % Count()); break;
-        case VK_RIGHT: Select((selected_ + 1) % Count()); break;
-        case VK_HOME: Select(0); break;
-        case VK_END: Select(Count() - 1); break;
-        case VK_DELETE: RequestClose(selected_); break;
+        case Key::Left: Select((selected_ + Count() - 1) % Count()); break;
+        case Key::Right: Select((selected_ + 1) % Count()); break;
+        case Key::Home: Select(0); break;
+        case Key::End: Select(Count() - 1); break;
+        case Key::Delete: RequestClose(selected_); break;
         default: return false;
         }
         return true;

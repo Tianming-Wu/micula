@@ -239,7 +239,7 @@ sixth of a second. A subclass that wants its own entrance has both halves of the
 struct SettingsMenu : micula::Popup {
     const wchar_t *ClassName() const override { return L"MiculaSettingsMenu"; }
     bool OnMessage(UINT m, WPARAM wp, LPARAM lp) override {
-        if (m == WM_KEYDOWN && wp == VK_ESCAPE) { Hide(); return true; }
+        if (m == WM_KEYDOWN && wp == Key::Escape) { Hide(); return true; }
         return false;
     }
 };
@@ -895,3 +895,15 @@ Public because `Window` is a struct, but not part of the interface: `Paint`, `Re
 and DirectComposition pointers (`dw`, `d3d`, `dxgi`, `d2d`, `d2dDevice`, `dc`, `swap`,
 `target`, `comp`, `compTarget`, `compVisual`, `brush`), and the `dpiapi` and `frameclock`
 namespaces.
+
+## Control input and time
+
+Override `bool OnKey(micula::KeyCode key)` and compare against `micula::Key` constants
+such as `Key::Left`, `Key::PageUp`, `Key::Enter` and `Key::ContextMenu`.
+Letters and digits use uppercase ASCII. The Windows alias preserves existing WPARAM
+overrides. Other hosts translate their native key codes before dispatch.
+
+Use `KeyDown(Key::Shift)`, `KeyDown(Key::Control)` and `KeyDown(Key::Alt)` during input dispatch.
+Windows defaults to the current message queue state. Hosts and tests may install a
+`platform::InputScope` for the duration of an event. Nested scopes restore the previous modifiers.
+Use differences of `ControlMilliseconds()` for control timeouts. Frame intervals come from the host.

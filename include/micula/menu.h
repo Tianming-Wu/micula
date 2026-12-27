@@ -467,7 +467,7 @@ struct Menu : Popup {
     // half a second goes by with nothing opening, at which point the hand may have gone back to browsing and the
     // wait is owed again: which is what the shell's own menus do, and the cost of being wrong about it is only a
     // menu that waited when it did not have to.
-    DWORD subbedAt = 0;
+    std::uint64_t subbedAt = 0;
     // **And the menu this one came from**, which is what a chain is: a row that is picked is a menu that is
     // over, all of it, and the level that was picked does not know the levels above it without this. See
     // `Dismiss`.
@@ -549,30 +549,30 @@ struct Menu : Popup {
         switch (m) {
         case WM_KEYDOWN:
             switch (wp) {
-            case VK_DOWN:   MoveHighlight(NextPickable(hot < 0 ? -1 : hot, 1)); return true;
-            case VK_UP:     MoveHighlight(NextPickable(hot < 0 ? (int)rows.size() : hot, -1)); return true;
-            case VK_HOME:   MoveHighlight(NextPickable(-1, 1)); return true;
-            case VK_END:    MoveHighlight(NextPickable((int)rows.size(), -1)); return true;
+            case Key::Down:   MoveHighlight(NextPickable(hot < 0 ? -1 : hot, 1)); return true;
+            case Key::Up:     MoveHighlight(NextPickable(hot < 0 ? (int)rows.size() : hot, -1)); return true;
+            case Key::Home:   MoveHighlight(NextPickable(-1, 1)); return true;
+            case Key::End:    MoveHighlight(NextPickable((int)rows.size(), -1)); return true;
             // **Right is "into the row" and left is "back out of it"**, which is what the two arrows mean
             // inside a menu: a row that holds a submenu opens it, and one that does not has nothing to the
             // right of it. The keys do not wait for the dwell -- that delay is for a hand that is on its way
             // somewhere, and an arrow key is already a statement about where somebody wants to be.
-            case VK_RIGHT:
+            case Key::Right:
                 if (hot < 0 || hot >= (int)rows.size() || rows[hot].kind != Row::Kind::Sub) return false;
                 OpenSub(hot);
                 return true;
-            case VK_LEFT:
+            case Key::Left:
                 if (!SubShown()) return false;
                 CloseSub();
                 return true;
-            case VK_RETURN:
+            case Key::Enter:
                 if (hot >= 0 && hot < (int)rows.size() && rows[hot].kind == Row::Kind::Sub) {
                     OpenSub(hot, true);
                     return true;
                 }
                 Pick(hot);
                 return true;
-            case VK_ESCAPE:
+            case Key::Escape:
                 // One level at a time: the menu in front goes first, and the one it came from is still there
                 // for the next Esc. A menu with no submenu open closes itself, as it always did.
                 if (SubShown()) {
@@ -767,9 +767,9 @@ struct Menu : Popup {
             // the shell's cascading menus do, and waiting a second time for a hand that has already waited once
             // is the one thing about a submenu that reads as a fault. **For half a second**, though: a hand that
             // has been over ordinary rows for longer than that may be browsing again, and then the wait is owed.
-            const bool fresh = subbedAt != 0 && (DWORD)(GetTickCount() - subbedAt) < kSubGrace;
+            const bool fresh = subbedAt != 0 && ControlMilliseconds() - subbedAt < kSubGrace;
             if (hadSub || fresh) {
-                subbedAt = GetTickCount();
+                subbedAt = ControlMilliseconds();
                 OpenSub(to);
             } else {
                 open.Start(this, MenuDwell(), [this] {
@@ -779,7 +779,7 @@ struct Menu : Popup {
                     // every way in that reaches it -- this is the way that does not: a row that holds nothing, or one
                     // the hand had already left by the time it fired.
                     open.Stop();
-                    subbedAt = GetTickCount();
+                    subbedAt = ControlMilliseconds();
                     OpenSub(hot);
                 });
             }

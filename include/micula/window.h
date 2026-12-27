@@ -4404,7 +4404,7 @@ inline void Surface::ReleaseAt(Hand hand, MouseButton button) {
         const auto uid = w->uid;
         const bool primaryClick = click && button == MouseButton::Left;
         const bool doubleClick = primaryClick && lastClickWidget == w &&
-            lastClickUid == uid && (MonotonicSeconds() - lastClickTime) * 1000 <= GetDoubleClickTime() &&
+            lastClickUid == uid && (MonotonicSeconds() - lastClickTime) * 1000 <= DoubleClickMilliseconds() &&
             std::fabs(pointerX - lastClickPoint.x) * scale() <= GetSystemMetrics(SM_CXDOUBLECLK) * 0.5f &&
             std::fabs(pointerY - lastClickPoint.y) * scale() <= GetSystemMetrics(SM_CYDOUBLECLK) * 0.5f;
         lastClickWidget = primaryClick && !doubleClick ? w : nullptr;
@@ -7849,7 +7849,7 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         self->PlaceImeAtCaret();
         return DefWindowProcW(h, m, wp, lp);
     case WM_KEYDOWN: {
-        if (wp == VK_ESCAPE && self->localDrag) {
+        if (wp == Key::Escape && self->localDrag) {
             self->CancelCapture();
             if (GetCapture() == h) ReleaseCapture();
             return 0;
@@ -7866,25 +7866,25 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
     }
         switch (wp) {
-        case VK_TAB:
-            self->MoveFocus((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
+        case Key::Tab:
+            self->MoveFocus(KeyDown(Key::Shift) ? -1 : 1);
             return 0;
-        case VK_APPS:
-        case VK_F10: {
+        case Key::ContextMenu:
+        case Key::F10: {
             // **The keyboard's right-click**, under the control the keyboard is on: the Menu key, and
             // Shift+F10 which is the older half of the same pair. F10 on its own belongs to a menu bar,
             // and this library has none -- so it is left to whatever else wants it.
-            if (wp == VK_F10 && !(GetKeyState(VK_SHIFT) & 0x8000)) break;
+            if (wp == Key::F10 && !KeyDown(Key::Shift)) break;
             Widget *menu = self->focused ? self->focused->MenuTarget() : nullptr;
             if (!menu) break;
             const RECT box = self->ScreenBox(menu);
             if (self->ContextMenu(menu, { box.left, box.bottom })) return 0;
             break;
         }
-        case VK_SPACE:
+        case Key::Space:
             if (self->focused) { self->focused->OnActivate(); self->Invalidate(); }
             return 0;
-        case VK_RETURN: {
+        case Key::Enter: {
             // Enter operates the focused control if it is one that can be operated,
             // and otherwise the page's default action. Without the first half, tabbing
             // to "Browse" and pressing Enter would press the page's default button. A
@@ -7902,7 +7902,7 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             self->Invalidate();
             return 0;
         }
-        case VK_ESCAPE:
+        case Key::Escape:
             // A layer first: Esc is how a dialog and a flyout are closed, and those say so with
             // `Layer::escape`. Below them there is only the page's own `OnCancel`, which does
             // nothing unless the page wrote something -- Esc is not a quit in this library, and a

@@ -46,23 +46,25 @@ enum class Space {
 
 // An arranged rectangle, and where it is being drawn. A widget is only ever in one of these states,
 // which is what lets `Animating` answer with a comparison.
-inline bool SameRect(const D2D1_RECT_F &a, const D2D1_RECT_F &b) {
+inline bool SameRect(const RectF &a, const RectF &b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 
 // The four geometry helpers everything reaches for. They live here rather than beside the painter
 // because a widget is the thing that has a rectangle.
-inline D2D1_RECT_F Rect(float x, float y, float w, float h) { return { x, y, x + w, y + h }; }
-inline float Width(const D2D1_RECT_F &r)  { return r.right - r.left; }
-inline float Height(const D2D1_RECT_F &r) { return r.bottom - r.top; }
-inline bool Inside(const D2D1_RECT_F &r, float x, float y) {
+inline RectF Rect(float x, float y, float w, float h) { return { x, y, x + w, y + h }; }
+inline float Width(const RectF &r)  { return r.right - r.left; }
+inline float Height(const RectF &r) { return r.bottom - r.top; }
+inline bool Inside(const RectF &r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
+#ifdef _WIN32
 struct OleDrag;
 struct DropHandler;
 struct DropEvent;
 enum class DropAction : DWORD;
+#endif
 
 struct Widget {
     Widget() = default;
@@ -103,6 +105,7 @@ public:
 
     // Call during OnPress to offer an in-process drag for this press.
     bool ArmDrag(LocalDrag drag);
+#ifdef _WIN32
     // From a left-mouse OnPress, claim this gesture for Windows OLE drag and drop.
     bool ArmOleDrag(OleDrag drag);
     void SetDropHandler(DropHandler handler);
@@ -110,6 +113,7 @@ public:
     virtual DropAction OnDropOver(const DropEvent &event);
     virtual void OnDropHoverChanged(bool inside);
     virtual bool OnDrop(const DropEvent &event, DropAction action);
+#endif
     virtual std::optional<LocalDrop> QueryDrop(const LocalDrag &, const DragPosition &) { return {}; }
 
     // What arranges the children of this node. Null, and they keep the rectangles they were given,
@@ -142,8 +146,8 @@ public:
     float hoverT = 0.0f, pressT = 0.0f, focusT = 0.0f;
 
     // ---- where it is -------------------------------------------------------------------------
-    D2D1_RECT_F rect = {};      // what the parent's layout arranged, in the parent's space
-    D2D1_RECT_F drawn = {};     // the layout box gliding toward `rect`
+    RectF rect = {};      // what the parent's layout arranged, in the parent's space
+    RectF drawn = {};     // the layout box gliding toward `rect`
     bool placed = false;        // false until the first arrangement, and the first one never glides
     Space space = Space::Parent;
 
@@ -188,7 +192,7 @@ public:
     // The area outside `rect` -- in the widget's own space -- where it wants OnPointerMove as well.
     // Empty for a widget that only answers to itself. Moves only: a press here is a press on
     // whatever is behind, so this widens what a widget sees, not what it takes.
-    virtual D2D1_RECT_F ExternalRegion() const { return {}; }
+    virtual RectF ExternalRegion() const { return {}; }
     // A wheel turned over this widget, in its own space; `notches` is positive away from the user.
     // Return true to keep it from the container, which would otherwise scroll.
     virtual bool OnWheel(float /*x*/, float /*y*/, float /*notches*/) { return false; }
@@ -202,7 +206,7 @@ public:
     virtual void Dismiss() {}
     // The host window lost activation. Transient controls dismiss by default.
     virtual void OnWindowDeactivated() { Dismiss(); }
-    virtual bool OnKey(WPARAM /*vk*/) { return false; }
+    virtual bool OnKey(KeyCode /*vk*/) { return false; }
     virtual bool OnChar(wchar_t /*c*/) { return false; }
     // **What an input method is composing, before any of it is committed.** An application that draws its
     // own composition is handed the pre-edit as it changes and is expected to draw it where the caret is;
@@ -227,7 +231,7 @@ public:
     // composition is drawn by the widget now -- see `OnComposition` -- so this is no longer about the
     // pre-edit: the list of characters to choose from is the input method's own interface, and it is
     // placed from here.
-    virtual bool CaretPoint(D2D1_POINT_2F * /*out*/) const { return false; }
+    virtual bool CaretPoint(PointF * /*out*/) const { return false; }
     // **The line the caret is on, which is what an input method's own windows are placed against.**
     // `CaretPoint` answers *where*; a candidate list is placed against a line rather than against a
     // point -- one line-height below the top of this one -- so an input method needs the line's own box:
@@ -240,7 +244,7 @@ public:
         float top = 0;                        // DIPs, this widget's own space, as `CaretPoint` answers
         float baseline = 0;                   // DIPs, the same space: where the text sits on the line
         float height = 0;                     // DIPs, the height of that line
-        IDWriteTextFormat *format = nullptr;  // borrowed, and may be null
+        TextFormat *format = nullptr;  // borrowed, and may be null
     };
     // The type is the *line* rather than the style because a member type and a member function cannot
     // share a name, and the question this asks is what the IME wants: the line under the caret.
@@ -304,10 +308,10 @@ public:
     // window that answers, with the last place *any* hand went. A finger does not move the mouse, so a
     // control reading the cursor itself would be pointing at a place nobody is pointing at: which is
     // exactly what a pane's rows and a list's rows did, and why neither could be clicked with a finger.
-    D2D1_POINT_2F Cursor() const;
+    PointF Cursor() const;
     // How much room this widget really has: the page's box in its own space, and a container's clip
     // once containers clip. For a control deciding whether something it would show fits.
-    D2D1_RECT_F VisibleArea(bool includeOwnClip = true) const;
+    RectF VisibleArea(bool includeOwnClip = true) const;
     // Whether any of this widget is inside everything that clips it -- which for a widget a container
     // has carried out of its window is none of it. `VisibleArea` alone is the room the widget has, and
     // that stays as large as the container however far the widget has gone, so it is the widget's own
@@ -343,7 +347,7 @@ public:
     // ArrangeSubtree), and the walk is here, where `Layer` is not yet a complete type. A widget that
     // is not a layer is never asked, which is why the answer below is a whole box rather than an
     // error.
-    virtual D2D1_RECT_F Cover(const Room &room, const Widget &hostLayout) const {
+    virtual RectF Cover(const Room &room, const Widget &hostLayout) const {
         (void)hostLayout;
         return { 0.0f, 0.0f, room.width, room.height };
     }
@@ -360,7 +364,7 @@ public:
     // that part is *drawn* when the widget itself is on its way somewhere -- a clip is a box the eye
     // sees, so it is the drawn box that has to hold. See `Clips`, `VisibleArea`, and `Flyout::Reveal`,
     // which is a panel arriving: the window onto the rows is what grows, and the rows stand still.
-    virtual D2D1_RECT_F ClipBox() const { return rect; }
+    virtual RectF ClipBox() const { return rect; }
     // Optional rounded window onto children; zero keeps the inexpensive rectangular clip.
     virtual Corners ClipCorners() const { return {}; }
     // Called after a layout changes the drawn box. A container whose child windows follow that
@@ -677,7 +681,9 @@ public:
     int uid = 0;
 
 private:
+#ifdef _WIN32
     std::shared_ptr<DropHandler> dropHandler_;
+#endif
     static int NextUid() {
         static int next = 0;
         return ++next;

@@ -627,7 +627,7 @@ struct ListView : ScrollView {
     void Choose(int i, bool keyboard, bool spaceKey = false) {
         if (!Enabled(i))
             return;
-        bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        bool ctrl = KeyDown(Key::Control), shift = KeyDown(Key::Shift);
         focus_ = KeyAt(i);
         if (mode_ == ListSelectionMode::None ||
             (keyboard && !spaceKey &&
@@ -680,9 +680,9 @@ struct ListView : ScrollView {
     void OnRelease() override { contextAt_ = 0; }
     void OnClick(MouseButton button) override { DispatchClick(button, false); }
     void OnDoubleClick() override { DispatchClick(MouseButton::Left, true); }
-    void OnActivate() override { OnKey(VK_SPACE); }
+    void OnActivate() override { OnKey(Key::Space); }
     bool OnChar(wchar_t c) override {
-        if (!prefixSearch || c <= 32 || !count_ || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
+        if (!prefixSearch || c <= 32 || !count_ || KeyDown(Key::Control) || KeyDown(Key::Alt))
             return false;
         double now = MonotonicSeconds();
         if (now - typedAt_ > .9)
@@ -704,39 +704,39 @@ struct ListView : ScrollView {
         }
         return true;
     }
-    bool OnKey(WPARAM key) override {
+    bool OnKey(KeyCode key) override {
         if (!count_)
             return false;
         Build();
         int i = FocusedIndex(), dir = 1;
         switch (key) {
-        case VK_HOME:
+        case Key::Home:
             i = 0;
             break;
-        case VK_END:
+        case Key::End:
             i = count_ - 1;
             dir = -1;
             break;
-        case VK_UP:
+        case Key::Up:
             dir = -1;
             i = i < 0 ? count_ - 1 : i - 1;
             break;
-        case VK_DOWN:
+        case Key::Down:
             ++i;
             break;
-        case VK_PRIOR:
-        case VK_NEXT: {
-            dir = key == VK_PRIOR ? -1 : 1;
+        case Key::PageUp:
+        case Key::PageDown: {
+            dir = key == Key::PageUp ? -1 : 1;
             int page = rows_.At(rows_.Top((std::max)(0, i)) + dir * Height(rect));
             i = std::clamp(page == i ? i + dir : page, 0, count_ - 1);
             break;
         }
-        case VK_RETURN:
+        case Key::Enter:
             if (!onInvoked || !Enabled(i))
                 return false;
             onInvoked(i);
             return true;
-        case VK_SPACE:
+        case Key::Space:
             if (!Enabled(i))
                 return false;
             if (checks_)
@@ -744,17 +744,17 @@ struct ListView : ScrollView {
             else
                 Choose(i, true, true);
             return true;
-        case VK_F10:
-            if (GetKeyState(VK_SHIFT) >= 0)
+        case Key::F10:
+            if (!KeyDown(Key::Shift))
                 return false;
             [[fallthrough]];
-        case VK_APPS:
+        case Key::ContextMenu:
             if (!onContextRequested || !Enabled(i))
                 return false;
             onContextRequested(i, {rect.left + 12, rect.top + Offset() + rows_.Top(i + 1)});
             return true;
         case 'A': {
-            if (GetKeyState(VK_CONTROL) >= 0 || !AccessibleMultiple())
+            if (!KeyDown(Key::Control) || !AccessibleMultiple())
                 return false;
             int first = -1;
             for (int j = 0; j < count_; ++j)

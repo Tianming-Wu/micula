@@ -302,8 +302,8 @@ struct ColorPicker : Widget {
     }
     bool OnKey(KeyCode key) override {
         if (!enabled || dragging_) return false;
-        const bool horizontal = key == VK_LEFT || key == VK_RIGHT;
-        if (!horizontal && key != VK_UP && key != VK_DOWN && key != VK_HOME && key != VK_END)
+        const bool horizontal = key == Key::Left || key == Key::Right;
+        if (!horizontal && key != Key::Up && key != Key::Down && key != Key::Home && key != Key::End)
             return false;
         keyboardFocus_ = true;
         float level = color_.a;
@@ -311,10 +311,10 @@ struct ColorPicker : Widget {
                          IsHS() ? (horizontal ? h_ : s_) : (horizontal ? s_ : v_);
         const float before = channel;
         const float step = &channel == &h_ ? 1.f / 360 : 1.f / 255;
-        if (key == VK_HOME) channel = 0;
-        else if (key == VK_END) channel = 1;
+        if (key == Key::Home) channel = 0;
+        else if (key == Key::End) channel = 1;
         else {
-            channel += key == VK_LEFT || key == VK_DOWN ? -step : step;
+            channel += key == Key::Left || key == Key::Down ? -step : step;
             if (IsWheel() && active_ == Selector) channel -= std::floor(channel);
             else channel = color_detail::Unit(channel);
         }
@@ -888,18 +888,18 @@ private:
                 if (focused && key >= 32 && key != 127 && focused->OnChar(wchar_t(key))) WakeCaret();
                 return true;
             case WM_KEYDOWN:
-                if (key == VK_ESCAPE) { Dismiss(); return true; }
+                if (key == Key::Escape) { Dismiss(); return true; }
                 if (focused && focused->OnKey(key)) { WakeCaret(); Invalidate(); return true; }
-                if (key == VK_TAB) {
+                if (key == Key::Tab) {
                     std::vector<Widget *> ring;
                     CollectTab(content.get(), ring);
                     if (ring.empty()) return true;
                     const auto found = std::find(ring.begin(), ring.end(), focused);
-                    const bool reverse = GetKeyState(VK_SHIFT) < 0;
+                    const bool reverse = KeyDown(Key::Shift);
                     const auto index = found == ring.end() ? (reverse ? 0 : ring.size() - 1) : size_t(found - ring.begin());
                     showFocusRing = true;
                     SetFocusTo(ring[(index + (reverse ? ring.size() - 1 : 1)) % ring.size()]);
-                } else if (focused && (key == VK_SPACE || key == VK_RETURN)) focused->OnActivate();
+                } else if (focused && (key == Key::Space || key == Key::Enter)) focused->OnActivate();
                 else return false;
                 Invalidate();
                 return true;

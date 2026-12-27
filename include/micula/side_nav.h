@@ -158,7 +158,7 @@ struct SideNav : Widget {
     bool peeking = false;
     // Peek: the pointer has arrived and is resting, and the delay above has been counted
     // from then.
-    ULONGLONG arrivedAt = 0;
+    std::uint64_t arrivedAt = 0;
     bool wasHover = false;
     // Peek, and the pane was closed by a click: the pointer is still on the rail, and opening
     // again at once is what makes the button look broken. It has to leave first.
@@ -805,11 +805,11 @@ struct SideNav : Widget {
     // Space and Enter. With `followsFocus` the choice has already caught up with the ring, so
     // this is what the arrow keys have arrived at; without it, this is what picks it up.
     void OnActivate() override { Select(followsFocus ? selected : ringRow); }
-    bool OnKey(WPARAM vk) override {
-        if (vk != VK_UP && vk != VK_DOWN) return false;
+    bool OnKey(KeyCode vk) override {
+        if (vk != Key::Up && vk != Key::Down) return false;
         const int n = Selectable();
         if (n <= 0) return false;
-        const int dir = vk == VK_DOWN ? 1 : -1;
+        const int dir = vk == Key::Down ? 1 : -1;
         if (followsFocus) { Select(selected + dir); return true; }
         ringRow = (std::min)((std::max)(ringRow + dir, 0), n - 1);
         Invalidate();
@@ -863,13 +863,13 @@ struct SideNav : Widget {
 
         // Peek first, since it is the only thing here that can change the target.
         if (style == PaneStyle::Peek) {
-            const ULONGLONG now = GetTickCount64();
+            const std::uint64_t now = ControlMilliseconds();
             if (!hover || peekHeld) {
                 peeking = false;
                 if (!hover) { peekHeld = false; wasHover = false; }
             } else {
                 if (!wasHover) { wasHover = true; arrivedAt = now; }
-                if (!open && now - arrivedAt >= (ULONGLONG)(peekIn * 1000.0f)) {
+                if (!open && now - arrivedAt >= (std::uint64_t)(peekIn * 1000.0f)) {
                     // The pointer has taken the pane over from whatever a person asked for -- a
                     // close from a page's own button leaves the pointer free to rest on the rail
                     // while the pane is still on its way out. From here it is a peek, and a peek

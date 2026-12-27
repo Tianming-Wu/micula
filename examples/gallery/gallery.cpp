@@ -94,13 +94,13 @@ struct CapacityReadout : TextBox {
             p.Text(L"GB", unit, TextFont(*p.font), p.pal->textSecondary);
     }
 
-    bool OnKey(WPARAM key) override {
+    bool OnKey(KeyCode key) override {
         if (!enabled) return false;
-        if (key == VK_ESCAPE) {
+        if (key == Key::Escape) {
             SetTextRaw(atFocus);
             return true;
         }
-        if (key == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+        if (key == 'V' && KeyDown(Key::Control)) {
             if (readOnly) return true;
             PasteCapacity(ClipboardText(surface() ? surface()->hwnd : nullptr));
             return true;

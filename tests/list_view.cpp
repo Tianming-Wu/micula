@@ -717,6 +717,7 @@ void Rendering() {
     DestroyWindow(window.hwnd);
 }
 int main() {
+    platform::InputScope input({});
     Rendering();
     Animations(false);
     Model();

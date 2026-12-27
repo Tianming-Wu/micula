@@ -145,12 +145,12 @@ struct Slider : Widget {
         // otherwise write the file for the act of touching the control.
         if (moved && onCommit) onCommit(value);
     }
-    bool OnKey(WPARAM vk) override {
+    bool OnKey(KeyCode vk) override {
         const float was = value;
-        if (vk == VK_LEFT || vk == VK_DOWN)  { value = (std::max)(lo, value - step); }
-        else if (vk == VK_RIGHT || vk == VK_UP) { value = (std::min)(hi, value + step); }
-        else if (vk == VK_HOME) value = lo;
-        else if (vk == VK_END)  value = hi;
+        if (vk == Key::Left || vk == Key::Down)  { value = (std::max)(lo, value - step); }
+        else if (vk == Key::Right || vk == Key::Up) { value = (std::min)(hi, value + step); }
+        else if (vk == Key::Home) value = lo;
+        else if (vk == Key::End)  value = hi;
         else return false;
         // The key is consumed either way -- it was not the page's to use -- but a key pressed with
         // the value already against its end has not changed anything, and has nothing to report.

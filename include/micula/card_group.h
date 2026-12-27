@@ -341,7 +341,7 @@ struct CardExpanderHeader : Card {
 
     bool Focusable() const override { return true; }
     void OnClick() override;
-    bool OnKey(WPARAM key) override;
+    bool OnKey(KeyCode key) override;
     AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
     int AccessibleExpanded() const override;
@@ -466,9 +466,9 @@ inline void CardExpanderLayout::Arrange(const Room &room, const D2D1_RECT_F &box
 }
 
 inline void CardExpanderHeader::OnClick() { if (enabled) owner->SetExpanded(!owner->Expanded()); }
-inline bool CardExpanderHeader::OnKey(WPARAM key) {
-    if (!enabled || (key != VK_LEFT && key != VK_RIGHT)) return false;
-    owner->SetExpanded(key == VK_RIGHT);
+inline bool CardExpanderHeader::OnKey(KeyCode key) {
+    if (!enabled || (key != Key::Left && key != Key::Right)) return false;
+    owner->SetExpanded(key == Key::Right);
     return true;
 }
 inline int CardExpanderHeader::AccessibleExpanded() const { return owner->Expanded() ? 1 : 0; }

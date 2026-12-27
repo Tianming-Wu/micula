@@ -125,12 +125,12 @@ public:
     void OnDrag(float x, float /*y*/) override { if (dragging) Select(ClampedIndexX(x)); }
     void OnRelease() override { dragging = false; }
 
-    bool OnKey(WPARAM vk) override {
-        if (vk != VK_LEFT && vk != VK_RIGHT) return false;
+    bool OnKey(KeyCode vk) override {
+        if (vk != Key::Left && vk != Key::Right) return false;
         const int n = (int)Options().size();
         if (n <= 0) return false;
         // Wraps, and the indicator wraps with it: the one move that crosses the control.
-        Select((selected + (vk == VK_RIGHT ? 1 : n - 1)) % n);
+        Select((selected + (vk == Key::Right ? 1 : n - 1)) % n);
         return true;
     }
 

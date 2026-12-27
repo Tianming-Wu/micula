@@ -204,7 +204,7 @@ public:
         }
         unsigned mods = 0;
         for (int vk : {VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
-            if (GetKeyState(vk) < 0) mods |= KeyCombination::Modifier(vk);
+            if (KeyDown(vk)) mods |= KeyCombination::Modifier(vk);
         unsigned modifier = KeyCombination::Modifier(static_cast<unsigned>(key));
         if (message == WM_KEYUP || message == WM_SYSKEYUP) {
             if (!preview.key) preview = mods ? KeyCombination{mods,0} : candidate;
@@ -216,8 +216,8 @@ public:
             preview = {mods | modifier,0};
             return true;
         }
-        if (key == VK_TAB && (!mods || mods == MOD_SHIFT)) return false;
-        if (!mods && (key == VK_ESCAPE || key == VK_RETURN || key == VK_SPACE)) return false;
+        if (key == Key::Tab && (!mods || mods == MOD_SHIFT)) return false;
+        if (!mods && (key == Key::Escape || key == Key::Enter || key == Key::Space)) return false;
         if (data & (1LL << 30)) return true;
         Select({mods,static_cast<unsigned>(key)});
         return true;

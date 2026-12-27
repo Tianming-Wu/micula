@@ -27,7 +27,7 @@
 // struct SettingsMenu : Popup {
 //     const wchar_t *ClassName() const override { return L"MiculaSettingsMenu"; }
 //     bool OnMessage(UINT m, WPARAM wp, LPARAM lp) override {
-//         if (m == WM_KEYDOWN && wp == VK_ESCAPE) { Hide(); return true; }
+//         if (m == WM_KEYDOWN && wp == Key::Escape) { Hide(); return true; }
 //         return false;
 //     }
 // };

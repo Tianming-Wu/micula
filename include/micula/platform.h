@@ -24,6 +24,7 @@ namespace micula {
 enum class StrokePattern { Solid, Dash, Dot };
 
 #ifdef _WIN32
+using PixelRect = RECT;
 using RectF = D2D1_RECT_F;
 using PointF = D2D1_POINT_2F;
 using SizeF = D2D1_SIZE_F;
@@ -31,6 +32,7 @@ using ColorF = D2D1_COLOR_F;
 using TextFormat = IDWriteTextFormat;
 using KeyCode = WPARAM;
 #else
+struct PixelRect { std::int32_t left = 0, top = 0, right = 0, bottom = 0; };
 struct RectF { float left = 0, top = 0, right = 0, bottom = 0; };
 struct PointF { float x = 0, y = 0; };
 struct SizeF { float width = 0, height = 0; };
@@ -44,12 +46,7 @@ struct TextFormat {
 };
 using KeyCode = std::uintptr_t;
 
-// Stable key values and semantic role IDs, independent of the native bridge.
-// Retaining the established names keeps custom controls source-compatible.
-inline constexpr KeyCode VK_BACK = 8, VK_TAB = 9, VK_RETURN = 13,
-    VK_SHIFT = 16, VK_CONTROL = 17, VK_ESCAPE = 27, VK_SPACE = 32,
-    VK_PRIOR = 33, VK_NEXT = 34, VK_END = 35, VK_HOME = 36,
-    VK_LEFT = 37, VK_UP = 38, VK_RIGHT = 39, VK_DOWN = 40, VK_DELETE = 46;
+// Legacy accessibility identifiers for custom controls.
 inline constexpr int UIA_ButtonControlTypeId = 50000, UIA_CheckBoxControlTypeId = 50002,
     UIA_ComboBoxControlTypeId = 50003, UIA_EditControlTypeId = 50004,
     UIA_ListItemControlTypeId = 50007, UIA_ListControlTypeId = 50008,
@@ -59,6 +56,16 @@ inline constexpr int UIA_ButtonControlTypeId = 50000, UIA_CheckBoxControlTypeId 
     UIA_PaneControlTypeId = 50033;
 #endif
 
+// Host input is translated to these values before Widget::OnKey. Letters and
+// digits use uppercase ASCII. The values preserve Windows key dispatch and overrides.
+namespace Key {
+inline constexpr KeyCode Backspace = 8, Tab = 9, Enter = 13;
+inline constexpr KeyCode Shift = 16, Control = 17, Alt = 18, Escape = 27, Space = 32;
+inline constexpr KeyCode PageUp = 33, PageDown = 34, End = 35, Home = 36;
+inline constexpr KeyCode Left = 37, Up = 38, Right = 39, Down = 40;
+inline constexpr KeyCode Insert = 45, Delete = 46, ContextMenu = 93, F10 = 121;
+} // namespace Key
+
 inline PointF Point(float x, float y) { return {x, y}; }
 inline SizeF Size(float w, float h) { return {w, h}; }
 inline ColorF Rgba(float r, float g, float b, float a = 1) { return {r, g, b, a}; }
@@ -66,18 +73,45 @@ inline std::uint64_t TickMilliseconds() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-#ifndef _WIN32
-namespace platform {
-// Scoped to the portable host's current input dispatch, never latched globally.
-inline bool &InputShift() { static thread_local bool shift = false; return shift; }
-}
+// Preserve the system tick used by control timeouts. Animation frames use the host clock.
+inline std::uint64_t ControlMilliseconds() {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    return TickMilliseconds();
 #endif
+}
+#ifdef _WIN32
+inline std::uint32_t InputMessageTime() { return static_cast<std::uint32_t>(GetMessageTime()); }
+inline std::uint32_t DoubleClickMilliseconds() { return GetDoubleClickTime(); }
+#endif
+namespace platform {
+// Scoped to the host's current input dispatch, never latched globally.
+struct Modifiers { bool shift = false, control = false, alt = false; };
+inline Modifiers &CurrentModifiers() { static thread_local Modifiers mods; return mods; }
+inline bool &HasModifiers() { static thread_local bool active = false; return active; }
+inline bool &InputShift() { return CurrentModifiers().shift; }
+class InputScope {
+    Modifiers before_;
+    bool active_;
+public:
+    explicit InputScope(Modifiers mods) : before_(CurrentModifiers()), active_(HasModifiers()) {
+        CurrentModifiers() = mods;
+        HasModifiers() = true;
+    }
+    ~InputScope() { CurrentModifiers() = before_; HasModifiers() = active_; }
+    InputScope(const InputScope &) = delete;
+    InputScope &operator=(const InputScope &) = delete;
+};
+}
 inline bool KeyDown(KeyCode key) {
 #ifdef _WIN32
-    return (GetKeyState(static_cast<int>(key)) & 0x8000) != 0;
-#else
-    return key == VK_SHIFT && platform::InputShift();
+    if (!platform::HasModifiers() || (key != Key::Shift && key != Key::Control && key != Key::Alt))
+        return (GetKeyState(static_cast<int>(key)) & 0x8000) != 0;
 #endif
+    const auto &mods = platform::CurrentModifiers();
+    return (key == Key::Shift && mods.shift) || (key == Key::Control && mods.control) ||
+           (key == Key::Alt && mods.alt);
 }
 
 #ifndef _WIN32

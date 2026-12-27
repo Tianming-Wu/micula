@@ -56,7 +56,7 @@ struct DragPosition {
     };
     std::optional<Target> target;
     // Physical screen pixels of the most recently presented desktop preview.
-    std::optional<RECT> desktopPreview;
+    std::optional<PixelRect> desktopPreview;
     MouseButton button = MouseButton::None;
 };
 
