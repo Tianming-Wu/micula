@@ -47,6 +47,7 @@
 #include "button.h"
 #include "card.h"
 #include "card_group.h"
+#include "chart.h"
 #include "check_box.h"
 #include "code_block.h"
 #include "color_picker.h"

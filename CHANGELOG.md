@@ -15,6 +15,10 @@ library can be: a minor version may break.
 
 - Added independently transformed vector layers and `IconMotion::Play` for one-shot
   navigation effects with a host-controlled playhead.
+- `Chart` draws line, area, scatter and bar series with optional stacking, point markers,
+  labels, legends and guides. It supports linked dual-axis navigation, bounded histories,
+  opt-in animations, continuous scrolling, adaptive numeric and UTC ticks, unordered scatter
+  points, cached paths and peak-preserving reduction of dense linear traces.
 - Added optional C++17 vector path icons, time-sampled strokes and bounded icon repainting.
   Tabs, caption buttons and text clear buttons accept custom icons. Navigation rows can
   play a short selection effect with `NavItem::Animated`.

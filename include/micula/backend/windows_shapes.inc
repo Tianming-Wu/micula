@@ -50,6 +50,12 @@
             open_ = true;
         }
         void LineTo(PointF end) { if (open_) sink_->AddLine(end); }
+        void UnstrokedLineTo(PointF end) {
+            if (!open_) return;
+            sink_->SetSegmentFlags(D2D1_PATH_SEGMENT_FORCE_UNSTROKED);
+            sink_->AddLine(end);
+            sink_->SetSegmentFlags(D2D1_PATH_SEGMENT_NONE);
+        }
         void QuadraticTo(PointF control, PointF end) {
             if (open_) sink_->AddQuadraticBezier({control, end});
         }
