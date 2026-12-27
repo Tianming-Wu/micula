@@ -3,6 +3,13 @@
 
 namespace micula::lang {
 inline constexpr TranslationEntry zh_CN[] = {
+    {"micula.viewport.left", L"\u5de6"},
+    {"micula.viewport.right", L"\u53f3"},
+    {"micula.viewport.bottom", L"\u4e0b"},
+    {"micula.viewport.top", L"\u4e0a"},
+    {"micula.viewport.front", L"\u524d"},
+    {"micula.viewport.back", L"\u540e"},
+    {"micula.viewport.camera", L"\u76f8\u673a"},
     {"micula.shortcut.title", L"\u5feb\u6377\u952e"},
     {"micula.shortcut.prompt", L"\u8bf7\u6309\u4e0b\u4e00\u4e2a\u952e\u6216\u7ec4\u5408\u952e\u3002"},
     {"micula.common.reset", L"\u6062\u590d\u9ed8\u8ba4"},
