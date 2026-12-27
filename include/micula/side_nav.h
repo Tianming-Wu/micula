@@ -18,6 +18,34 @@
 namespace micula {
 
 
+// A selection effect is sampled once from 0 to 1. The owning pane keeps the
+// playhead, so two rows can reuse an icon without sharing playback state.
+struct IconPose {
+    float scale = 1, degrees = 0, x = 0, y = 0;
+};
+
+struct IconMotion {
+    float seconds = 0;
+    std::function<IconPose(float)> sample;
+
+    static IconMotion Hop() {
+        return {.42f, [](float t) {
+            const float h = std::sin(3.14159265f*t);
+            return IconPose{1+.08f*h, 0, 0, -4*h*h};
+        }};
+    }
+    static IconMotion Pulse() {
+        return {.38f, [](float t) {
+            return IconPose{1+.23f*std::sin(3.14159265f*t)};
+        }};
+    }
+    static IconMotion Tilt() {
+        return {.52f, [](float t) {
+            return IconPose{1, 30*std::sin(6.28318531f*t)*std::sin(3.14159265f*t)};
+        }};
+    }
+};
+
 // One row of a navigation pane: an icon and a label, or -- with `header` -- the name of a
 // group, which is drawn quieter and is not something to choose.
 //
@@ -29,6 +57,11 @@ struct NavItem {
     Icon glyph;
     detail::ControlText label;
     bool header = false;
+    IconMotion selectionMotion{};
+
+    static NavItem Animated(Icon icon, micula::Text text, IconMotion effect) {
+        return {std::move(icon), std::move(text), false, std::move(effect)};
+    }
 
     static NavItem Heading(micula::Text text) {
         NavItem h;
@@ -110,6 +143,14 @@ struct SideNav : Widget {
     // carries on through the footer, so a heading may be added to `items` without the page's
     // own indices moving.
     int selected = 0;
+private:
+    int playing_ = -1;
+    float duration_ = 0;
+    motion::Track phase_{1};
+public:
+    bool IconPlaying() const {
+        return Animations() && playing_ == selected && phase_.Moving();
+    }
     std::function<void(int)> onSelect;
     // The pane opened or closed, by its own button or by SetOpen. A page in Push mode lays
     // itself out again here; a page in Overlay mode has nothing to do.
@@ -713,6 +754,22 @@ struct SideNav : Widget {
         if (i == selected) return false;
         selected = i;
         ringRow = i;
+        phase_.Set(1);
+        playing_ = -1;
+        if (Animations()) {
+            Build();
+            for (const auto &row : rows) {
+                if (row.index != i || !row.item->glyph) continue;
+                const auto &effect = row.item->selectionMotion;
+                if (effect.sample && effect.seconds > 0 && std::isfinite(effect.seconds)) {
+                    playing_ = i;
+                    duration_ = effect.seconds;
+                    phase_.Set(0);
+                    phase_.To(1);
+                }
+                break;
+            }
+        }
         if (onSelect) onSelect(selected);
         Invalidate();
         return true;
@@ -822,6 +879,17 @@ struct SideNav : Widget {
     }
 
     // --- animation ------------------------------------------------------------------
+    float IconLeft() const { return rect.left + (std::max)(12.f, (RailW()-20.f)/2); }
+    RectF IconSlot(const Row &r, const Fonts &fonts) const {
+        return r.item->glyph.Centered(Rect(IconLeft(), r.top, 20, rowH), fonts, fonts.icon);
+    }
+    RectF MotionBox(const Row &r) const {
+        const auto band = Band();
+        const float top = r.pinned ? band.bottom : band.top;
+        const float bottom = r.pinned ? rect.bottom : band.bottom;
+        return {(std::max)(rect.left, IconLeft()-6), (std::max)(top, r.top),
+                (std::min)(band.right, IconLeft()+26), (std::min)(bottom, r.top+rowH)};
+    }
     bool Animating() const override {
         if (Widget::Animating()) return true;
         if (wide.Wants(Expanded() ? 1.0f : 0.0f) || bar.Wants(MarkY())) return true;
@@ -852,6 +920,19 @@ struct SideNav : Widget {
             if (hot[i] != Want(i == want)) return true;
         if (ShowsToggle() && (toggleT != Want(hover && OverToggle()) ||
                               togglePressT != Want(pressed && OverToggle()))) return true;
+        // MarkY above has refreshed rows for this pass, including footer offsets.
+        const auto band = Band();
+        for (const auto &r : rows) {
+            if (r.index < 0 || !r.item->glyph) continue;
+            if (r.index == playing_ && IconPlaying() && r.item->selectionMotion.sample) {
+                const auto box = MotionBox(r);
+                if (Height(box) > 0 && micula::Width(box) > 0 && ContinuousAnimation(box)) return true;
+            }
+            const RectF clip = r.pinned ? RectF{band.left, band.bottom, band.right, rect.bottom} : band;
+            if (r.top >= clip.bottom || r.top + rowH <= clip.top) continue;
+            if (r.item->glyph.AnimatingIn(*this, [&]{ return IconSlot(r,surface()->fonts); }, &clip))
+                return true;
+        }
         return false;
     }
     bool OverToggle() const {
@@ -860,6 +941,10 @@ struct SideNav : Widget {
     }
     void Tick(float dt) override {
         Widget::Tick(dt);
+        if (phase_.Moving()) {
+            if (!IconPlaying()) phase_.Set(1);
+            else phase_.Step(dt, duration_, [](float t) { return t; });
+        }
 
         // Peek first, since it is the only thing here that can change the target.
         if (style == PaneStyle::Peek) {
@@ -1114,7 +1199,7 @@ struct SideNav : Widget {
         p.PushClip({ rect.left, band.top, rect.left + w, band.bottom });
         const RectF footerClip = { rect.left, band.bottom, rect.left + w, rect.bottom };
         bool footerClipped = false;
-        const float iconX  = rect.left + (std::max)(12.0f, (RailW() - 20.0f) / 2);
+        const float iconX = IconLeft();
         // Close to the icon, and not a second column: Windows' own panes put the label eight to
         // twelve DIPs past the icon and leave it there whether the pane is open or not.
         const float labelX = iconX + 32.0f;
@@ -1166,10 +1251,23 @@ struct SideNav : Widget {
                 // and the glyphs do not fill their advance, so drawn from the box's own edge
                 // they sit a couple of DIPs to the left of the button above them -- which is
                 // the one thing in a rail of icons there is to line up with.
-                const float gw = r.item->glyph.Width(*p.font, p.font->icon);
-                r.item->glyph.Paint(
-                    p, { iconX + (20.0f - gw) / 2, top, iconX + (20.0f + gw) / 2, top + rowH },
-                    label, p.font->icon);
+                const auto slot = IconSlot(r, *p.font);
+                const auto &effect = r.item->selectionMotion;
+                if (chosen && IconPlaying() && effect.sample && phase_.value > 0) {
+                    const auto clip = MotionBox(r);
+                    if (Height(clip) > 0 && micula::Width(clip) > 0) {
+                        const auto pose = effect.sample(phase_.value);
+                        const auto center = Point(iconX+10, top+rowH/2);
+                        const auto saved = p.Save();
+                        p.PushClip(clip);
+                        p.Translate(pose.x, pose.y);
+                        p.Rotate(pose.degrees, center.x, center.y);
+                        p.Scale(pose.scale, pose.scale, center.x, center.y);
+                        r.item->glyph.Paint(p,slot,label,p.font->icon);
+                        p.Restore(saved);
+                        p.PopClip();
+                    }
+                } else r.item->glyph.Paint(p,slot,label,p.font->icon);
             }
             p.Text(r.item->label.Get(LanguageContext()),
                    { labelX, top - metric::kTextLift, box.right - 8,

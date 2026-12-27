@@ -32,12 +32,13 @@
 // `Glyph` is the part that stays a constant; this is the part a control holds.
 
 #include "glyphs.h"   // `Glyph` and `glyph::Set`: the two things a slot can be filled with
-#include "window.h"   // `Painter` and `Fonts`, which an icon is drawn and measured with
+#include "widget.h"   // Painter is forward declared here. Window also owns Icon slots.
 
 #include <cstddef>
 #include <memory>
 #include <string>
 #include <utility>
+#include <type_traits>
 
 namespace micula {
 
@@ -61,6 +62,9 @@ struct IconShape {
     // Whether the next frame would look different. A control's `Animating()` asks this, and it is
     // what keeps the frame loop turning while a face of a set is on its way from one to the next.
     virtual bool AnimationWanted() const { return false; }
+    // Opt in only when every frame stays inside a stable box. Existing custom
+    // shapes may paint outside their slot, so keep the full frame by default.
+    virtual bool AnimationBounds(const RectF & /*slot*/, RectF & /*bounds*/) const { return false; }
 };
 
 // A `Set` with a face: what a slot holds when its icon is one of several -- the battery it is
@@ -80,9 +84,7 @@ struct IconSet : IconShape {
 
     Glyph Current() const { return set.at(index); }
     void Paint(const Painter &p, const RectF &box, const ColorF &colour,
-               TextFormat *glyphFormat) const override {
-        p.Text(Current(), box, glyphFormat, colour);
-    }
+               TextFormat *glyphFormat) const override;
     float Width(const Fonts &fonts, TextFormat *glyphFormat) const override {
         const Glyph g = Current();
         if (g.empty()) return 0.0f;
@@ -105,15 +107,19 @@ public:
     // Implicit on purpose: a `Glyph` is already the type that cannot be mistaken for words, so an
     // `Icon(...)` at the call site would say nothing that the argument does not.
     Icon(Glyph g) : glyph_(g) {}
-    Icon(std::shared_ptr<IconShape> shape) : shape_(std::move(shape)) {}
+    template<class T, std::enable_if_t<std::is_convertible_v<T *, IconShape *>, int> = 0>
+    Icon(std::shared_ptr<T> shape) : shape_(std::move(shape)) {}
     // A set. Implicit for the same reason, and it is the one form that allocates -- once, for this
     // slot, which is what keeps every other icon free.
     Icon(const glyph::Set &s) : shape_(std::make_shared<IconSet>(s)) {}
 
     void Paint(const Painter &p, const RectF &box, const ColorF &colour,
-               TextFormat *glyphFormat) const {
-        if (shape_) shape_->Paint(p, box, colour, glyphFormat);
-        else if (!glyph_.empty()) p.Text(glyph_, box, glyphFormat, colour);
+               TextFormat *glyphFormat) const;
+
+    RectF Centered(RectF slot, const Fonts &fonts, TextFormat *format) const {
+        const float width = Width(fonts, format);
+        const float left = (slot.left + slot.right - width) * .5f;
+        return {left, slot.top, left + width, slot.bottom};
     }
 
     // How wide it wants to be: what a control asks before it knows where the words beside it go.
@@ -140,9 +146,33 @@ public:
     // itself will use, and it answers false for everything that is drawn still.
     bool AnimationWanted() const { return shape_ && shape_->AnimationWanted(); }
 
+    // Evaluate slot geometry only for a moving icon. During the window's
+    // bounds probe a bounded icon contributes its region and lets the walk continue.
+    bool AnimationBounds(const RectF &slot, RectF &bounds) const {
+        return shape_ && shape_->AnimationBounds(slot, bounds);
+    }
+
+    template<class Slot>
+    bool AnimatingIn(const Widget &host, Slot slot, const RectF *clip = nullptr) const {
+        if (!AnimationWanted()) return false;
+        if (!host.surface()) return true;
+        RectF bounds{};
+        if (!AnimationBounds(slot(), bounds)) return true;
+        if (clip) {
+            bounds.left = (std::max)(bounds.left, clip->left);
+            bounds.top = (std::max)(bounds.top, clip->top);
+            bounds.right = (std::min)(bounds.right, clip->right);
+            bounds.bottom = (std::min)(bounds.bottom, clip->bottom);
+        }
+        return host.ContinuousAnimation(bounds);
+    }
+
 private:
     Glyph glyph_{};
     std::shared_ptr<IconShape> shape_;
 };
 
 }  // namespace micula
+
+// Keep direct inclusion usable for existing IconShape implementations.
+#include "window.h"

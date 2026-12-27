@@ -68,6 +68,7 @@
 #include "view.h"                   // the root widget a page builds into, and what a card puts a control in
 #include "widget.h"                 // the tree: Widget, Layout, Spec -- see docs/layout.md
 #include "drag_drop.h"
+#include "icon.h"
 
 #include <d2d1_1.h>
 
@@ -811,6 +812,17 @@ public:
     }
 };
 
+inline void IconSet::Paint(const Painter &p, const RectF &box, const ColorF &colour,
+                           TextFormat *format) const {
+    p.Text(Current(), box, format, colour);
+}
+
+inline void Icon::Paint(const Painter &p, const RectF &box, const ColorF &colour,
+                        TextFormat *format) const {
+    if (shape_) shape_->Paint(p, box, colour, format);
+    else if (glyph_) p.Text(glyph_, box, format, colour);
+}
+
 // ---------------------------------------------------------------- Layer
 
 struct Window;
@@ -1021,6 +1033,13 @@ public:
     bool fullPaint = true;
     RectF *animationProbe = nullptr;
     RectF previousAnimationBounds{};
+
+    void IncludeAnimation(const RectF &box) const {
+        auto &region = *animationProbe;
+        if (Width(region) <= 0) region = box;
+        else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
+                        (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    }
 
     RectF AnimationBounds() {
         RectF region{};
@@ -1576,7 +1595,7 @@ enum class CaptionButtonSize { FollowWindow, Standard, Compact };
 struct CaptionButton {
     CaptionButtonRole role = CaptionButtonRole::Custom;
     bool visible = true;
-    Glyph icon;  // Empty uses the role's default icon.
+    Icon icon;  // Empty uses the role's default icon.
     std::function<void()> onClick;  // Empty uses the role's default action.
     bool checked = false;  // Set by the application for a toggle that is on.
     CaptionButtonSize size = CaptionButtonSize::FollowWindow;
@@ -1821,6 +1840,21 @@ public:
         for (int i = 0; i < static_cast<int>(captionMotion.size()); i++) {
             if (captionMotion[i].hover != (captionHot == i ? 1.0f : 0.0f) ||
                 captionMotion[i].checked != CaptionChecked(CaptionButtons()[i])) return true;
+        }
+        for (const auto &button : CaptionButtons()) {
+            if (!button.visible || !button.icon.AnimationWanted()) continue;
+            if (!animationProbe) return true;
+            float left = CaptionButtonsLeft();
+            for (const auto &entry : CaptionButtons()) {
+                if (!entry.visible) continue;
+                const auto r = CaptionButtonRect(entry, left);
+                if (!entry.icon.AnimationWanted()) continue;
+                RectF bounds{};
+                if (!entry.icon.AnimationBounds(entry.icon.Centered(r, fonts, fonts.iconSmall), bounds))
+                    return true;
+                if (Width(bounds) > 0 && Height(bounds) > 0) IncludeAnimation(bounds);
+            }
+            break;
         }
         return Surface::Animating();
     }
@@ -2571,13 +2605,26 @@ inline bool Surface::PresentDragFeedback(DragSession &session) {
 inline bool Widget::ContinuousAnimation(float width, float height) const {
     auto *owner = surface();
     if (!owner || !owner->animationProbe) return true;
-    auto &region = *owner->animationProbe;
     const auto at = owner->DrawnBox(this);
-    auto box = Rect(at.left + (Width(rect) - width) * .5f, at.top + (Height(rect) - height) * .5f, width, height);
-    if (Width(region) <= 0) region = box;
-    else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
-                    (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    owner->IncludeAnimation(Rect(at.left + (Width(rect) - width) * .5f,
+                                 at.top + (Height(rect) - height) * .5f, width, height));
     // Continue the normal animation walk to detect any unbounded animation.
+    return false;
+}
+
+inline bool Widget::ContinuousAnimation(const RectF &part) const {
+    auto *owner = surface();
+    if (!owner) return true;
+    // The host can still be visible after the animated part has scrolled out.
+    const auto shown = VisualBounds();
+    const auto clip = VisibleArea();
+    const float dx = shown.left - rect.left, dy = shown.top - rect.top;
+    RectF box{(std::max)(part.left + dx, clip.left), (std::max)(part.top + dy, clip.top),
+              (std::min)(part.right + dx, clip.right), (std::min)(part.bottom + dy, clip.bottom)};
+    if (Width(box) <= 0 || Height(box) <= 0) return false;
+    if (!owner->animationProbe) return true;
+    const auto origin = owner->OriginOf(this);
+    owner->IncludeAnimation(Rect(box.left + origin.x, box.top + origin.y, Width(box), Height(box)));
     return false;
 }
 
@@ -3160,7 +3207,7 @@ inline void Window::PaintCaption(const Painter &p) {
         const auto &button = buttons[i];
         if (!button.visible) continue;
         const auto r = CaptionButtonRect(button, left);
-        Glyph icon = button.icon;
+        Icon icon = button.icon;
         if (!icon) {
             switch (button.role) {
             case CaptionButtonRole::Minimize: icon = Glyph(L"\uE921"); break;
@@ -3187,11 +3234,8 @@ inline void Window::PaintCaption(const Painter &p) {
             p.FillRound(background, 5.0f, Fade(accent, checked));
             glyphColour = Mix(fg, c.accentText, checked);
         }
-        if (icon) {
-            const float gw = p.MeasureWidth(icon, p.font->iconSmall);
-            p.Text(icon, { (r.left + r.right) / 2 - gw / 2, 0, r.right, kCaptionH },
-                   p.font->iconSmall, glyphColour);
-        }
+        if (icon) icon.Paint(p, icon.Centered(r, *p.font, p.font->iconSmall),
+                             glyphColour, p.font->iconSmall);
     }
 }
 

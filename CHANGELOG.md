@@ -8,12 +8,18 @@ library can be: a minor version may break.
 
 ### Added
 
+- Added optional C++17 vector path icons, time-sampled strokes and bounded icon repainting.
+  Tabs, caption buttons and text clear buttons accept custom icons. Navigation rows can
+  play a short selection effect with `NavItem::Animated`.
 - `TreeNode::SiblingIndex()` returns the zero-based position under the current parent or at the root.
 - Surface hosts share in-app drag gestures, drop target resolution and edge scrolling.
 - `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.
 - `TextLayout` accepts styled ranges, inline objects, wrapping, alignment, line spacing and ellipsis options.
   It exposes line metrics, caret positions and range rectangles.
-- Painter supports scaling, signed arcs, open cubic paths, vertical fade masks and fitted images.
+- Painter supports translation, scaling, signed arcs, vertical fade masks and fitted images.
+  Finish reusable paths with `Path::Finish` and use `Painter::DrawPath` for fills and strokes.
+  This replaces `Path::Paint` and adds quadratic curves, elliptical arcs, multiple contours,
+  linear gradients and dashed strokes.
 - `AccessibilityTree` exposes widget and virtual item navigation, hit testing and clipped bounds.
 - `micula::Key` names keyboard codes for `OnKey` and `KeyDown`. Hosts can scope Shift, Ctrl and Alt
   state to an input event. Controls share a monotonic clock for timeouts.

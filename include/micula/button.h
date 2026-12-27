@@ -58,7 +58,20 @@ public:
     void OnClick() override { if (enabled && onClick) onClick(); }
 
     // The same forwarding a card does: only a set that is moving asks for frames. See `Card`.
-    bool Animating() const override { return glyph.AnimationWanted() || Widget::Animating(); }
+    bool Animating() const override {
+        return Widget::Animating() || glyph.AnimatingIn(*this, [this] { return IconBox(surface()->fonts); });
+    }
+
+    RectF IconBox(const Fonts &fonts) const {
+        if (GetLabel().empty()) {
+            const float gw = glyph.Width(fonts, fonts.icon);
+            const float gl = rect.left + (Width(rect) - gw) * .5f;
+            return {gl, rect.top, gl + gw, rect.bottom};
+        }
+        if (leftAlign) return {rect.left + 12, rect.top, rect.left + 32, rect.bottom};
+        return detail::ButtonIconBox(rect, glyph.Width(fonts, fonts.icon),
+                                     fonts.Measure(fonts.body, GetLabel()));
+    }
 
     // As wide as its label and Fluent's 12-DIP side padding, and never narrower than the 100-DIP
     // minimum that keeps a row of buttons even; one control tall.
@@ -146,23 +159,11 @@ public:
 
         RectF text = box;
         if (!glyph.empty()) {
-            if (GetLabel().empty()) {
-                // An icon with nothing beside it is centred, the way a label with no icon is and
-                // for the same reason: what has to land in the middle is the shape, not the box it
-                // is drawn in. Measured rather than counted, because the two are not the same
-                // width -- the whole point of an icon-only button is that it is as wide as it looks.
-                const float gw = glyph.Width(*p.font, p.font->icon);
-                const float gl = box.left + (Width(box) - gw) * 0.5f;
-                glyph.Paint(p, { gl, box.top, gl + gw, box.bottom }, fg, p.font->icon);
-            } else if (leftAlign) {
-                glyph.Paint(p, {box.left + 12, box.top, box.left + 32, box.bottom}, fg, p.font->icon);
-                text.left += 32;
-            } else {
-                const auto g = detail::ButtonIconBox(box, glyph.Width(*p.font, p.font->icon),
-                                                     p.MeasureWidth(GetLabel(), p.font->body));
-                glyph.Paint(p, g, fg, p.font->icon);
-                text.left = g.right + detail::kButtonIconGap;
-                if (text.left >= text.right) return;
+            const auto g = IconBox(*p.font);
+            glyph.Paint(p, g, fg, p.font->icon);
+            if (!GetLabel().empty()) {
+                text.left = leftAlign ? box.left + 32 : g.right + detail::kButtonIconGap;
+                if (!leftAlign && text.left >= text.right) return;
             }
         } else if (leftAlign) {
             text.left += 12.0f;

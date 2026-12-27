@@ -257,6 +257,13 @@ public:
         return micula::Want(Axis::Fill(), Axis::Fixed(RowH()));
     }
 
+    bool Animating() const override {
+        return Widget::Animating() || (selected >= 0 && selected < int(optionIcons.size()) &&
+            selected < int(Options().size()) && optionIcons[selected].AnimatingIn(*this, [&] {
+                return Rect(rect.left+11, rect.top, 18, Height(rect));
+            }));
+    }
+
     float OptionIconSpace() const { return optionIcons.empty() ? 0.0f : 24.0f; }
 
     void PaintOption(const Painter &p, int i, RectF label, const ColorF &color) const {
@@ -575,6 +582,20 @@ struct DropDownList : Widget {
     int Count() const { return (int)dd->Options().size(); }
     float RowH() const { return dd->RowH(); }
     float RowTop(int i) const { return rect.top + DropDown::kPad + RowH() * (float)i; }
+
+    bool Animating() const override {
+        if (Widget::Animating()) return true;
+        if (!dd || dd->optionIcons.empty()) return false;
+        const auto clip = surface() ? VisibleArea() : rect;
+        const float top = RowTop(0) + VisualBounds().top - rect.top;
+        const int first = (std::max)(0, int(std::floor((clip.top-top)/RowH())));
+        const int end = (std::min)(Count(), int(dd->optionIcons.size()));
+        for (int i=first; i<end && top+i*RowH()<clip.bottom; ++i)
+            if (dd->optionIcons[i].AnimatingIn(*this, [&] {
+                return Rect(rect.left+DropDown::kPad+kTextPad, RowTop(i), 18, RowH());
+            })) return true;
+        return false;
+    }
 
     bool TracksPointer() const override { return true; }
 

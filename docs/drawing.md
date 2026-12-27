@@ -56,10 +56,48 @@ to composite a group of primitives at one opacity. Use local bounds and alpha in
 
 Use `Scale(sx, sy, cx, cy)` around a local pivot and restore the saved transform afterwards.
 `Arc(cx, cy, radius, start, sweep, color, width)` uses degrees from the positive X axis.
-Positive sweeps turn clockwise. A `Painter::Path` starts at a point and accepts `LineTo`
-and `CubicTo`. Its `Paint` fills the contour and strokes the open edge.
+Positive sweeps turn clockwise. `Translate(dx, dy)` adds a local translation. When fitting
+a path to a slot, call Translate first and then Scale so that the slot origin stays fixed.
 Pair a successful `PushFade(bounds, mask)` with `PopOpacity()`. A `Painter::FadeMask`
 can be reused for successive frames.
+
+### Reusable paths
+
+Build geometry once, finish it, then use `Painter::DrawPath` for each fill or stroke.
+Custom controls can use this API without including the icon parser.
+
+```cpp
+void DrawBadge(const micula::Painter &p, micula::ColorF ink) {
+    micula::Painter::Path path(p, {2, 12});
+    path.QuadraticTo({12, -4}, {22, 12});
+    path.ArcTo({2, 12}, 10, 10, 0, false, true);
+    path.Close();
+    if (!path.Finish()) return;
+
+    micula::PathStyle fill;
+    fill.fill = true;
+    fill.gradient = true;
+    fill.from = micula::Rgb(0x008ED6);
+    fill.to = micula::Rgb(0xAD48DF);
+    p.DrawPath(path, ink, fill, {2, 0}, {22, 0});
+    p.DrawPath(path, ink);
+}
+```
+
+- For a reusable member, default-construct `Painter::Path`. When `!path.Ready(p)`,
+  call `path.Begin(p)`, check its result, then `MoveTo(start)` and append segments.
+  Begin discards the previous geometry. Rebuild when the source geometry changes.
+- Use `LineTo(end)`, `QuadraticTo(control, end)`, `CubicTo(a, b, end)` and
+  `ArcTo(end, rx, ry, rotationDegrees, largeArc, clockwise)` in local coordinates.
+  MoveTo begins another contour. Close adds a closing edge. Finish leaves the last
+  open contour open for strokes. Fills bridge open endpoints and use even-odd winding.
+- DrawPath requires finished geometry. Change style, color or transform between draws.
+  The default style is a round 1.5 DIP stroke. Set `fill` for a fill. With `gradient`,
+  the two gradient colors replace ink and the last two arguments give local endpoints.
+  For a single contour, `start` is the offset in turns, `repeat` the number of periods,
+  and `duty` the visible fraction per period. Round caps extend past dash endpoints.
+- The former `path.Paint(p, fill, stroke, width)` call is replaced by Finish and two
+  DrawPath calls. For its original stroke set `round = false` and specify the width.
 
 ### Paragraph layout
 
@@ -261,9 +299,9 @@ override on a copy without a word.
 
 ```cpp
 struct Badge : micula::IconShape {
-    void Paint(const micula::Painter &p, const D2D1_RECT_F &box, const D2D1_COLOR_F &colour,
-               IDWriteTextFormat *) const override { ... }
-    float Width(const micula::Fonts &, IDWriteTextFormat *) const override { return 16.0f; }
+    void Paint(const micula::Painter &p, const micula::RectF &box, const micula::ColorF &colour,
+               micula::TextFormat *) const override { ... }
+    float Width(const micula::Fonts &, micula::TextFormat *) const override { return 16.0f; }
 };
 card->icon = std::make_shared<Badge>();
 ```
@@ -298,13 +336,46 @@ handed over a set at all.
 The families are named exactly as Microsoft names them -- `battery`, `mobBattery`,
 `verticalBattery`, `bandBattery` -- because the drawings really do differ (a heavier weight, a
 quarter turn) and the names are the only thing that says which is which. An icon that moves by
-itself will answer `AnimationWanted()`, which `Card` and `Button` forward into their own
-`Animating()`; nothing answers it yet.
+itself answers `AnimationWanted()`. Implement `IconShape::AnimationBounds` to declare a
+stable damage region in the slot's coordinate system. Without a bound the window repaints
+in full. When a custom widget draws an icon, forward `icon.AnimatingIn(*this, slotLambda)`
+from its `Animating()` alongside `Widget::Animating()`.
 
 The header is the list, and it is the one header of the library a page is expected to add to:
 an icon that is not in it belongs there, beside the others, with the icon's own name in a
 trailing comment. The font has well over a thousand; the header carries the ones a desktop
 page reaches for.
+
+## Vector icons
+
+Include `<micula/vector_icon.h>` explicitly for C++17 path literals on Windows.
+The compiled path must have static storage. These paths use a square view box.
+
+```cpp
+namespace vi = micula::vector_icon;
+inline constexpr auto steps = vi::CompilePath("M1 13 H5 V9 H10 V4 H15");
+inline constexpr auto ring = vi::CompilePath("M12 2 A10 10 0 0 1 12 22 A10 10 0 0 1 12 2 Z");
+
+void SetIcons(micula::Button &button, micula::Card &card) {
+    button.glyph = vi::Static<steps>(16);
+    card.icon = vi::Animated<ring>(24, [](double seconds, micula::ColorF) {
+        vi::Frame f;
+        f.start = float(std::fmod(seconds, 1.0));
+        f.duty = .35f;
+        return f;
+    });
+}
+```
+
+The sampler may capture state. Keep its captures valid for the lifetime of every icon copy.
+Use [selection motion](controls.md#play-an-icon-once-when-a-page-is-selected) for finite
+navigation effects. A continuous sampler requests frames as long as the icon remains visible
+and animations are enabled. See [path syntax and limits](../examples/vector_icon/README.md).
+
+`TabItem::icon`, `TabStrip::AddTab`, `CaptionButton::icon` and `TextBox::clearGlyph` now
+accept `Icon`. Existing glyph assignments work unchanged. Code reading these members
+as raw glyphs must keep its own glyph value or use the icon's measurement and painting API.
+Rebuild consumers that exchange these structures across binary boundaries.
 
 ## Motion
 
