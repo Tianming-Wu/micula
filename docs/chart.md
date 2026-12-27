@@ -1,0 +1,91 @@
+# Chart
+
+Include `<micula/chart.h>` or `<micula/micula.h>`. A chart fills the available width.
+Its preferred height is 160 DIPs. Set `height = 0` to share the spare height of a stack.
+The entire widget is the plot. Use ordinary labels beside it for a title, legend or readout.
+
+```cpp
+using namespace micula;
+auto *chart = page->Add(new Chart);
+chart->SetAccessibleName(L"Network traffic");
+chart->xAxis.gridVisible = false;
+chart->yAxis.range = {0, 100};
+
+auto &line = chart->AddLine();
+line.color = Rgb(0x0094ff);
+line.thickness = 3;
+line.interpolation = ChartInterpolation::Monotone;
+line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
+```
+
+## Series and ranges
+
+- `AddLine()` and `AddArea()` return references owned by the chart. Adding another series
+  keeps existing references valid. `ClearSeries()` invalidates them all. Series paint in
+  insertion order. Add filled series first to keep other lines on top.
+- Linear segments are the default. Monotone cubic segments flatten at local extrema and
+  stay within each pair of endpoint values. This choice is independent of animation.
+- The stroke defaults to the current accent. An area fills to `baseline` (default zero)
+  using `fill` or the stroke at 18% opacity. Its closing edges have no outline.
+- Both axes fit all samples of visible series by default, including area baselines on Y.
+  Give an axis a finite increasing `range` to fix it. Assign `{}` to restore automatic
+  fitting. A fixed X window still includes retained offscreen values in automatic Y.
+  Fixed axes avoid scanning history for bounds on each frame.
+- Each axis has `gridVisible` and `divisions`. Ten divisions place nine interior lines.
+  `background`, `gridColor`, `borderVisible` and `borderColor` belong to the chart.
+- After layout, `chart->Transform()` gives the displayed ranges and plot rectangle.
+  Call `ToPoint({x, y})` and `ToValue(point)` on that transform in widget coordinates.
+
+## Updating data
+
+Call series methods on the UI thread. `Push(y)` starts at X = 0 and advances by one.
+`Push(x, y)` uses an explicit coordinate. `SetData(points)` replaces the whole series.
+All three return false and preserve existing data for non-finite values or X coordinates
+that do not strictly increase. `Data()` exposes the current samples, `Displayed(i)` the
+value being drawn at a valid index. `Clear()` empties the series.
+
+`SetCapacity(n)` retains the latest n samples, dropping old ones from the front.
+Zero means unlimited. Data changes invalidate the chart. After direct style changes,
+call `Invalidate()`, or `InvalidateLayout()` for a height change.
+
+## Animation
+
+All chart transitions default to off and respect Micula's global `Animations()` setting.
+The shared `animation.duration` is in seconds and defaults to `motion::kNormal`.
+`animation.easing` accepts a function mapping [0, 1] to [0, 1], defaulting to `motion::Decel`.
+
+| Operation | Opt in | Behaviour |
+|---|---|---|
+| First data or `Replay()` | `animation.appear = ChartAppear::Reveal` or `Fade` | Wipe from the left or fade all series together. The grid stays still. |
+| Replace data | `animation.morph = true` | Interpolate Y only when every X still matches. Retarget from the displayed values. |
+| Shift a fixed X range | `animation.scroll = true` | Move all series together without changing any sample. |
+
+Set `line.morph` to override the chart default for that series. Pass a final boolean
+to `SetData(points, false)` or `ScrollTo(right, false)` for a single operation.
+An append finishes that series' pending morph. `FinishAnimations()` settles the entire
+chart immediately. No timer is needed to advance a transition.
+
+### Rolling monitor
+
+```cpp
+chart->xAxis = {{0, 59}, 15};
+chart->yAxis = {{0, 100}, 10};
+chart->borderVisible = true;
+chart->animation.scroll = true;
+auto &gpu = chart->AddArea();
+gpu.SetCapacity(62);
+gpu.color = Rgb(0x8200ff);
+gpu.thickness = 1;
+
+// On each sample, starting at second zero:
+gpu.Push(second, percent);
+if (second >= 60) chart->ScrollTo(second);
+```
+
+Append to every feed before scrolling once. Allow capacity for samples leaving the
+viewport until the transition ends. For a 60-sample view, 62 keeps two extra samples.
+A fixed Y range keeps the scale stable during scrolling.
+
+Build `micula-chart-demo` for [the interactive example](../examples/chart/chart.cpp).
+It uses synthetic data. Build `micula-chart-test` with `MICULA_BUILD_TESTS=ON` for
+the data, transition and Direct2D rendering checks.

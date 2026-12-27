@@ -5,6 +5,7 @@
 | [Window](window.md) | `Window`: creating a window, page callbacks, input, scrolling |
 | [Layout](layout.md) | `Widget`, the tree, layouts, scrolling, motion |
 | [Controls](controls.md) | The controls |
+| [Chart](chart.md) | Line and area series, rolling windows and optional animation |
 | [ImageView](image-view.md) | File images, embedded resources, decoding, and caching |
 | [Custom controls](widget.md) | `Widget`, the base class of every control |
 | [Drawing](drawing.md) | `Painter`, palette, fonts, metrics, icons, animation helpers |
@@ -27,7 +28,7 @@
 
 Every control has a header of its own, so a page can include the one it draws and parse nothing
 else: `button.h`, `check_box.h`, `toggle_switch.h`, `segmented.h`, `slider.h`, `text_box.h`,
-`progress_bar.h`, `progress_ring.h`, `card.h`, `text.h`, `scroll_bar.h`, `scroll_view.h`,
+`progress_bar.h`, `progress_ring.h`, `chart.h`, `card.h`, `text.h`, `scroll_bar.h`, `scroll_view.h`,
 `drop_down.h`, `flyout.h`, `side_nav.h`, `navigation_view.h`, `dialog.h`, `popup.h`, `tip.h`,
 `menu.h`, `stack_layout.h`, `row_layout.h` and `custom_layout.h`.
 

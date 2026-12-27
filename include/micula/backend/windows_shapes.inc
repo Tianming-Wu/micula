@@ -11,6 +11,13 @@
                 sink->BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
         }
         void LineTo(PointF end) { if (sink) sink->AddLine(end); }
+        // Extend the fill to a baseline without adding vertical edges to the outline.
+        void UnstrokedLineTo(PointF end) {
+            if (!sink) return;
+            sink->SetSegmentFlags(D2D1_PATH_SEGMENT_FORCE_UNSTROKED);
+            sink->AddLine(end);
+            sink->SetSegmentFlags(D2D1_PATH_SEGMENT_NONE);
+        }
         void CubicTo(PointF a, PointF b, PointF end) { if (sink) sink->AddBezier({a, b, end}); }
         void Paint(const Painter &p, ColorF fill, ColorF stroke, float width = 1) {
             if (!sink) return;
@@ -18,8 +25,8 @@
             const auto result = sink->Close();
             sink.Reset();
             if (FAILED(result)) return;
-            p.rt->FillGeometry(geometry.Get(), p.Brush(fill));
-            p.rt->DrawGeometry(geometry.Get(), p.Brush(stroke), width);
+            if (fill.a > 0) p.rt->FillGeometry(geometry.Get(), p.Brush(fill));
+            if (stroke.a > 0) p.rt->DrawGeometry(geometry.Get(), p.Brush(stroke), width);
         }
     };
 

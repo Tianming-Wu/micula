@@ -1,0 +1,155 @@
+#include <micula/micula.h>
+#include <random>
+
+using namespace micula;
+
+namespace {
+
+struct KeyLabel : Label {
+    ColorF ink;
+    KeyLabel(const wchar_t *name, ColorF color) : Label(name), ink(color) {}
+    micula::Want Measure(const Room &room) const override {
+        auto size = Label::Measure(room);
+        size.w.size += 24;
+        return size;
+    }
+    void Paint(const Painter &p) override {
+        const float mid = (rect.top + rect.bottom) * .5f;
+        p.FillRound(Rect(rect.left, mid - 1.5f, 16, 3), 1.5f, ink);
+        p.Text(GetText(), {rect.left + 24, rect.top, rect.right, rect.bottom},
+               p.font->body, p.pal->textPrimary);
+    }
+};
+
+struct ChartDemo : Window {
+    const wchar_t *ClassName() const override { return L"Micula.ChartDemo"; }
+    const wchar_t *Title() const override { return L"Micula  ·  Chart"; }
+    void MinSize(int *w, int *h) const override { *w = 590; *h = 525; }
+
+    Timer clock;
+    Chart *network = nullptr, *gpu = nullptr;
+    ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
+    Label *reading = nullptr;
+    Button *replay = nullptr;
+    std::mt19937 random{42};
+    int second = 0;
+    bool running = true;
+
+    void Motion(bool on) {
+        replay->enabled = on && Animations();
+        network->animation.appear = on ? ChartAppear::Reveal : ChartAppear::None;
+        network->animation.morph = on;
+        gpu->animation.appear = on ? ChartAppear::Fade : ChartAppear::None;
+        gpu->animation.scroll = on;
+        if (!on) {
+            network->FinishAnimations();
+            gpu->FinishAnimations();
+        }
+    }
+
+    void Traffic() {
+        std::vector<ChartPoint> up, down;
+        std::uniform_real_distribution<double> noise(-13, 13);
+        for (int i = 0; i <= 40; ++i) {
+            const double value = 43 + 13 * std::sin(i * .51) + 11 * std::sin(i * 1.42)
+                              + 30 * std::exp(-.3 * (i - 16) * (i - 16));
+            up.push_back({double(i), value + noise(random)});
+            down.push_back({double(i), value + noise(random)});
+        }
+        upload->SetData(up);
+        download->SetData(down);
+    }
+
+    void Sample() {
+        const int cycle = second % 60;
+        int value = (cycle >= 28 && cycle <= 31) || (cycle >= 47 && cycle <= 57)
+            ? 94 : int(74 + 3 * std::cos(second * .41));
+        if (cycle == 6 || cycle == 7) value = cycle == 6 ? 41 : 16;
+        value += std::uniform_int_distribution<int>(-4, 4)(random);
+        usage->Push(second, value);
+        reading->SetText(std::to_wstring(value) + L"%");
+    }
+
+    void Build() {
+        auto *stack = new StackLayout;
+        stack->padY = 16;
+        stack->spec.gap = 10;
+        stack->maxWidth = 1060;
+        SetLayout(stack);
+        auto *tools = Add(new View);
+        tools->SetLayout(new RowLayout);
+        tools->Add(new ToggleSwitch(L"动画", true, [this](bool on) { Motion(on); }));
+        tools->Add(new ToggleSwitch(L"实时采样", true, [this](bool on) { running = on; }));
+        tools->Add(new View);
+        replay = tools->Add(new Button(L"重播入场", ButtonStyle::Standard, [this] {
+            network->Replay();
+            gpu->Replay();
+        }));
+        tools->Add(new Button(L"更新流量", ButtonStyle::Accent, [this] { Traffic(); }));
+
+        auto *legend = Add(new View);
+        legend->SetLayout(new RowLayout);
+        legend->Add(new Label(L"网络流量", TextRole::Strong));
+        legend->Add(new View);
+        network = Add(new Chart);
+        network->SetAccessibleName(L"上传与下载流量");
+        network->height = 0;
+        network->background = Rgb(0x2e303e);
+        network->gridColor = Rgb(0xffffff, .13f);
+        network->xAxis.gridVisible = false;
+        network->yAxis.range = {0, 100};
+        network->animation.duration = .45f;
+        upload = &network->AddLine();
+        download = &network->AddLine();
+        upload->color = Rgb(0xe08b16);
+        download->color = Rgb(0x0094ff);
+        legend->Add(new KeyLabel(L"下载", *download->color));
+        legend->Add(new KeyLabel(L"上传", *upload->color));
+        for (auto *s : {upload, download}) {
+            s->thickness = 3;
+            s->interpolation = ChartInterpolation::Monotone;
+        }
+
+        auto *header = Add(new View);
+        header->SetLayout(new RowLayout);
+        header->Add(new Label(L"GPU  ·  3D", TextRole::Strong));
+        header->Add(new View);
+        reading = header->Add(new Label(L"", TextRole::Strong));
+        gpu = Add(new Chart);
+        gpu->SetAccessibleName(L"最近 60 次 GPU 使用率采样");
+        gpu->height = 0;
+        gpu->background = Rgb(0xffffff);
+        gpu->gridColor = Rgb(0xe9e9e9);
+        gpu->borderVisible = true;
+        gpu->borderColor = Rgb(0x787878);
+        gpu->xAxis = {{0, 59}, 15};
+        gpu->yAxis = {{0, 100}, 10};
+        usage = &gpu->AddArea();
+        usage->SetCapacity(62); // Leave the outgoing sample visible while the window slides.
+        usage->color = Rgb(0x8200ff);
+        usage->fill = Rgb(0x8200ff, .18f);
+        usage->thickness = 1;
+
+        Motion(true);
+        Traffic();
+        for (second = 0; second < 60; ++second) Sample();
+    }
+
+    void StartSampling() {
+        clock.Start(this, 1000, [this] {
+            if (!running) return;
+            Sample();
+            gpu->ScrollTo(second++);
+        });
+    }
+};
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    ChartDemo window;
+    window.Build();
+    if (!window.Create(830, 600, true, nullptr)) return 1;
+    window.StartSampling();
+    return window.Run();
+}

@@ -1,0 +1,177 @@
+#include <micula/chart.h>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+
+using namespace micula;
+
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
+
+static void DataAndAxes() {
+    Chart chart;
+    chart.rect = Rect(10, 20, 200, 100);
+    CHECK(chart.Transform().x.Fixed() && chart.Transform().y.Fixed());
+    auto &a = chart.AddLine();
+    CHECK(a.Push(7, 42));
+    const auto pt = chart.Transform().ToPoint({7, 42});
+    CHECK(pt.x == 110 && pt.y == 70);
+    CHECK(!a.Push(7, 43) && !a.Push(6, 43));
+    CHECK(!a.Push(std::numeric_limits<double>::infinity()));
+    CHECK(!a.SetData({{1, 2}, {3, 4}, {2, 3}}));
+    CHECK(a.Data().size() == 1 && a.Data().back().y == 42);
+    a.SetCapacity(2);
+    CHECK(a.Push(55) && a.Push(60));
+    CHECK(a.Data().front().x == 8 && a.Data().back().x == 9);
+    auto &b = chart.AddArea();
+    CHECK(b.SetData({{0, 12}, {10, 36}}));
+    auto view = chart.Transform();
+    CHECK(view.x.min == 0 && view.x.max == 10 && view.y.min == 0 && view.y.max == 60);
+    const auto v = view.ToValue(view.ToPoint({5, 30}));
+    CHECK(v.x == 5 && v.y == 30);
+    b.visible = false;
+    CHECK(chart.Transform().y.min == 55);
+    a.SetCapacity(1);
+    CHECK(a.Data().size() == 1 && a.Data().front().y == 60);
+    CHECK(!chart.Animating());
+    chart.ClearSeries();
+    CHECK(chart.Transform().x.max == 1);
+}
+
+static void Transitions() {
+    Chart chart;
+    auto &a = chart.AddLine();
+    auto &b = chart.AddArea();
+    chart.animation.appear = ChartAppear::Reveal;
+    chart.animation.duration = .2f;
+    chart.animation.easing = [](float t) { return t; };
+    chart.animation.morph = chart.animation.scroll = true;
+    b.morph = false;
+    CHECK(a.SetData({{0, 20}, {1, 60}}) && b.SetData({{0, 20}}));
+    CHECK(chart.Animating());
+    chart.Tick(.2f);
+    CHECK(!chart.Animating());
+    a.Clear();
+    CHECK(!chart.Animating());
+    b.Clear();
+    CHECK(a.SetData({{0, 20}, {1, 60}}) && b.SetData({{0, 20}}));
+    CHECK(chart.Animating());
+    chart.Tick(.2f);
+    CHECK(a.SetData({{0, 80}, {1, 40}}) && b.SetData({{0, 80}}));
+    chart.Tick(.1f);
+    CHECK(a.Data()[0].y == 80 && a.Displayed(0).y == 50 && b.Displayed(0).y == 80);
+    CHECK(a.SetData({{0, 10}, {1, 70}}));
+    CHECK(a.Displayed(0).y == 50);
+    chart.Tick(.1f);
+    CHECK(a.Displayed(0).y == 30 && a.Displayed(1).y == 60);
+    CHECK(a.SetData({{1, 30}, {2, 40}}));
+    CHECK(!chart.Animating());
+    CHECK(a.SetData({{1, 60}, {2, 70}}, false));
+    CHECK(!chart.Animating() && a.Displayed(0).y == 60);
+
+    CHECK(!chart.ScrollTo(50));
+    chart.xAxis.range = {0, 10};
+    CHECK(chart.ScrollTo(12));
+    chart.Tick(.1f);
+    CHECK(chart.Transform().x.min == 1 && chart.Transform().x.max == 11);
+    CHECK(a.Displayed(0).y == 60 && b.Displayed(0).y == 80);
+    CHECK(chart.ScrollTo(14));
+    CHECK(chart.Transform().x.min == 1);
+    chart.Tick(.1f);
+    CHECK(chart.Transform().x.min == 2.5);
+    CHECK(b.SetData({{0, 40}}, true));
+    CHECK(b.Displayed(0).y == 80);
+    chart.Replay();
+    Animations(false);
+    chart.Tick(0);
+    CHECK(!chart.Animating() && chart.Transform().x.min == 4 && b.Displayed(0).y == 40);
+    CHECK(chart.ScrollTo(18) && chart.Transform().x.min == 8 && !chart.Animating());
+    Animations(true);
+    chart.animation.duration = 0;
+    chart.Replay();
+    CHECK(!chart.Animating());
+    chart.animation.duration = .2f;
+    chart.Replay();
+    CHECK(chart.Animating());
+    chart.FinishAnimations();
+    CHECK(!chart.Animating());
+}
+
+static void Render() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID2D1DeviceContext> dc;
+    CHECK(Device().d2dDevice);
+    CHECK(SUCCEEDED(Device().d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)));
+    ComPtr<ID2D1SolidColorBrush> brush;
+    CHECK(SUCCEEDED(dc->CreateSolidColorBrush(Rgb(0), &brush)));
+    const auto palette = MakePalette(false);
+    Painter painter{dc.Get(), brush.Get(), nullptr, &palette};
+    const auto size = D2D1::SizeU(120, 120);
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ComPtr<ID2D1Bitmap1> target, read;
+    CHECK(SUCCEEDED(dc->CreateBitmap(size, nullptr, 0, props, &target)));
+    props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+    CHECK(SUCCEEDED(dc->CreateBitmap(size, nullptr, 0, props, &read)));
+
+    Chart chart;
+    chart.rect = Rect(10, 10, 100, 100);
+    chart.xAxis = chart.yAxis = {{0, 100}, 4, false};
+    auto &s = chart.AddArea();
+    s.color = Rgb(0xff0000);
+    s.fill = Rgb(0x0080ff, .5f);
+    s.thickness = 4;
+    s.baseline = 10;
+    s.SetData({{10, 50}, {90, 50}});
+    D2D1_MAPPED_RECT map{};
+    auto render = [&] {
+        dc->SetTarget(target.Get());
+        dc->BeginDraw();
+        dc->Clear(Rgb(0, 0));
+        chart.Paint(painter);
+        CHECK(SUCCEEDED(dc->EndDraw()));
+        dc->SetTarget(nullptr);
+        CHECK(SUCCEEDED(read->CopyFromBitmap(nullptr, target.Get(), nullptr)));
+        CHECK(SUCCEEDED(read->Map(D2D1_MAP_OPTIONS_READ, &map)));
+    };
+    auto alpha = [&](int x, int y) { return map.bits[y * map.pitch + x * 4 + 3]; };
+    render();
+    CHECK(alpha(50, 60) == 255 && alpha(50, 55) == 0 && alpha(50, 104) == 0);
+    CHECK(alpha(20, 80) >= 126 && alpha(20, 80) <= 129 && alpha(99, 80) <= 129);
+    read->Unmap();
+
+    chart.animation.appear = ChartAppear::Reveal;
+    chart.animation.easing = [](float t) { return t; };
+    chart.Replay();
+    chart.Tick(chart.animation.duration / 2);
+    render();
+    CHECK(alpha(40, 80) > 0 && alpha(80, 80) == 0);
+    read->Unmap();
+    chart.animation.appear = ChartAppear::Fade;
+    render();
+    CHECK(alpha(80, 60) >= 126 && alpha(80, 60) <= 129);
+    read->Unmap();
+    chart.FinishAnimations();
+    s.visible = false;
+    auto &line = chart.AddLine();
+    line.thickness = 2;
+    line.interpolation = ChartInterpolation::Monotone;
+    CHECK(line.SetData({{-10, 20}, {24, 80}, {25, 20}, {70, 80}, {115, 20}}));
+    render();
+    for (int x = 0; x < 120; ++x) {
+        bool found = false;
+        for (int y = 0; y < 120; ++y) {
+            if (!alpha(x, y)) continue;
+            CHECK(x >= 10 && x < 110 && y >= 28 && y <= 91);
+            found = true;
+        }
+        CHECK(found == (x >= 10 && x < 110));
+    }
+    read->Unmap();
+}
+
+int main() {
+    Animations(true);
+    DataAndAxes();
+    Transitions();
+    Render();
+}
