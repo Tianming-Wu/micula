@@ -1,34 +1,138 @@
-    // Open contours fill across the endpoints without stroking the closing edge.
+    void Translate(float x, float y) const {
+        rt->SetTransform(D2D1::Matrix3x2F::Translation(x, y) * Save());
+    }
+
+    // Geometry and stroke styles are factory resources. Brushes stay local to each draw.
     struct Path {
+    private:
+        template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+        Ptr<ID2D1Factory> factory_;
+        Ptr<ID2D1PathGeometry> path_;
+        Ptr<ID2D1GeometrySink> sink_;
+        Ptr<ID2D1StrokeStyle> stroke_;
+        float length_ = -1, dash_ = 0, gap_ = 0, offset_ = 0;
+        bool open_ = false, round_ = false;
+
+        void End(D2D1_FIGURE_END kind) {
+            if (open_) sink_->EndFigure(kind);
+            open_ = false;
+        }
+    public:
+        Path() = default;
         Path(const Path &) = delete;
         Path &operator=(const Path &) = delete;
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
-        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-        explicit Path(const Painter &p, PointF start) {
-            Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        Path(const Painter &p, PointF start) { Begin(p); MoveTo(start); }
+
+        bool Ready(const Painter &p) const {
+            if (!path_ || sink_) return false;
+            Ptr<ID2D1Factory> factory;
             p.rt->GetFactory(&factory);
-            if (factory && SUCCEEDED(factory->CreatePathGeometry(&geometry)) && SUCCEEDED(geometry->Open(&sink)))
-                sink->BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+            return factory.Get() == factory_.Get();
         }
-        void LineTo(PointF end) { if (sink) sink->AddLine(end); }
-        // Extend the fill to a baseline without adding vertical edges to the outline.
+        bool Begin(const Painter &p) {
+            open_ = false;
+            sink_.Reset();
+            path_.Reset();
+            stroke_.Reset();
+            length_ = -1;
+            p.rt->GetFactory(factory_.ReleaseAndGetAddressOf());
+            if (!factory_ || FAILED(factory_->CreatePathGeometry(&path_)) ||
+                FAILED(path_->Open(&sink_))) {
+                path_.Reset();
+                return false;
+            }
+            return true;
+        }
+        void MoveTo(PointF start) {
+            if (!sink_) return;
+            End(D2D1_FIGURE_END_OPEN);
+            sink_->BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+            open_ = true;
+        }
+        void LineTo(PointF end) { if (open_) sink_->AddLine(end); }
         void UnstrokedLineTo(PointF end) {
-            if (!sink) return;
-            sink->SetSegmentFlags(D2D1_PATH_SEGMENT_FORCE_UNSTROKED);
-            sink->AddLine(end);
-            sink->SetSegmentFlags(D2D1_PATH_SEGMENT_NONE);
+            if (!open_) return;
+            sink_->SetSegmentFlags(D2D1_PATH_SEGMENT_FORCE_UNSTROKED);
+            sink_->AddLine(end);
+            sink_->SetSegmentFlags(D2D1_PATH_SEGMENT_NONE);
         }
-        void CubicTo(PointF a, PointF b, PointF end) { if (sink) sink->AddBezier({a, b, end}); }
-        void Paint(const Painter &p, ColorF fill, ColorF stroke, float width = 1) {
-            if (!sink) { geometry.Reset(); return; }
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            const auto result = sink->Close();
-            sink.Reset();
-            if (FAILED(result)) { geometry.Reset(); return; }
-            if (fill.a > 0) p.rt->FillGeometry(geometry.Get(), p.Brush(fill));
-            if (stroke.a > 0) p.rt->DrawGeometry(geometry.Get(), p.Brush(stroke), width);
+        void QuadraticTo(PointF control, PointF end) {
+            if (open_) sink_->AddQuadraticBezier({control, end});
+        }
+        void CubicTo(PointF a, PointF b, PointF end) {
+            if (open_) sink_->AddBezier({a, b, end});
+        }
+        void ArcTo(PointF end, float rx, float ry, float degrees, bool large, bool clockwise) {
+            if (open_) sink_->AddArc({end, {rx, ry}, degrees,
+                clockwise ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                large ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL});
+        }
+        void Close() { End(D2D1_FIGURE_END_CLOSED); }
+        bool Finish() {
+            if (!sink_) return path_ != nullptr;
+            End(D2D1_FIGURE_END_OPEN);
+            const auto result = sink_->Close();
+            sink_.Reset();
+            if (FAILED(result)) path_.Reset();
+            return path_ != nullptr;
+        }
+    private:
+        friend struct Painter;
+        void Draw(const Painter &p, ColorF ink, const PathStyle &f, PointF start, PointF end) {
+            if (!Ready(p)) return;
+            if (!f.fill && !(f.duty > 0 && f.width > 0 && f.repeat)) return;
+            Ptr<ID2D1LinearGradientBrush> gradient;
+            ID2D1Brush *brush=nullptr;
+            if (f.gradient) {
+                const D2D1_GRADIENT_STOP stops[]={{0,f.from},{1,f.to}};
+                Ptr<ID2D1GradientStopCollection> colors;
+                if (FAILED(p.rt->CreateGradientStopCollection(stops,2,&colors)) ||
+                    FAILED(p.rt->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(start,end),colors.Get(),&gradient))) return;
+                brush=gradient.Get();
+            } else brush=p.Brush(ink);
+
+            if (!f.fill && !f.round && f.duty >= 1) {
+                p.rt->DrawGeometry(path_.Get(), brush, f.width);
+                return;
+            }
+            if (!f.fill) {
+                auto props=D2D1::StrokeStyleProperties();
+                if (f.round) {
+                    props.startCap=props.endCap=props.dashCap=D2D1_CAP_STYLE_ROUND;
+                    props.lineJoin=D2D1_LINE_JOIN_ROUND;
+                }
+                float pattern[2]{};
+                if (f.duty<1) {
+                    if (length_ < 0 && FAILED(path_->ComputeLength(nullptr,.01f,&length_))) return;
+                    if (!(length_>0)) return;
+                    const float period=length_/f.width/f.repeat;
+                    pattern[0]=period*f.duty;
+                    pattern[1]=period*(1-f.duty);
+                    props.dashStyle=D2D1_DASH_STYLE_CUSTOM;
+                    props.dashOffset=(std::ceil(f.start)-f.start)*period*f.repeat;
+                }
+                if (!stroke_ || round_!=f.round || dash_!=pattern[0] || gap_!=pattern[1] ||
+                    offset_!=props.dashOffset) {
+                    Ptr<ID2D1StrokeStyle> next;
+                    if (FAILED(factory_->CreateStrokeStyle(props,f.duty<1 ? pattern : nullptr,
+                                                          f.duty<1 ? 2 : 0,&next))) return;
+                    stroke_=std::move(next);
+                    round_=f.round;
+                    dash_=pattern[0];
+                    gap_=pattern[1];
+                    offset_=props.dashOffset;
+                }
+            }
+            if (f.fill) p.rt->FillGeometry(path_.Get(),brush);
+            else p.rt->DrawGeometry(path_.Get(),brush,f.width,stroke_.Get());
         }
     };
+
+    void DrawPath(Path &path, ColorF ink, const PathStyle &style = {},
+                  PointF start = {0,0}, PointF end = {1,0}) const {
+        path.Draw(*this, ink, style, start, end);
+    }
 
     struct FadeMask {
         Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;

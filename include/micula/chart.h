@@ -207,7 +207,7 @@ private:
     mutable size_t builds_ = 0;
     size_t revision_ = 0;
     struct Geometry {
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        std::optional<Painter::Path> path;
         ChartTransform map{};
         bool smooth = false, reduced = false, filled = false;
         std::vector<std::tuple<const ChartSeries *, size_t, double, bool, bool>> dependencies;
@@ -441,7 +441,7 @@ inline void ChartSeries::DropFront() {
 
 inline void ChartSeries::SetCapacity(size_t count) {
     ++revision_;
-    geometry_.path.Reset();
+    geometry_.path.reset();
     reduced_.width = 0;
     capacity_ = count;
     if (!count || data_.size() <= count) return;
@@ -455,7 +455,7 @@ inline bool ChartSeries::Push(double x, double y) {
         return false;
     Finish();
     ++revision_;
-    geometry_.path.Reset();
+    geometry_.path.reset();
     reduced_.width = 0;
     data_.push_back({x, y});
     if (capacity_ && data_.size() > capacity_) DropFront();
@@ -490,7 +490,7 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
     pulse_.Set(1);
     owner_.Start(blend_, play);
     ++revision_;
-    geometry_.path.Reset();
+    geometry_.path.reset();
     reduced_.width = 0;
     if (kind_ == ChartType::Scatter && owner_.selection_ == this) owner_.selection_ = nullptr;
     data_.assign(begin, points.end());

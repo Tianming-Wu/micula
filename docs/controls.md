@@ -306,7 +306,7 @@ Button(Text label, ButtonStyle style, std::function<void()> onClick);
 |---|---|
 | `GetLabel()`, `SetLabel(Text)` | Text. |
 | `ButtonStyle style` | `Accent` (the page's main action), `Standard`, `Subtle` (no box until hovered), `Link` (accent-colored text, hand cursor). |
-| `Icon glyph` | Optional icon, `glyph::kFolder` or an `Icon` of the page's own, drawn at the left -- or centred on the button when there is no label, so that an icon-only button is as wide as it looks. |
+| `Icon icon` | Optional icon, `glyph::kFolder` or an `Icon` of the page's own, drawn at the left -- or centred on the button when there is no label, so that an icon-only button is as wide as it looks. |
 | `bool leftAlign` | Left-align the label instead of centering it. For navigation lists. |
 | `std::function<void()> onClick` | Called on click, Space or Enter while enabled. |
 | `float PreferredWidth(const Painter &p) const` | Label width plus padding, at least 100 DIPs. `p` only needs `font` set. |
@@ -707,13 +707,46 @@ box -- `ClipRect()` or, on a page that does not scroll, the client area below th
 
 ## SideNav
 
+### Play an icon once when a page is selected
+
+```cpp
+nav->AddPage(NavItem::Animated(glyph::kHome, L"Home", IconMotion::Hop()), new View);
+nav->AddPage(NavItem::Animated(favorite, L"Favorites", IconMotion::Pulse()), new View);
+nav->AddFooter(NavItem::Animated(glyph::kSettings, L"Settings", IconMotion::Tilt()), new View);
+```
+
+Use any `Icon` for `favorite`, including a [compiled path](drawing.md#vector-icons).
+The pane owns the clock. Selecting a different row through `Select`, input or accessibility
+starts the new effect and restores the previous row immediately. Initial construction,
+assigning `selected` directly and selecting the same row do not start playback.
+`SideNav::IconPlaying()` reports the selection effect only. Continuous icons have their own clocks.
+
+For custom motion, supply seconds and a callable sampling normalized time.
+`IconPose` holds uniform scale, clockwise degrees and horizontal and vertical offsets in DIPs.
+The control paints the ordinary icon at both endpoints. Use a continuous curve that returns
+to the identity pose. The animated area is clipped to 32 DIPs across and the visible row height.
+
+```cpp
+IconMotion sway{.48f, [](float t) {
+    const float wave = std::sin(6.2831853f * t);
+    return IconPose{1.f, 12.f * wave, 2.f * wave, 0.f};
+}};
+nav->AddPage(NavItem::Animated(glyph::kMail, L"Inbox", sway), new View);
+```
+
+The system motion setting and `Animations(false)` suppress playback. See
+[the runnable example](../examples/vector_icon/demo.cpp) for a pane with a mix of
+one-shot effects and a page containing continuous indicators.
+
+### Members
+
 ```cpp
 SideNav();
 ```
 
 | Member | Description |
 |---|---|
-| `std::vector<NavItem> items` | The pane, top to bottom: rows written `{ glyph, label }`, and group headings written `NavItem::Heading(L"...")`. |
+| `std::vector<NavItem> items` | The pane, top to bottom: rows written `{ icon, label }`, and group headings written `NavItem::Heading(L"...")`. |
 | `std::vector<NavItem> footer` | Rows pinned to the bottom, which is where Settings goes. Their place in the numbering carries on from `items`. |
 | `int selected` | Which row is chosen. Headings are not counted, so adding one to `items` does not move the page's own indices. |
 | `std::function<void(int)> onSelect` | Called with the new index when a row is chosen. |
@@ -892,6 +925,7 @@ TextBox();
 | `bool showCaret` / `SetShowCaret(bool)` | True by default. Set false to hide the insertion caret while keeping the insertion position, selection, editing and IME behavior. |
 | `bool pathField` | For file system paths: pasting also removes surrounding quotes, as added by Explorer's Copy as path, and trailing spaces. |
 | `bool showAccentUnderline` | True by default. False leaves the field the bottom edge it has at rest when it takes the focus, instead of the accent line a focused field draws there. For a field that shows a log or a value rather than being worked in. |
+| `Icon clearIcon` | Clear action icon. Defaults to `glyph::kClear`. |
 | `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `GetClearLabel()` supplies the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
 | `bool readOnly` | Typing, Backspace, Delete, a line break, cut and paste are refused -- and only those: the caret, the selection, Ctrl+A, Ctrl+C and the wheel are kept, the clear button is not shown, and no composition is opened over it. `SetText`, `SetTextRaw`, `Clear` and `SetRuns` still take a value, because a field showing a log is a field the page is still filling. Not the same as `enabled = false`, which greys the field out and answers none of it. |
 | `void SetReadOnly(bool on)` | Sets `readOnly`. |

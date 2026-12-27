@@ -3,12 +3,17 @@
 #include <micula/custom_layout.h>
 #include <micula/flyout.h>
 #include <micula/button.h>
+#include <micula/side_nav.h>
+#include <micula/text_box.h>
 #include <micula/scroll_view.h>
 #include <micula/view.h>
 #include <type_traits>
 #include <cstdio>
 #include <cstdlib>
 using namespace micula;
+static_assert(std::is_same_v<decltype(Button::icon), Icon>);
+static_assert(std::is_same_v<decltype(NavItem::icon), Icon>);
+static_assert(std::is_same_v<decltype(TextBox::clearIcon), Icon>);
 static void Check(bool ok,const char *message){if(!ok){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}}
 static_assert(std::is_same_v<RectF,D2D1_RECT_F> && std::is_same_v<PointF,D2D1_POINT_2F>);
 static_assert(std::is_same_v<SizeF,D2D1_SIZE_F> && std::is_same_v<ColorF,D2D1_COLOR_F>);

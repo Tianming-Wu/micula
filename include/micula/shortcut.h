@@ -142,8 +142,8 @@ public:
         SetLayout(new Arrangement());
         reset = Add(new Button(strings::CommonReset, ButtonStyle::Link, [this] { Select(defaults); }));
         clear = Add(new Button(strings::CommonClear, ButtonStyle::Link, [this] { Select({}); }));
-        reset->glyph = glyph::kRefresh;
-        clear->glyph = glyph::kCancel;
+        reset->icon = glyph::kRefresh;
+        clear->icon = glyph::kCancel;
         AddButton(strings::CommonCancel, 0);
         AddButton(strings::CommonSave, 1, ButtonStyle::Accent);
         if (rules.requireAnyModifier) {

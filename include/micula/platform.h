@@ -66,6 +66,16 @@ inline constexpr KeyCode Left = 37, Up = 38, Right = 39, Down = 40;
 inline constexpr KeyCode Insert = 45, Delete = 46, ContextMenu = 93, F10 = 121;
 } // namespace Key
 
+// Coordinates use local drawing units. Start is measured forward in turns of
+// the contour. Duty is the visible fraction of each of 'repeat' periods.
+struct PathStyle {
+    float width = 1.5f;
+    float start = 0, duty = 1;
+    unsigned repeat = 1;
+    bool round = true, fill = false, gradient = false;
+    ColorF from{}, to{};
+};
+
 inline PointF Point(float x, float y) { return {x, y}; }
 inline SizeF Size(float w, float h) { return {w, h}; }
 inline ColorF Rgba(float r, float g, float b, float a = 1) { return {r, g, b, a}; }

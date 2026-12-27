@@ -42,7 +42,7 @@ public:
         InvalidateLayout();
         Invalidate();
     }
-    Icon         glyph;              // optional, drawn left
+    Icon         icon;              // optional, drawn left
     // Left-aligned rather than centred. For a navigation list, where the labels are
     // different lengths and centring each one in its own row makes the column look
     // ragged -- Windows' own Settings left-aligns them against the icon.
@@ -58,7 +58,20 @@ public:
     void OnClick() override { if (enabled && onClick) onClick(); }
 
     // The same forwarding a card does: only a set that is moving asks for frames. See `Card`.
-    bool Animating() const override { return glyph.AnimationWanted() || Widget::Animating(); }
+    bool Animating() const override {
+        return Widget::Animating() || icon.AnimatingIn(*this, [this] { return IconBox(surface()->fonts); });
+    }
+
+    RectF IconBox(const Fonts &fonts) const {
+        if (GetLabel().empty()) {
+            const float gw = icon.Width(fonts, fonts.icon);
+            const float gl = rect.left + (Width(rect) - gw) * .5f;
+            return {gl, rect.top, gl + gw, rect.bottom};
+        }
+        if (leftAlign) return {rect.left + 12, rect.top, rect.left + 32, rect.bottom};
+        return detail::ButtonIconBox(rect, icon.Width(fonts, fonts.icon),
+                                     fonts.Measure(fonts.body, GetLabel()));
+    }
 
     // As wide as its label and Fluent's 12-DIP side padding, and never narrower than the 100-DIP
     // minimum that keeps a row of buttons even; one control tall.
@@ -145,24 +158,12 @@ public:
         }
 
         RectF text = box;
-        if (!glyph.empty()) {
-            if (GetLabel().empty()) {
-                // An icon with nothing beside it is centred, the way a label with no icon is and
-                // for the same reason: what has to land in the middle is the shape, not the box it
-                // is drawn in. Measured rather than counted, because the two are not the same
-                // width -- the whole point of an icon-only button is that it is as wide as it looks.
-                const float gw = glyph.Width(*p.font, p.font->icon);
-                const float gl = box.left + (Width(box) - gw) * 0.5f;
-                glyph.Paint(p, { gl, box.top, gl + gw, box.bottom }, fg, p.font->icon);
-            } else if (leftAlign) {
-                glyph.Paint(p, {box.left + 12, box.top, box.left + 32, box.bottom}, fg, p.font->icon);
-                text.left += 32;
-            } else {
-                const auto g = detail::ButtonIconBox(box, glyph.Width(*p.font, p.font->icon),
-                                                     p.MeasureWidth(GetLabel(), p.font->body));
-                glyph.Paint(p, g, fg, p.font->icon);
-                text.left = g.right + detail::kButtonIconGap;
-                if (text.left >= text.right) return;
+        if (!icon.empty()) {
+            const auto g = IconBox(*p.font);
+            icon.Paint(p, g, fg, p.font->icon);
+            if (!GetLabel().empty()) {
+                text.left = leftAlign ? box.left + 32 : g.right + detail::kButtonIconGap;
+                if (!leftAlign && text.left >= text.right) return;
             }
         } else if (leftAlign) {
             text.left += 12.0f;
@@ -176,13 +177,13 @@ public:
     // **An icon-only button is a square**, and that is what `controlH` is here for: a button's height is
     // the page's control height, and a box as wide as the shape in it is what the comment in `Paint`
     // says an icon-only button is for. The padding and the minimum below are room for a word to sit in
-    // and for a row of buttons to come out even, and one glyph in the middle of them is a wide empty
+    // and for a row of buttons to come out even, and one icon in the middle of them is a wide empty
     // pill. The default is the height a page has unless it says otherwise -- what the dialog's own
     // arithmetic measures with, where there is no page to ask.
     float PreferredWidth(const Fonts *f, float controlH = metric::kControlH) const {
-        if (GetLabel().empty() && !glyph.empty()) return controlH;
-        const float prefix = glyph.empty() ? 0.0f : leftAlign ? 32.0f
-            : glyph.Width(*f, f->icon) + detail::kButtonIconGap;
+        if (GetLabel().empty() && !icon.empty()) return controlH;
+        const float prefix = icon.empty() ? 0.0f : leftAlign ? 32.0f
+            : icon.Width(*f, f->icon) + detail::kButtonIconGap;
         return (std::max)(metric::kButtonMinW, f->Measure(f->body, GetLabel()) + 24.0f + prefix);
     }
 };
@@ -193,7 +194,7 @@ inline Button *Window::SetBackButton(std::function<void()> back) {
         return nullptr;
     }
     auto *button = new Button(L"", ButtonStyle::Subtle, std::move(back));
-    button->glyph = Glyph(L"\uE72B");
+    button->icon = Glyph(L"\uE72B");
     button->SetAccessibleName(L"Back");
     button->SetTips(L"Back");
     SetCaptionLeading(button);

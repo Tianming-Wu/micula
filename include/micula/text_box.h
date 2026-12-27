@@ -121,7 +121,7 @@ struct TextBox : Widget {
         Invalidate();
     }
     bool clearButtonRequiresFocus = true;
-    Glyph clearGlyph = glyph::kClear;
+    Icon clearIcon = glyph::kClear;
     std::function<void()> onClear;
     // What a screen reader is told it is -- the glyph says nothing out loud -- and a library has no
     // language, so the page puts its own word here.
@@ -1865,6 +1865,13 @@ public:
 struct ClearButton : Widget {
     TextBox *field = nullptr;
 
+    bool Animating() const override {
+        return Widget::Animating() || (field && field->clearIcon.AnimatingIn(*this, [this] {
+            const auto &fonts = surface()->fonts;
+            return field->clearIcon.Centered(rect, fonts, fonts.icon);
+        }));
+    }
+
     AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
@@ -1889,12 +1896,10 @@ struct ClearButton : Widget {
                         Fade(Mix(c.subtleHover, c.subtlePressed, pressT), hoverT));
         // Centred by measuring the glyph, because the icon format aligns leading like every other
         // format and a glyph is not a paragraph.
-        const auto glyph = field->clearGlyph;
-        const float gw = p.MeasureWidth(glyph, p.font->icon);
-        const D2D1_RECT_F box = { rect.left + (Width(rect) - gw) * 0.5f, rect.top,
-                                  rect.left + (Width(rect) + gw) * 0.5f, rect.bottom };
-        p.Text(glyph, box, p.font->icon,
-               enabled ? (hoverT > 0.0f ? c.textPrimary : c.textSecondary) : c.textDisabled);
+        const auto &icon = field->clearIcon;
+        icon.Paint(p, icon.Centered(rect, *p.font, p.font->icon),
+                    enabled ? (hoverT > 0.0f ? c.textPrimary : c.textSecondary) : c.textDisabled,
+                    p.font->icon);
     }
 };
 

@@ -385,6 +385,8 @@ public:
     // for everything under it, so there is nothing to find by descending.
     // A continuous animation confined to this widget's drawn box.
     bool ContinuousAnimation(float width, float height) const;
+    // A smaller animated part, in the same coordinates as rect.
+    bool ContinuousAnimation(const RectF &part) const;
     virtual bool Animating() const {
         if (hoverT != Want(hover) || pressT != Want(PressedVisual()) || focusT != Want(focus))
             return true;

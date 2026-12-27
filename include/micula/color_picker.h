@@ -499,7 +499,7 @@ private:
                 copyHex_ = Add(new Button(L"", ButtonStyle::Subtle, [this] {
                     if (auto *s = surface(); s && s->hwnd) SetClipboardText(s->hwnd, HexText());
                 }));
-                copyHex_->glyph = glyph::kCopy;
+                copyHex_->icon = glyph::kCopy;
                 copyHex_->SetAccessibleName(L"Copy HEX");
                 copyHex_->SetTips(L"Copy HEX");
             }

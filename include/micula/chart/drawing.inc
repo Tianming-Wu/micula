@@ -50,6 +50,17 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     // Direct2D geometries are factory resources. Reuse them across brush and
     // opacity changes, never across a factory change or an active data tween.
     auto &cache = s.geometry_;
+    const auto paintPath = [&](Painter::Path &path) {
+        PathStyle style;
+        style.round = false;
+        style.width = width;
+        if (fill.a > 0) {
+            style.fill = true;
+            p.DrawPath(path, fill, style);
+        }
+        style.fill = false;
+        if (width > 0 && stroke.a > 0) p.DrawPath(path, stroke, style);
+    };
     bool reusable = s.cacheGeometry && !(animation.appear == ChartAppear::Grow && entrance_.Moving());
     size_t depth = 0;
     bool same = true;
@@ -75,22 +86,18 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         old.right == map.plot.right && old.bottom == map.plot.bottom &&
         equal(cache.map.x, map.x) && equal(cache.map.y, map.y) &&
         cache.smooth == smooth && cache.reduced == reduce && cache.filled == (fill.a > 0)) {
-        Microsoft::WRL::ComPtr<ID2D1Factory> source, destination;
-        cache.path->GetFactory(&source);
-        p.rt->GetFactory(&destination);
-        if (source.Get() == destination.Get()) {
-            if (fill.a > 0) p.rt->FillGeometry(cache.path.Get(), p.Brush(fill));
-            if (width > 0 && stroke.a > 0) p.rt->DrawGeometry(cache.path.Get(), p.Brush(stroke), width);
+        if (cache.path->Ready(p)) {
+            paintPath(*cache.path);
             return;
         }
     }
-    cache.path.Reset();
+    cache.path.reset();
     cache.dependencies.resize(depth);
     ++s.builds_;
     const auto *indices = reduce ? &s.Reduce(map, first, last) : nullptr;
     const auto count = indices ? indices->size() : last - first + 1;
     auto a = s.Plotted(first);
-    Painter::Path path(p, Project(map, s, a));
+    auto &path = cache.path.emplace(p, Project(map, s, a));
     for (size_t j = 1; j < count; ++j) {
         const auto i = indices ? (*indices)[j] : first + j;
         const auto b = s.Plotted(i);
@@ -115,14 +122,14 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
             path.UnstrokedLineTo(Project(map, s, {data[first].x, y}));
         }
     }
-    path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
+    if (!path.Finish()) { cache.path.reset(); return; }
+    paintPath(path);
     if (reusable) {
         cache.map = map;
         cache.smooth = smooth;
         cache.reduced = reduce;
         cache.filled = fill.a > 0;
-        cache.path = std::move(path.geometry);
-    }
+    } else cache.path.reset();
 }
 
 namespace detail {

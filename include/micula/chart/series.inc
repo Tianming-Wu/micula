@@ -30,7 +30,7 @@ inline bool ChartSeries::Bind(const ChartSeries &lower, bool stack) {
             lower_ = &lower;
             stacked_ = stack;
             ++revision_;
-            geometry_.path.Reset();
+            geometry_.path.reset();
             owner_.Invalidate();
             return true;
         }
@@ -42,7 +42,7 @@ inline void ChartSeries::Unbind() {
     lower_ = nullptr;
     stacked_ = false;
     ++revision_;
-    geometry_.path.Reset();
+    geometry_.path.reset();
     owner_.Invalidate();
 }
 
