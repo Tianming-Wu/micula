@@ -8,6 +8,7 @@ library can be: a minor version may break.
 
 ### Added
 
+- Surface hosts share in-app drag gestures, drop target resolution and edge scrolling.
 - `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.
 - `TextLayout` accepts styled ranges, inline objects, wrapping, alignment, line spacing and ellipsis options.
   It exposes line metrics, caret positions and range rectangles.

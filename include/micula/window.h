@@ -1089,34 +1089,22 @@ public:
     Hand capturing = Hand::Mouse;
     MouseButton captureButton = MouseButton::None;
     unsigned handledMouseButtons = 0;
-    struct DragSession {
-        LocalDrag source;
-        std::optional<OleDrag> ole;
-        DragPosition position;
-        std::unique_ptr<Overlay> overlay;
-        std::unique_ptr<Overlay> feedbackOverlay;
-        Widget *target = nullptr;
-        double started{};
-        bool finishing{};
-    };
-    std::shared_ptr<DragSession> localDrag;
+#include "backend/drag_session.inc"
     UINT32 localDragPointer = 0;
     Widget *lastClickWidget = nullptr;
     std::uint64_t lastClickUid{};
     PointF lastClickPoint{};
     double lastClickTime{};
-    const DragPosition *DragState() const { return localDrag && !localDrag->ole ? &localDrag->position : nullptr; }
-    const LocalDrag *DragSource() const { return localDrag && !localDrag->ole ? &localDrag->source : nullptr; }
-    const Widget *DragTarget() const {
-        return localDrag && localDrag->position.target ? localDrag->target : nullptr;
-    }
     RectF DrawnBox(const Widget *widget) const;
-    bool UpdateLocalDrag(float x, float y, bool allowStart);
-    std::optional<LocalDrop> ResolveLocalDrop(float x, float y);
-    void EndLocalDrag();
-    void DragRemoving(Widget *subtree);
-    bool DragWidgetAttached(const Widget *widget) const;
-    Widget *LiftedWidget() const;
+    void BeginOleDrag(const std::shared_ptr<DragSession> &session);
+    void PrepareDragDrop() { if (layoutDirty && hwnd) ArrangeTree(); }
+    void ResetDragClick() { lastClickWidget = nullptr; }
+    void ReleaseDragCapture() { if (hwnd && GetCapture() == hwnd) ReleaseCapture(); }
+    void ResetDragPresentation() {
+        localDrag->feedbackOverlay.reset();
+        localDrag->overlay.reset();
+        localDragPointer = 0;
+    }
     bool PresentDragOverlay(DragSession &session, Widget *lifted, float opacity);
     bool PresentDragFeedback(DragSession &session);
 
@@ -1493,8 +1481,7 @@ public:
     virtual bool Animating() const {
         // A fling keeps the loop turning on its own account: the recognizer has nothing left to say
         // until somebody asks it again, and the page is still moving until it does.
-        if (localDrag && (localDrag->position.phase == DragPhase::Dragging ||
-            (capturing == Hand::Finger && localDrag->source.touch == TouchDrag::Hold))) return true;
+        if (DragAnimating()) return true;
         if (gesture && !finger) return true;
         return content && content->Animating();
     }
@@ -1507,27 +1494,7 @@ public:
     virtual void OnTick(float /*dt*/) {}
 
     virtual void Tick(float dt) {
-        if (localDrag) {
-            UpdateLocalDrag(pointerX, pointerY, capturing == Hand::Finger);
-            if (localDrag && localDrag->position.phase == DragPhase::Dragging && localDrag->source.autoScroll) {
-                const auto cfg = *localDrag->source.autoScroll;
-                for (Widget *v = localDrag->source.visual; v; v = v->parent) {
-                    if (!v->Pans()) continue;
-                    auto box = DrawnBox(v);
-                    auto clip = v->VisibleArea();
-                    auto origin = OriginOf(v);
-                    box.top = (std::max)(box.top, clip.top + origin.y);
-                    box.bottom = (std::min)(box.bottom, clip.bottom + origin.y);
-                    const float edge = (std::min)(cfg.edge, Height(box) * 0.5f);
-                    if (edge <= 0 || !localDrag->position.target || !localDrag->position.target->accepted) break;
-                    const float up = pointerY - box.top, down = box.bottom - pointerY;
-                    const float speed = cfg.Speed((std::min)(up, down), edge);
-                    if (speed > 0 && v->DragScroll((up < down ? -speed : speed) * dt))
-                        layoutDirty = true;
-                    break;
-                }
-            }
-        }
+        TickLocalDrag(dt);
         if (content) content->Tick(dt);
         // **And this is what carries a fling.** The hand is gone, so no message is coming to hand the
         // recognizer a frame -- and it has nothing to say until it is given one. The last frame goes
@@ -3343,18 +3310,6 @@ inline bool Surface::RefreshHover() {
     return HoverTo(over);
 }
 
-inline bool Surface::DragWidgetAttached(const Widget *widget) const {
-    // Search by address before reading the widget. A query may have replaced the tree.
-    const auto find = [&](const auto &self, const Widget *node) -> bool {
-        if (!node || !node->visible || !node->enabled) return false;
-        if (node == widget) return true;
-        for (const auto &child : node->children)
-            if (self(self, child.get())) return true;
-        return false;
-    };
-    return widget && find(find, content.get());
-}
-
 inline RectF Surface::DrawnBox(const Widget *widget) const {
     const auto origin = OriginOf(widget);
     const auto box = widget->VisualBounds();
@@ -3398,172 +3353,31 @@ inline bool Widget::ArmOleDrag(OleDrag drag) {
     return true;
 }
 
-inline bool Widget::ArmDrag(LocalDrag drag) {
-    auto *w = surface();
-    if (!w || w->capture != this || w->localDrag ||
-        (w->capturing == Surface::Hand::Finger && drag.touch == TouchDrag::Disabled)) return false;
-    if (!drag.visual) drag.visual = this;
-    if (!w->DragWidgetAttached(drag.visual)) return false;
-    auto session = std::make_shared<Surface::DragSession>();
-    session->position.press = session->position.pointer = {w->pressX, w->pressY};
-    session->position.origin = session->position.preview = drag.origin.value_or(w->DrawnBox(drag.visual));
-    session->position.previewAnchor = session->position.press;
-    session->position.button = w->captureButton;
-    session->started = MonotonicSeconds();
-    session->source = std::move(drag);
-    w->localDrag = std::move(session);
-    return true;
-}
-
-inline Widget *Surface::LiftedWidget() const {
-    if (!localDrag || !localDrag->source.lift ||
-        localDrag->position.phase != DragPhase::Dragging) return nullptr;
-    auto *visual = localDrag->source.visual;
-    return DragWidgetAttached(visual) ? visual : nullptr;
-}
-
-inline void Surface::EndLocalDrag() {
-    if (!localDrag) return;
-    localDrag->feedbackOverlay.reset();
-    localDrag->overlay.reset();
-    if (localDrag->position.phase == DragPhase::Dragging) {
-        if (localDrag->source.relayout) layoutDirty = true;
-        lastClickWidget = nullptr;
-        Invalidate();
-    }
-    localDrag.reset();
-    localDragPointer = 0;
-}
-
-inline void Surface::DragRemoving(Widget *subtree) {
-    if (!localDrag || (!subtree->Holds(capture) && !subtree->Holds(localDrag->source.visual) &&
-                       !subtree->Holds(localDrag->target))) return;
-    EndLocalDrag();
-    if (capture) capture->pressed = false;
-    capture = panning = nullptr;
-    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
-}
-
-inline std::optional<LocalDrop> Surface::ResolveLocalDrop(float x, float y) {
-    const auto session = localDrag;
-    auto &position = session->position;
-    const auto &source = session->source;
-    const auto valid = [&] {
-        return localDrag == session && DragWidgetAttached(capture) &&
-            DragWidgetAttached(source.visual) && (!session->target || DragWidgetAttached(session->target));
-    };
-    if (!valid() || (source.valid && !source.valid()) || !valid()) {
-        if (localDrag == session) CancelCapture();
-        return {};
-    }
-    if (source.currentBounds) {
-        session->source.bounds = source.currentBounds();
-        if (!valid()) return {};
-    }
-    position.pointer = {x, y};
-    const auto &origin = position.origin;
-    float left = origin.left + (source.axis == DragAxis::Vertical ? 0 : x - position.press.x);
-    float top = origin.top + (source.axis == DragAxis::Horizontal ? 0 : y - position.press.y);
-    if (source.bounds) {
-        const auto &bounds = *source.bounds;
-        left = std::clamp(left, bounds.left, (std::max)(bounds.left, bounds.right - Width(origin)));
-        top = std::clamp(top, bounds.top, (std::max)(bounds.top, bounds.bottom - Height(origin)));
-    }
-    position.preview = Rect(left, top, Width(origin), Height(origin));
-    position.previewAnchor = {position.press.x + left - origin.left, position.press.y + top - origin.top};
-    position.target.reset();
-    session->target = nullptr;
-    if (!content || LeavingLayer() || (!source.sourceOnly && !Inside(DrawnBox(content.get()), x, y))) return {};
-    auto *first = source.sourceOnly ? source.visual : HitTestIn(content.get(), x, y, false, LiftedWidget());
-    for (auto *target = first; target; target = source.sourceOnly ? nullptr : target->parent) {
-        const auto uid = target->uid;
-        session->target = target;
-        auto offer = target->QueryDrop(source, position);
-        if (!valid() || target->uid != uid) {
-            if (localDrag == session) CancelCapture();
-            return {};
+inline void Surface::BeginOleDrag(const std::shared_ptr<DragSession> &session) {
+    // OLE pumps messages. Finish the current pointer dispatch before entering it.
+    auto *window = AsWindow();
+    auto *widget = capture;
+    const auto uid = widget->uid;
+    if (!Post(window, [window, session, widget, uid] {
+        if (window->localDrag != session) return;
+        if (!window->DragWidgetAttached(widget)) {
+            window->CancelCapture();
+            return;
         }
-        if (offer) {
-            if (session->finishing && offer->commit && source.valid && (!source.valid() || !valid())) {
-                if (localDrag == session) CancelCapture();
-                return {};
-            }
-            position.target = DragPosition::Target{offer->id, offer->bounds, offer->anchor, bool(offer->commit)};
-            return offer;
-        }
-    }
-    session->target = nullptr;
-    return {};
+        const auto &drag = *session->ole;
+        auto data = (GetKeyState(VK_LBUTTON) & 0x8000) ? drag.prepare() : std::nullopt;
+        if (window->localDrag != session) return;
+        window->CancelCapture();
+        if (!data || !window->alive || !window->DragWidgetAttached(widget)
+            || widget->uid != uid) return;
+        const auto result = StartDrag(*data, drag.allowed, drag.preferred);
+        if (drag.onFinished && window->alive && window->DragWidgetAttached(widget)
+            && widget->uid == uid) drag.onFinished(result);
+    })) CancelCapture();
+    Invalidate();
 }
 
-inline bool Surface::UpdateLocalDrag(float x, float y, bool allowStart) {
-    const auto session = localDrag;
-    if (!DragWidgetAttached(capture) || !DragWidgetAttached(session->source.visual)) {
-        if (!DragWidgetAttached(capture)) capture = nullptr;
-        CancelCapture();
-        return true;
-    }
-    auto &position = session->position;
-    const auto previousPointer = position.pointer;
-    bool started = false;
-    if (position.phase == DragPhase::Prepared) {
-        position.pointer = {x, y};
-        const float distance = std::hypot(x - position.press.x, y - position.press.y);
-        const bool hold = capturing == Hand::Finger && session->source.touch == TouchDrag::Hold;
-        if (hold && (distance >= kTouchSlop || panning)) {
-            EndLocalDrag();
-            return false;
-        }
-        if (!allowStart || (hold ? MonotonicSeconds() - session->started < session->source.holdSeconds
-                                 : distance < session->source.threshold)) return false;
-        position.phase = DragPhase::Dragging;
-        started = true;
-        capture->pressed = false;
-        panning = nullptr;
-        capture->OnPressCanceled();
-        if (localDrag != session) return true;
-        if (session->ole) {
-            // OLE pumps messages. Finish the current pointer dispatch before entering it.
-            auto *window = AsWindow();
-            auto *widget = capture;
-            const auto uid = widget->uid;
-            if (!Post(window, [window, session, widget, uid] {
-                if (window->localDrag != session) return;
-                if (!window->DragWidgetAttached(widget)) {
-                    window->CancelCapture();
-                    return;
-                }
-                const auto &drag = *session->ole;
-                auto data = (GetKeyState(VK_LBUTTON) & 0x8000) ? drag.prepare() : std::nullopt;
-                if (window->localDrag != session) return;
-                window->CancelCapture();
-                if (!data || !window->alive || !window->DragWidgetAttached(widget)
-                    || widget->uid != uid) return;
-                const auto result = StartDrag(*data, drag.allowed, drag.preferred);
-                if (drag.onFinished && window->alive && window->DragWidgetAttached(widget)
-                    && widget->uid == uid) drag.onFinished(result);
-            })) CancelCapture();
-            Invalidate();
-            return true;
-        }
-    }
-    if (session->ole) return true;
-    const auto previous = position.target;
-    const auto preview = position.preview;
-    ResolveLocalDrop(x, y);
-    if (localDrag == session) {
-        const auto &target = position.target;
-        const bool changed = bool(previous) != bool(target) ||
-            (previous && target && (previous->id != target->id || previous->accepted != target->accepted));
-        const bool previewMoved = !SameRect(preview, position.preview);
-        if (session->source.relayout && (started || changed || previewMoved)) layoutDirty = true;
-        if (started || changed || previewMoved ||
-            previousPointer.x != x || previousPointer.y != y ||
-            (previous && target && (!SameRect(previous->bounds, target->bounds) ||
-             previous->anchor.x != target->anchor.x || previous->anchor.y != target->anchor.y))) Invalidate();
-    }
-    return true;
-}
+#include "backend/local_drag.inc"
 
 inline void Surface::CancelCapture() {
     Widget *w = capture;
@@ -3988,25 +3802,7 @@ inline void Surface::ReleaseAt(Hand hand, MouseButton button) {
     Widget *pan = panning;
     const float speed = panSpeedY;
     const float speedX = MonotonicSeconds() - panLastT < 0.1 ? panSpeedX : 0.f;
-    if (localDrag && localDrag->position.phase == DragPhase::Dragging) {
-        if (localDrag->finishing) return;
-        if (layoutDirty && hwnd) ArrangeTree();
-        if (!localDrag) return;
-        const auto session = localDrag;
-        session->finishing = true;
-        auto drop = session->ole ? std::optional<LocalDrop>{} : ResolveLocalDrop(pointerX, pointerY);
-        if (localDrag != session) return;
-        const bool commit = drop && drop->commit;
-        EndLocalDrag();
-        capture = nullptr;
-        panning = nullptr;
-        if (GetCapture() == hwnd && hwnd) ReleaseCapture();
-        if (commit) drop->commit(session->source, session->position);
-        else if (!drop && !session->ole && session->source.onUnhandledDrop)
-            session->source.onUnhandledDrop(session->position);
-        return;
-    }
-    EndLocalDrag();
+    if (FinishLocalDrag()) return;
     capture = nullptr;
     panning = nullptr;
     ReleaseCapture();
