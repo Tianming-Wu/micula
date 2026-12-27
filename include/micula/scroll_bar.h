@@ -89,7 +89,7 @@ struct ScrollBar : Widget {
 
     // The page scrolled, or the pointer moved over it: show the line, and start its 2 s
     // again.
-    void Wake() { activeAt = TickMilliseconds(); shown = true; }
+    void Wake() { activeAt = ControlMilliseconds(); shown = true; }
 
     // --- geometry, in window DIPs ------------------------------------------------
     float MaxValue() const { return (std::max)(0.0f, extent - viewport); }
@@ -214,7 +214,7 @@ struct ScrollBar : Widget {
     // change -- so a bar waiting out its 2 s costs one timer rather than two seconds of
     // frames.
     void Poll() {
-        const std::uint64_t now = TickMilliseconds();
+        const std::uint64_t now = ControlMilliseconds();
         const bool h = Held();
         if (h != held) {
             held = h;
@@ -250,7 +250,7 @@ struct ScrollBar : Widget {
             if (w && w->Ready()) {
                 armedFor = next;
                 if (next == 0) stateTimer.Stop();
-                else stateTimer.Start(w, (unsigned)(next - now), [this] { StateTick(); });
+                else stateTimer.Start(w, static_cast<unsigned>(next - now), [this] { StateTick(); });
             }
         }
     }

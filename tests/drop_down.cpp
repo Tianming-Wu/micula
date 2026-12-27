@@ -1,4 +1,5 @@
 #include <micula/drop_down.h>
+#include <micula/segmented.h>
 #include <micula/view.h>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,37 @@ struct Fixture {
 };
 int main(){
     Animations(true);
+    {
+        Fixture f(400, 50, 5, 3);
+        f.Rest();
+        int changes = 0;
+        auto &dd = *f.dd;
+        dd.onChange = [&](int) { ++changes; };
+        dd.typed = L"O";
+        auto *old = dd.flyout;
+        dd.SetOptions({L"A", L"B"});
+        Check(!dd.open && !dd.flyout && old->HasLeft() && dd.typed.empty(), "retire old options immediately");
+        std::wstring value;
+        Check(dd.selected == 1 && dd.AccessibleValue(value) && value == L"B", "clamp shorter list");
+        dd.SetOpen(true);
+        Check(dd.list && dd.list->Count() == 2, "reopen with new rows");
+        dd.SetOptions({});
+        dd.SetOpen(true);
+        Check(!dd.open && dd.selected == -1 && !dd.AccessibleValue(value), "empty dropdown");
+        dd.SetOptions({L"A", L"B"}, 1);
+        dd.SetOptions({L"C", L"D", L"E"});
+        Check(dd.selected == 1 && dd.AccessibleValue(value) && value == L"D", "keep current index");
+        Segmented seg({L"A", L"B", L"C"}, 2, [&](int) { ++changes; });
+        seg.dragging = true;
+        seg.SetOptions({L"Short"});
+        Check(!seg.dragging && seg.selected == 0 && seg.pillPos.value == 0 && seg.pillLag == 0, "reset indicator");
+        seg.SetOptions({});
+        Check(seg.selected == -1 && !seg.OnKey(VK_LEFT) && seg.AccessibleSelection().empty(), "empty segments");
+        seg.SetOptions({L"Left", L"Right"}, 1);
+        Widget::Item item{};
+        Check(seg.AccessibleItem(1, item) && item.selected && std::wstring(item.name) == L"Right", "replace segments");
+        Check(!changes, "model replacement is silent");
+    }
     // Fractional space on both sides must not be combined into another row.
     for(float height:{400.f,413.f,600.f})for(float y:{9.f,87.f,159.f,251.f}){
         if(y+32>height-8)continue;
@@ -49,6 +81,19 @@ int main(){
         Check(!Near(start,target),"end transition must move the marker target");
         Check(f.Mark()>std::min(start,target)&&f.Mark()<std::max(start,target),"end marker must interpolate");
         f.Rest();Check(Near(f.Mark(),target),"end marker must arrive at selected row");
+    }
+    // An application can own a root that extends behind the title bar.
+    struct CaptionSurface final : Surface {
+        float PopupTopInset() const override { return 32; }
+    } caption;
+    for (const int count : {5, 40}) {
+        Fixture inset(400, 48, count, count - 1);
+        inset.root.host = &caption;
+        inset.dd->Press(false);
+        inset.Rest();
+        const auto box = inset.dd->scroll->rect;
+        Check(box.top >= 35.99f && box.bottom <= 396.01f, "dropdown must stay below the caption");
+        Check(Near(std::fmod(Height(box) - 8, 32), 0), "inset dropdown must retain whole rows");
     }
     // A short list stays complete, and its clamped mark must traverse the rows.
     Fixture clamped(400,13,3,0);clamped.Rest();

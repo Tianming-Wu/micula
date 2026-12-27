@@ -72,10 +72,12 @@
 #include "glyphs.h"                  // `Glyph`, the code point the painter's icon overloads take
 #include "view.h"                   // the root widget a page builds into, and what a card puts a control in
 #include "widget.h"                 // the tree: Widget, Layout, Spec -- see docs/layout.md
+#include "drag_drop.h"
 
 #include <d2d1_1.h>
 
 #include "graphics.h"
+#include "overlay.h"
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
@@ -89,14 +91,19 @@
 #include <wincodec.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cwchar>
+#include <cmath>
 #include <functional>
 #include <map>
 #include "key_combination.h"
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <tuple>
+#include <utility>
 #include <limits>
 #include <wrl/client.h>
 
@@ -177,12 +184,13 @@ inline int SystemMetric(int index, UINT dpi) {
 // linked for the same reason the awareness calls above are.
 inline UINT ForPoint(POINT screen) {
     using Fn = HRESULT(WINAPI *)(HMONITOR, int, UINT *, UINT *);
-    if (HMODULE sh = LoadLibraryW(L"shcore.dll"))
-        if (auto get = (Fn)GetProcAddress(sh, "GetDpiForMonitor")) {
-            UINT x = 96, y = 96;   // 0 is MDT_EFFECTIVE_DPI
-            if (SUCCEEDED(get(MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST), 0, &x, &y)) && x)
-                return x;
-        }
+    static const auto get = []() -> Fn {
+        const auto module = LoadLibraryW(L"shcore.dll");
+        return module ? reinterpret_cast<Fn>(GetProcAddress(module, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT x = 96, y = 96;   // 0 is MDT_EFFECTIVE_DPI
+    if (get && SUCCEEDED(get(MonitorFromPoint(screen, MONITOR_DEFAULTTONEAREST), 0, &x, &y)) && x)
+        return x;
     // Nothing can say: a machine before 8.1, where per-monitor DPI does not exist and every monitor is
     // the system's.
     HDC dc = GetDC(nullptr);
@@ -442,63 +450,77 @@ inline double MonotonicSeconds();
 // has to be invalidated on every theme change and on every device loss, which is two
 // more places to get wrong for no measurable gain in a window that repaints when
 // somebody moves the mouse.
+struct ImagePixels;
+struct GradientStop { float position; ColorF color; };
+
 struct Painter {
     ID2D1DeviceContext   *rt = nullptr;
     ID2D1SolidColorBrush *br = nullptr;
     const Fonts   *font = nullptr;
     const Palette *pal  = nullptr;
 
-    // Backend-neutral primitives used by the shared controls. Native fields above
-    // remain available to existing Windows custom painting code.
+    // Ancestor clips in surface DIPs. A custom transform may rotate or scale the drawing.
+    RectF clipBounds = D2D1::InfiniteRect();
+    Surface *imageSurface = nullptr;
+    bool IntersectsClip(const RectF &r) const {
+        if (clipBounds.top == D2D1::InfiniteRect().top && clipBounds.left == D2D1::InfiniteRect().left)
+            return true;
+        const auto m = Save();
+        if (m._11 != 1 || m._22 != 1 || m._12 != 0 || m._21 != 0) return true;
+        return r.right + m._31 >= clipBounds.left && r.left + m._31 <= clipBounds.right &&
+               r.bottom + m._32 >= clipBounds.top && r.top + m._32 <= clipBounds.bottom;
+    }
+
     D2D1::Matrix3x2F Save() const { D2D1::Matrix3x2F m; rt->GetTransform(&m); return m; }
+    PointF Translation() const { const auto m = Save(); return Point(m._31, m._32); }
+    void PushOpacity(const RectF &bounds, float opacity) const {
+        rt->PushLayer(D2D1::LayerParameters(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                            D2D1::IdentityMatrix(), opacity), nullptr);
+    }
+    void PopOpacity() const { rt->PopLayer(); }
     void Restore(const D2D1_MATRIX_3X2_F &m) const { rt->SetTransform(m); }
     void Rotate(float degrees, float x, float y) const {
-        rt->SetTransform(D2D1::Matrix3x2F::Rotation(degrees, D2D1::Point2F(x, y)) *
-                         Save());
+        rt->SetTransform(D2D1::Matrix3x2F::Rotation(degrees, Point(x, y)) * Save());
     }
-    void Scale(float x, float y, float cx, float cy) const {
-        rt->SetTransform(D2D1::Matrix3x2F::Scale(x, y, D2D1::Point2F(cx, cy)) *
-                         Save());
+    void Clear(ColorF color) const { rt->Clear(color); }
+    void Scale(float sx, float sy, float x, float y) const {
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy, Point(x, y)) * Save());
     }
+#include "backend/windows_shapes.inc"
     void PushClip(const RectF &r) const { rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
     void PopClip() const { rt->PopAxisAlignedClip(); }
-    void FillEllipse(float x, float y, float rx, float ry, const ColorF &c) const {
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), Brush(c));
+    void FillEllipse(float x, float y, float rx, float ry, const ColorF &color) const {
+        rt->FillEllipse(D2D1::Ellipse(Point(x, y), rx, ry), Brush(color));
     }
     void StrokeEllipse(float x, float y, float rx, float ry, const ColorF &c, float w = 1) const {
-        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), Brush(c), w);
+        rt->DrawEllipse(D2D1::Ellipse(Point(x, y), rx, ry), Brush(c), w);
     }
-    void Arc(float x, float y, float r, float start, float sweep, const ColorF &c, float w) const {
-        if (sweep <= 0) return;
-        // Graphics owns one factory for the process; its stroke style has that lifetime.
-        static ID2D1StrokeStyle *round = nullptr;
-        ID2D1Factory *factory = nullptr;
+    void FillTriangle(PointF a, PointF b, PointF c, ColorF color) const {
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
         rt->GetFactory(&factory);
-        if (!factory) return;
-        if (!round) factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(
-            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-            D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
-        if (sweep >= 360) {
-            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), r, r), Brush(c), w, round);
-        } else {
-            ID2D1PathGeometry *path = nullptr;
-            ID2D1GeometrySink *sink = nullptr;
-            if (SUCCEEDED(factory->CreatePathGeometry(&path)) && path &&
-                SUCCEEDED(path->Open(&sink)) && sink) {
-                auto point = [&](float a) { a *= 3.14159265f / 180;
-                    return D2D1::Point2F(x + r * std::cos(a), y + r * std::sin(a)); };
-                sink->BeginFigure(point(start), D2D1_FIGURE_BEGIN_HOLLOW);
-                sink->AddArc(D2D1::ArcSegment(point(start + sweep), D2D1::SizeF(r, r), 0,
-                    D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                    sweep > 180 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-                sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                if (SUCCEEDED(sink->Close())) rt->DrawGeometry(path, Brush(c), w, round);
-            }
-            if (sink) sink->Release();
-            if (path) path->Release();
-        }
-        factory->Release();
+        if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
+        sink->BeginFigure(a, D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(b);
+        sink->AddLine(c);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (SUCCEEDED(sink->Close())) rt->FillGeometry(path.Get(), Brush(color));
     }
+    template<size_t N>
+    void FillLinearGradient(RectF r, PointF start, PointF end, const GradientStop (&stops)[N]) const {
+        D2D1_GRADIENT_STOP native[N];
+        for (size_t i = 0; i < N; ++i) native[i] = {stops[i].position, stops[i].color};
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
+        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(native, UINT32(N), &colors)) &&
+            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
+                                                    colors.Get(), &brush)))
+            rt->FillRectangle(r, brush.Get());
+    }
+    void DrawImageFit(Surface *owner, RectF box, const std::wstring &path,
+                      const std::shared_ptr<const ImagePixels> &pixels, unsigned maxW, unsigned maxH) const;
+    void DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const;
 
     ID2D1Brush *Brush(const D2D1_COLOR_F &c) const { br->SetColor(c); return br; }
 
@@ -520,15 +542,41 @@ struct Painter {
     // anything else shows as a corner that is not quite round where the stroke meets it.
     void StrokeRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c,
                      float width = 1.0f) const {
+        StrokeRound(r, radius, c, width, StrokePattern::Solid);
+    }
+    void StrokeRound(const RectF &r, float radius, const ColorF &c,
+                     float width, StrokePattern pattern) const {
         const D2D1_RECT_F in = { r.left + width / 2, r.top + width / 2,
                                  r.right - width / 2, r.bottom - width / 2 };
         const float rad = radius > width / 2 ? radius - width / 2 : 0.0f;
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(in, rad, rad), Brush(c), width);
+        const auto style = MakeStrokeStyle(pattern);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(in, rad, rad), Brush(c), width, style.Get());
     }
     void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F &c,
               float width = 1.0f) const {
-        rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), Brush(c), width);
+        Line(x0, y0, x1, y1, c, width, StrokePattern::Solid);
     }
+    void Line(float x0, float y0, float x1, float y1, const ColorF &c,
+              float width, StrokePattern pattern) const {
+        const auto style = MakeStrokeStyle(pattern);
+        rt->DrawLine(Point(x0, y0), Point(x1, y1), Brush(c), width, style.Get());
+    }
+
+private:
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> MakeStrokeStyle(StrokePattern pattern) const {
+        if (pattern == StrokePattern::Solid) return {};
+        const bool dotted = pattern == StrokePattern::Dot;
+        auto properties = D2D1::StrokeStyleProperties();
+        properties.dashStyle = dotted ? D2D1_DASH_STYLE_DOT : D2D1_DASH_STYLE_DASH;
+        properties.dashCap = dotted ? D2D1_CAP_STYLE_ROUND : D2D1_CAP_STYLE_FLAT;
+        Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+        rt->GetFactory(factory.GetAddressOf());
+        Microsoft::WRL::ComPtr<ID2D1StrokeStyle> style;
+        factory->CreateStrokeStyle(properties, nullptr, 0, style.GetAddressOf());
+        return style;
+    }
+
+public:
     // The shadow a surface over the page casts: a flyout, a dialog, a menu, a pane arriving.
     //
     // Fluent's is a blur, and there is no cheap real blur in Direct2D without an effect and a layer
@@ -665,7 +713,7 @@ struct Painter {
     // of layout fault to see in a screenshot.
     void Text(const std::wstring &s, const D2D1_RECT_F &r, IDWriteTextFormat *fmt,
               const D2D1_COLOR_F &c) const {
-        if (s.empty()) return;
+        if (s.empty() || !IntersectsClip(r)) return;
         rt->DrawText(s.c_str(), (UINT32)s.size(), fmt, r, Brush(c),
                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -752,6 +800,14 @@ struct Painter {
         return font->Measure(fmt, s);
     }
 
+    // Keep the leading text visible when even the unshifted title needs clipping.
+    void AlignTitle(RectF &box, TextAlign align, const std::wstring &title,
+                    IDWriteTextFormat *format, float iconSpace = 0) const {
+        if (align == TextAlign::Left) return;
+        const float slack = (std::max)(0.f, Width(box) - iconSpace - MeasureWidth(title,format));
+        box.left += align == TextAlign::Center ? slack * 0.5f : slack;
+    }
+
     // The same question for a glyph, which is what a control that centres an icon asks -- a
     // glyph does not fill its advance, so where it goes in its box is a measurement.
     float MeasureWidth(const Glyph &g, IDWriteTextFormat *fmt) const {
@@ -763,6 +819,7 @@ struct Painter {
 // ---------------------------------------------------------------- Layer
 
 struct Window;
+struct Button;
 struct App;
 // A control that floats over the page. Forward-declared for Widget::AsLayer(), and defined here,
 // after the painter it draws its dim with.
@@ -783,9 +840,9 @@ struct Layer;
 //
 //   - `modal` takes the input *under* it. The rectangle of a page-level layer is the page, so a
 //     click that is not on something the layer put there lands on the layer and stops there.
-//   - `lightDismiss` closes it when a click misses it or the window loses activation: both arrive
-//     through the `Dismiss()` every widget gets, and what "closed" *means* is the page's, given as
-//     `onDismiss`.
+//   - `lightDismiss` closes it when a click misses it. `dismissOnDeactivate` can set a separate
+//     policy for loss of window activation. An unset policy preserves the layer's existing
+//     `Dismiss()` behavior.
 //
 //     **It is off by default, and having it as a switch at all is the point.** A click that misses
 //     a flyout closing it is what a flyout is; a question that has to be answered -- *this file has
@@ -810,6 +867,12 @@ struct ImagePixels {
 // Requires COM on the calling thread. No window or graphics device is needed.
 inline std::shared_ptr<const ImagePixels> DecodeImage(
     const std::wstring &path, UINT maxW = 0, UINT maxH = 0);
+// The encoded bytes must remain valid and unchanged until this call returns.
+inline std::shared_ptr<const ImagePixels> DecodeImageFromMemory(
+    const void *data, std::size_t size, UINT maxW = 0, UINT maxH = 0);
+// Reads an RCDATA resource by numeric ID. A null module means the current EXE.
+inline std::shared_ptr<const ImagePixels> DecodeImageResource(
+    HMODULE module, UINT resourceId, UINT maxW = 0, UINT maxH = 0);
 
 // The window used to walk its *widgets* instead and ask each one `OnTimer(id)`, which required
 // any owner to be in that list: a scroll bar inside a drop-down is not, so its timers arrived
@@ -883,6 +946,22 @@ struct Surface {
     // `App::Add`, cleared by `App::Remove` and by the App's own destructor -- which is what makes the
     // order the two of them die in not matter. A surface with no app runs its own frames, see `Run`.
     App *app = nullptr;
+    const detail::LanguageRef &LanguageContext() const;
+    virtual const detail::LanguageRef &InheritedLanguage() const;
+    virtual void SyncLanguage() {}
+    virtual void OnLanguageChanged() {}
+    void SetLanguage(Language language) {
+        language_ = std::make_shared<Language>(std::move(language));
+        LanguageChanged();
+    }
+    void InheritLanguage() { language_.reset(); LanguageChanged(); }
+    // Hidden and minimized windows skip ArrangeTree. Their native captions still
+    // appear in task switchers and must follow the language immediately.
+    void LanguageChanged();
+private:
+    friend struct App;
+    detail::LanguageRef language_, notifiedLanguage_;
+public:
 
     // **The surface, which is this one's own half of the stack**, torn down in the reverse of the
     // order it is built in.
@@ -896,6 +975,9 @@ struct Surface {
     ID2D1Bitmap1 *Image(const std::wstring &path, UINT maxW);
     ID2D1Bitmap1 *Image(const std::wstring &path, UINT maxW, UINT maxH);
     ID2D1Bitmap1 *Image(const std::shared_ptr<const ImagePixels> &pixels);
+    // UI thread, after Create(). Initializes the drawing context if needed.
+    ID2D1Bitmap1 *PrepareImage(const std::wstring &path, UINT maxW = 0, UINT maxH = 0);
+    HRESULT LastImageResult() const { return lastImageResult; }
     void SetImageCacheLimit(std::size_t entries);
     void InvalidateImage(const std::wstring &path);
 
@@ -907,7 +989,9 @@ struct Surface {
     std::map<ImageKey, ImageEntry> images;
     std::size_t imageCacheLimit = 128;
     std::uint64_t imageCacheClock = 0;
+    std::uint64_t imageFrameStart = UINT64_MAX;
     void TrimImageCache(std::size_t limit);
+    HRESULT lastImageResult = S_OK;
     ID2D1Bitmap1 *CachedImage(ImageKey key);
     ID2D1Bitmap1 *iconBitmap = nullptr;
 
@@ -919,6 +1003,7 @@ struct Surface {
     // because an arrangement is one walk from the root -- a widget whose parent has not been arranged
     // has no rectangle whose subtree could be arranged on its own.
     bool layoutDirty = true;
+    bool scrollPending = false;
     bool layerCleanupPending = false;
 
     // **How many times this surface's device-tied resources have been thrown away.** A widget that keeps
@@ -938,6 +1023,19 @@ struct Surface {
     // True while the frame loop is the thing running, rather than GetMessage. Read by a page that needs
     // to know whether a value it was handed should animate or land when it lays itself out.
     bool animOn = false;
+    // Limit presentation only on consecutive frames driven by the same bounded animations.
+    bool fullPaint = true;
+    RectF *animationProbe = nullptr;
+    RectF previousAnimationBounds{};
+
+    RectF AnimationBounds() {
+        RectF region{};
+        if (!animOn || AnimationWanted() || localDrag || layerCleanupPending) return region;
+        animationProbe = &region;
+        const bool other = Animating();
+        animationProbe = nullptr;
+        return other ? RectF{} : region;
+    }
     bool alive = true;
 
     float scale() const { return dpi / 96.0f; }
@@ -966,7 +1064,7 @@ struct Surface {
     // all. A surface nobody can see wants none -- which is why an animation in a minimised window
     // costs nothing, and why scrolling a control out of the viewport stops the frames it was using.
     bool WantsFrame() const {
-        return Visible() && (layoutDirty || layerCleanupPending || Animating() || AnimationWanted());
+        return Visible() && (layoutDirty || scrollPending || layerCleanupPending || Animating() || AnimationWanted());
     }
 
     // ---- input ------------------------------------------------------------------------------------
@@ -976,11 +1074,58 @@ struct Surface {
     // with two behaviours to get wrong. What differs is only what a hand really differs in: a finger
     // has no hover, it has to stay put to be a click, and a second finger takes the first one's click
     // away. See `PressAt`, `MoveTo` and `ReleaseAt`.
+    InputSource LastInputSource() const { return lastInput_; }
+    InputSource LastPointerSource() const { return lastPointer_; }
+    bool UsingTouch() const { return lastPointer_ == InputSource::Touch; }
+    std::function<void(InputSource)> onInputSourceChanged;
+    void NoteInput(InputSource source) {
+        if (source == InputSource::Unknown || source == lastInput_) return;
+        if (source == InputSource::Mouse || source == InputSource::Touch || source == InputSource::Pen)
+            lastPointer_ = source;
+        lastInput_ = source;
+        Invalidate();
+        auto notify = onInputSourceChanged;
+        if (notify) notify(source);
+    }
+    InputSource lastInput_ = InputSource::Unknown, lastPointer_ = InputSource::Unknown;
     enum class Hand { Mouse, Finger, Pen };
     // **A gesture belongs to the hand that made it.** A mouse that moves while a finger is down must not
     // un-press what the finger pressed, nor drag what the finger is dragging -- and the two are usually
     // both on the machine, with the mouse resting somewhere else on the screen entirely.
     Hand capturing = Hand::Mouse;
+    MouseButton captureButton = MouseButton::None;
+    unsigned handledMouseButtons = 0;
+    struct DragSession {
+        LocalDrag source;
+        std::optional<OleDrag> ole;
+        DragPosition position;
+        std::unique_ptr<Overlay> overlay;
+        std::unique_ptr<Overlay> feedbackOverlay;
+        Widget *target = nullptr;
+        double started{};
+        bool finishing{};
+    };
+    std::shared_ptr<DragSession> localDrag;
+    UINT32 localDragPointer = 0;
+    Widget *lastClickWidget = nullptr;
+    std::uint64_t lastClickUid{};
+    PointF lastClickPoint{};
+    double lastClickTime{};
+    const DragPosition *DragState() const { return localDrag && !localDrag->ole ? &localDrag->position : nullptr; }
+    const LocalDrag *DragSource() const { return localDrag && !localDrag->ole ? &localDrag->source : nullptr; }
+    const Widget *DragTarget() const {
+        return localDrag && localDrag->position.target ? localDrag->target : nullptr;
+    }
+    RectF DrawnBox(const Widget *widget) const;
+    bool UpdateLocalDrag(float x, float y, bool allowStart);
+    std::optional<LocalDrop> ResolveLocalDrop(float x, float y);
+    void EndLocalDrag();
+    void DragRemoving(Widget *subtree);
+    bool DragWidgetAttached(const Widget *widget) const;
+    Widget *LiftedWidget() const;
+    bool PresentDragOverlay(DragSession &session, Widget *lifted, float opacity);
+    bool PresentDragFeedback(DragSession &session);
+
     Widget *capture = nullptr;    // the widget the pointer went down on
     Widget *focused = nullptr;
     // The IME's context for this window while it is put aside: zero when the focus is somewhere that can
@@ -1006,9 +1151,9 @@ struct Surface {
     // hand lifts -- so a page that scrolled cannot leave the rest of the same movement to the container
     // above it.
     Widget *panning = nullptr;
-    float panLastY = 0.0f;
+    float panLastX = 0.0f, panLastY = 0.0f;
     double panLastT = 0.0;
-    float panSpeedY = 0.0f;
+    float panSpeedX = 0.0f, panSpeedY = 0.0f;
 
     // ---- what the system's recognizer says --------------------------------------------------------
     // The recognizer for the hand that is down, or null. One per gesture rather than one per surface: a
@@ -1078,7 +1223,7 @@ struct Surface {
     // The last child that covers the point, depth first -- the reverse of the order it is painted in, so
     // whatever is drawn on top is whatever the click reaches.
     Widget *HitTest(float x, float y);
-    Widget *HitTestIn(Widget *w, float x, float y, bool for_hover = false);
+    Widget *HitTestIn(Widget *w, float x, float y, bool for_hover = false, const Widget *skip = nullptr);
     Widget *HoverTarget(float x, float y) {
         if (capture) return capture;
         return content && !LeavingLayer() ? HitTestIn(content.get(), x, y, true) : nullptr;
@@ -1098,16 +1243,17 @@ struct Surface {
     RECT ScreenBox(const Widget *w, const D2D1_RECT_F &local) const;
     D2D1_POINT_2F LocalPoint(const Widget *w, float x, float y) const {
         const D2D1_POINT_2F o = OriginOf(w);
-        return D2D1::Point2F(x - o.x, y - o.y);
+        const PointF offset = w && w->parent ? w->parent->ChildVisualOffset(*w) : PointF{};
+        return D2D1::Point2F(x - o.x - offset.x, y - o.y - offset.y);
     }
 
     // ---- the pointer, and what it does ------------------------------------------------------------
     // The whole input path, shared: a press finds the control under it and remembers it, a move drives
     // whatever that control is doing, a release decides whether it was a click. A menu needs all three,
     // so none of it is a window's business in particular.
-    void PressAt(float x, float y, Hand hand);
+    bool PressAt(float x, float y, Hand hand, MouseButton button = MouseButton::Left);
     bool MoveTo(float x, float y, Hand hand, bool contact);
-    void ReleaseAt(Hand hand);
+    void ReleaseAt(Hand hand, MouseButton button = MouseButton::Left);
     Widget *PanTargetFor(Widget *w);
     // One widget is hovered and every other one is not. A walk rather than a loop over a list, and the
     // point of doing it from the frame rather than from a mouse message is that the widget which is *not*
@@ -1186,12 +1332,14 @@ struct Surface {
     bool SendMove(Widget *w, float x, float y, Widget *over);
     // Everything puts away what it is showing -- an open list, a peeked pane. A walk rather than a
     // broadcast to a list, and a broadcast because a control cannot see a click it did not get.
-    void DismissIn(Widget *w);
+    enum class DismissReason { General, WindowDeactivated };
+    void DismissIn(Widget *w, DismissReason reason = DismissReason::General);
 
     // The keyboard focus, and the one thing a surface cannot answer for itself: what the automation tree
     // is told about it. `Window` overrides `FocusMoved` to raise the focus event; a surface that
     // publishes no automation tree has nothing to say and does not override it.
     void SetFocusTo(Widget *w);
+    void SyncInputFocus();
     // Give the IME to the focused control, or take it away from one that cannot be typed into: "can this
     // be typed into" is `AccessibleWritable`, which is the same question a client asks. See `SetFocusTo`.
     void ParkIme(bool park);
@@ -1288,13 +1436,17 @@ struct Surface {
     // **What a client is told this surface *is*.** A window has a title; a menu has none, and what names it is the
     // rows it holds -- which the panel inside it answers for, one item at a time.
     virtual const wchar_t *Title() const { return L""; }
+    virtual const wchar_t *DisplayTitle() const { return Title(); }
 
     // Mark the whole surface for a repaint. The frame loop paints outside `WM_PAINT` while something is
     // moving, so a request for a frame is not a request to Windows for one -- see `Frame`. And while it
     // *is* animating, invalidating as well buys nothing and costs a frame: the region it sets is handed
     // back by the next PeekMessage as a WM_PAINT, which draws the surface a second time in the same
     // frame, from the state before the tick. See `Paint` and the WM_PAINT case.
-    void Invalidate() { if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE); }
+    void Invalidate() {
+        fullPaint = true;
+        if (hwnd && !animOn) InvalidateRect(hwnd, nullptr, FALSE);
+    }
 
     // ---- the tree -----------------------------------------------------------------------------------
     //
@@ -1309,24 +1461,15 @@ struct Surface {
     // subclass's answer and the walk is the same walk -- one arrangement, from the root down, with the
     // walk itself in `ArrangeSubtree`.
     virtual D2D1_RECT_F RootBox() const { return { 0.0f, 0.0f, ClientW(), ClientH() }; }
+    // Client space above the content overlays, for a surface whose root also draws the caption.
+    virtual float PopupTopInset() const { return 0.0f; }
+    void ArrangeRoot(RectF box);
+    void AdvanceFrame(float dt);
     void ArrangeTree() {
+        fullPaint = true;
         layoutDirty = false;
-        if (!content) return;
-        const D2D1_RECT_F box = RootBox();
-        // **A surface that changed size is not a layout change worth animating.** The border is under
-        // the pointer, every frame of the drag is the new size, and a tree gliding toward a box that
-        // keeps moving trails it by however fast the pointer is going. So the arrangement that follows a
-        // resize *places* what it arranged, and every other arrangement glides as usual.
-        const bool resized = !SameRect(box, content->rect);
-        content->rect = box;
-        // Placed, and drawn where it is, every time. The root is not a child of any layout, so nothing
-        // glides it -- and a drawn rectangle left behind by the old size would say "something is
-        // moving" for the rest of the surface's life, with the frame loop turning frames for a tree that
-        // is standing still.
-        content->drawn = content->rect;
-        content->placed = true;
-        micula::ArrangeSubtree(content.get(), fonts);
-        if (resized) micula::PlaceSubtree(content.get());
+        SyncLanguage();
+        if (content) ArrangeRoot(RootBox());
     }
 
     // ---- a frame ----------------------------------------------------------------------------------
@@ -1342,28 +1485,7 @@ struct Surface {
         float dt = (float)((double)(now.QuadPart - qpcLast.QuadPart) /
                            (double)qpcFreq.QuadPart);
         qpcLast = now;
-        // Clamped only at the top, and generously: a frame that took 100 ms is a frame
-        // the machine really did take that long over, and the animation should be 100 ms
-        // further along rather than pretending otherwise. What must not happen is a
-        // whole animation in one step after the surface was behind a modal dialog.
-        if (dt < 0.0f) dt = 0.0f;
-        if (dt > 0.1f) dt = 0.1f;
-        // Arrange first, because everything after this reads rectangles: this is where a change made
-        // by the message just handled becomes geometry, and the tick below is what glides the tree
-        // toward it. Nothing else arranges -- a child added, a layout replaced and a widget hidden
-        // all set the one flag, and it is cleared here.
-        if (layoutDirty) ArrangeTree();
-        // Then hover, from where the cursor is rather than from the last mouse message: a
-        // rearrangement can have moved something under a pointer that has not moved at all.
-        RefreshHover();
-        Tick(dt);
-        // And the page's own frame, which is a hook rather than part of `Tick`: a control's animation
-        // is the tree's business and a page's is the page's.
-        OnTick(dt);
-        // A layer that has finished leaving is dropped here rather than from inside its own Tick:
-        // the callback that told the page has long returned, the tick loop above is done walking the
-        // list, and nothing is left that can be looking at it.
-        DropGoneLayers();
+        AdvanceFrame(dt);
     }
 
     // Everything the surface animates on its own account: every control's pointer states, and a fling
@@ -1377,6 +1499,8 @@ struct Surface {
     virtual bool Animating() const {
         // A fling keeps the loop turning on its own account: the recognizer has nothing left to say
         // until somebody asks it again, and the page is still moving until it does.
+        if (localDrag && (localDrag->position.phase == DragPhase::Dragging ||
+            (capturing == Hand::Finger && localDrag->source.touch == TouchDrag::Hold))) return true;
         if (gesture && !finger) return true;
         return content && content->Animating();
     }
@@ -1389,6 +1513,27 @@ struct Surface {
     virtual void OnTick(float /*dt*/) {}
 
     virtual void Tick(float dt) {
+        if (localDrag) {
+            UpdateLocalDrag(pointerX, pointerY, capturing == Hand::Finger);
+            if (localDrag && localDrag->position.phase == DragPhase::Dragging && localDrag->source.autoScroll) {
+                const auto cfg = *localDrag->source.autoScroll;
+                for (Widget *v = localDrag->source.visual; v; v = v->parent) {
+                    if (!v->Pans()) continue;
+                    auto box = DrawnBox(v);
+                    auto clip = v->VisibleArea();
+                    auto origin = OriginOf(v);
+                    box.top = (std::max)(box.top, clip.top + origin.y);
+                    box.bottom = (std::min)(box.bottom, clip.bottom + origin.y);
+                    const float edge = (std::min)(cfg.edge, Height(box) * 0.5f);
+                    if (edge <= 0 || !localDrag->position.target || !localDrag->position.target->accepted) break;
+                    const float up = pointerY - box.top, down = box.bottom - pointerY;
+                    const float speed = cfg.Speed((std::min)(up, down), edge);
+                    if (speed > 0 && v->DragScroll((up < down ? -speed : speed) * dt))
+                        layoutDirty = true;
+                    break;
+                }
+            }
+        }
         if (content) content->Tick(dt);
         // **And this is what carries a fling.** The hand is gone, so no message is coming to hand the
         // recognizer a frame -- and it has nothing to say until it is given one. The last frame goes
@@ -1414,6 +1559,7 @@ struct Surface {
     virtual D2D1_COLOR_F Backdrop() const { return D2D1::ColorF(0, 0, 0, 0); }
     virtual void BeforeDraw() {}
     virtual void PaintFurniture(const Painter &) {}
+    virtual void OnRenderFailure(const char *, HRESULT) {}
     virtual void Paint();
 
     // A surface's own two. The surface itself is built by whoever shows it -- `Window::Create` for a
@@ -1463,7 +1609,28 @@ struct Surface {
 
 // ---------------------------------------------------------------- Window
 
+enum class CaptionButtonRole { Minimize, Maximize, Close, Custom };
+enum class CaptionButtonSize { FollowWindow, Standard, Compact };
+
+struct CaptionButton {
+    CaptionButtonRole role = CaptionButtonRole::Custom;
+    bool visible = true;
+    Glyph icon;  // Empty uses the role's default icon.
+    std::function<void()> onClick;  // Empty uses the role's default action.
+    bool checked = false;  // Set by the application for a toggle that is on.
+    CaptionButtonSize size = CaptionButtonSize::FollowWindow;
+    float gapAfter = 0.0f;  // DIPs between this button and the next visible button.
+};
+
+namespace detail { class WindowDropTarget; }
+
 struct Window : Surface {
+    HRESULT EnableDropTarget(bool enable = true);
+private:
+    friend class detail::WindowDropTarget;
+    Microsoft::WRL::ComPtr<IDropTarget> dropTarget;
+    bool oleDragOver = false;
+public:
     // False on Windows 11 before 22H2, and on anything that refuses the attribute.
     // The page paints an opaque background instead of letting the material through.
     bool micaActive = false;
@@ -1494,6 +1661,10 @@ public:
     // (SetWindowPos with SWP_SHOWWINDOW | SWP_NOACTIVATE). SW_SHOW activates, and the
     // window that had the foreground loses it even when the activation is refused.
     int showCommand = SW_SHOW;
+    // Offscreen renderers can drive caption transitions with Tick(). Hidden windows
+    // still request no frames from App, and reduced motion still takes precedence.
+    bool animateCaptionWhenHidden = false;
+    bool AnimateCaption() const { return Animations() && (animateCaptionWhenHidden || Visible()); }
     // How much of the window is not client area, in pixels: the resize border on the
     // left, right and bottom. Read from the window rather than computed, because the
     // caption is client area here and no system metric describes that frame.
@@ -1512,13 +1683,48 @@ public:
         frameExtra = { (wr.right - wr.left) - cr.right, (wr.bottom - wr.top) - cr.bottom };
     }
 
-    // The caption we draw. `hot` and `down` are 0/1/2 for minimise, maximise, close.
     HICON         appIcon = nullptr;
+    static std::vector<CaptionButton> DefaultCaptionButtons() {
+        return {
+            { CaptionButtonRole::Minimize, true, {}, {} },
+            { CaptionButtonRole::Maximize, true, {}, {} },
+            { CaptionButtonRole::Close, true, {}, {} },
+        };
+    }
+    const std::vector<CaptionButton> &CaptionButtons() const { return *captionButtons; }
+    void SetCaptionButtons(std::vector<CaptionButton> buttons);
+    bool CompactCaptionButtons() const { return compactCaptionButtons; }
+    void SetCompactCaptionButtons(bool compact);
+
+private:
+    std::shared_ptr<const std::vector<CaptionButton>> captionButtons =
+        std::make_shared<const std::vector<CaptionButton>>(DefaultCaptionButtons());
+    struct CaptionButtonMotion {
+        float hover = 0.0f;
+        float checked = 0.0f;
+    };
+    std::vector<CaptionButtonMotion> captionMotion =
+        std::vector<CaptionButtonMotion>(captionButtons->size());
+    bool compactCaptionButtons = false;
+    motion::Track captionWidth{kCaptionBtnW};
     int  captionHot = -1;
     int  captionDown = -1;
-    // The three buttons' hover fades. Windows' own caption tints under the pointer
-    // rather than switching, and the close button is the one people notice.
-    float captionT[3] = { 0.0f, 0.0f, 0.0f };
+    float CaptionButtonsLeft() const;
+    float CaptionButtonWidth(const CaptionButton &button) const;
+    static float CaptionButtonGap(const CaptionButton &button) {
+        const float gap = button.gapAfter;
+        return std::isfinite(gap) && gap > 0.0f ? gap : 0.0f;
+    }
+    D2D1_RECT_F CaptionButtonRect(const CaptionButton &button, float &left) const;
+    static float CaptionChecked(const CaptionButton &button) {
+        return button.visible && button.checked && button.role != CaptionButtonRole::Close ? 1.0f : 0.0f;
+    }
+    void SetCaptionHot(int index);
+    void TrackCaptionHover(int index);
+    void CancelCaptionPress();
+    void ClickCaptionButton(int index);
+
+public:
     bool active = true;
     // What the controls ask: `Surface::Active`. Nothing else in this header answers it, so a window that
     // forgets to say would leave every field in it looking focused.
@@ -1537,7 +1743,27 @@ public:
 
     // --- to implement -----------------------------------------------------------
     virtual const wchar_t *ClassName() const = 0;
-    const wchar_t *Title() const override = 0;
+    // Existing windows may still supply a fixed Title(). A binding takes precedence
+    // for native, painted and accessible titles alike.
+    const wchar_t *Title() const override { return L""; }
+    void SetTitle(micula::Text title) {
+        boundTitle_ = std::make_unique<detail::ControlText>(std::move(title));
+        LanguageChanged();
+    }
+    const wchar_t *DisplayTitle() const override {
+        return boundTitle_ ? boundTitle_->Get(LanguageContext()).c_str() : Title();
+    }
+    void SyncLanguage() override {
+        if (!hwnd || !boundTitle_) return;
+        const auto &title = boundTitle_->Get(LanguageContext());
+        if (nativeTitle_ == title) return;
+        nativeTitle_ = title;
+        SetWindowTextW(hwnd, nativeTitle_->c_str());
+    }
+private:
+    std::unique_ptr<detail::ControlText> boundTitle_;
+    std::optional<std::wstring> nativeTitle_;
+public:
     // The page no longer has a `Layout()` to override: what places a page's controls is the layout
     // of the widget they were added to (see docs/layout.md). `PaintPage` is gone the same way --
     // what a page used to draw there is widgets now, a `Heading` and a `Card` among them.
@@ -1598,7 +1824,17 @@ public:
         int expanded = -1;
         bool hasScroll = false;
         float scroll = 0.0f;        // 0 to 100, which is what a client is told in
-        std::vector<char> chosen;    // one per item, and whether it is the chosen one
+        int focusKey = -1, version = 0;
+        std::vector<int> selection;
+        bool reused = false;
+        Widget::HierarchySnapshot hierarchy;
+        struct Edit {
+            int index, toggle;
+            size_t name;
+        };
+        std::vector<Edit> edits;
+        bool hierarchical = false, virtualSource = false;
+        std::vector<std::pair<int,bool>> toggles;
         // **And the shape of the tree, which is the half a property cannot carry.** Who this is a
         // child of, which children it has and in what order, and how many item elements it says it is
         // made of -- enough to tell a client that what it is holding is still there, and to say which
@@ -1619,23 +1855,42 @@ public:
     friend struct UiaElement;
     int uidNext = 0;
 
-    // The three caption buttons' own fades, on top of everything the surface counts. Distinct from
-    // AnimationWanted(), which is the page's own answer -- the frame loop runs while any of the three
-    // says so, and none of them knows about the others. See `Surface::Animating`.
     bool Animating() const override {
-        for (int i = 0; i < 3; i++)
-            if (captionT[i] != (captionHot == i ? 1.0f : 0.0f)) return true;
+        if (captionWidth.Moving() || captionHeight_.Moving()) return true;
+        for (int i = 0; i < static_cast<int>(captionMotion.size()); i++) {
+            if (captionMotion[i].hover != (captionHot == i ? 1.0f : 0.0f) ||
+                captionMotion[i].checked != CaptionChecked(CaptionButtons()[i])) return true;
+        }
         return Surface::Animating();
     }
     void Tick(float dt) override {
-        for (int i = 0; i < 3; i++)
-            motion::Ramp(&captionT[i], captionHot == i ? 1.0f : 0.0f, dt, motion::kFaster);
+        if (captionWidth.Moving() || captionHeight_.Moving()) {
+            const bool movingHeight = captionHeight_.Moving();
+            captionWidth.Step(dt, motion::kFaster, motion::Decel);
+            captionHeight_.Step(dt, motion::kFaster, motion::Decel);
+            // The frame's regular layout pass precedes Tick. Move hit targets with this frame.
+            if (movingHeight || captionBody_) {
+                ArrangeTree();
+                RefreshHover();
+            }
+            POINT pt;
+            int button = -1;
+            if (GetCursorPos(&pt) && (GetCapture() == hwnd || WindowFromPoint(pt) == hwnd))
+                CaptionHitTest(pt, &button);
+            if (captionDown >= 0) SetCaptionHot(button);
+            else TrackCaptionHover(button);
+        }
+        for (int i = 0; i < static_cast<int>(captionMotion.size()); i++) {
+            motion::Ramp(&captionMotion[i].hover, captionHot == i ? 1.0f : 0.0f, dt, motion::kFaster);
+            motion::Ramp(&captionMotion[i].checked, CaptionChecked(CaptionButtons()[i]), dt, motion::kFaster);
+        }
         Surface::Tick(dt);
     }
 
     // The root widget, made on first use. A page adds to the window, so this is what it is adding
     // to; `Add` here is the same call it has always been.
     View *EnsureContent() {
+        if (captionBody_) return captionBody_;
         if (!content) {
             content.reset(new View());
             content->host = this;
@@ -1669,8 +1924,128 @@ public:
     // closure running to protect. See `Surface::retired`.
 
     // --- internals --------------------------------------------------------------
-    // Where a window's tree starts: under the caption the window draws for itself. See `RootBox`.
-    D2D1_RECT_F RootBox() const override { return { 0.0f, kCaptionH, ClientW(), ClientH() }; }
+    float CaptionHeight() const { return Animations() ? captionHeight_.value : captionHeight_.to; }
+    // Match the space above and below the icon, even for a text-only title.
+    float CaptionPadding() const {
+        return captionPadding_ < 0 ? (CaptionHeight() - kCaptionIconSize) * 0.5f : captionPadding_;
+    }
+    void SetCaptionPadding(float left = -1.f) {
+        if (!std::isfinite(left)) return;
+        captionPadding_ = left;
+        layoutDirty = true;
+        Invalidate();
+    }
+    TextAlign CaptionTitleAlign() const { return captionTitleAlign_; }
+    void SetCaptionTitleAlign(TextAlign align) {
+        captionTitleAlign_ = align;
+        Invalidate();
+    }
+    void SetCaptionHeight(float height) {
+        if (!std::isfinite(height)) return;
+        height = (std::max)(kCaptionH, height);
+        if (AnimateCaption()) captionHeight_.To(height);
+        else {
+            captionHeight_.Set(height);
+            layoutDirty = true;
+        }
+        Invalidate();
+    }
+    // Owns the supplied widget. The original page keeps its layout, children and local origin.
+    void SetCaptionContent(Widget *widget, float left = 0, float dragSpace = 32);
+    // The leading slot is independent of the title and the main caption widget.
+    // SetBackButton is defined in button.h. Both setters own and replace this slot.
+    void SetCaptionLeading(Widget *widget, float width = 36.f, float height = 28.f);
+    Widget *CaptionLeading() const { return CaptionChild(leadingUid_); }
+    Button *SetBackButton(std::function<void()> back);
+    void SetBackButtonEnabled(bool enabled) { SetLeadingState(false,enabled); }
+    void SetBackButtonVisible(bool visible) { SetLeadingState(true,visible); }
+    // Keep the window title alongside caption content. A long title yields
+    // space to the controls at the right when the window becomes narrow.
+    void SetCaptionTitleVisible(bool visible) {
+        keepCaptionTitle_ = visible;
+        layoutDirty = true;
+        Invalidate();
+    }
+    float CaptionTitleEnd(float textLeft) const {
+        return textLeft + std::ceil(fonts.Measure(fonts.caption, DisplayTitle())) + 8.f;
+    }
+    float CaptionContentLeft() const {
+        if (captionBelow_) return captionLeft_;
+        const float start = (std::max)(captionLeft_,LeadingEnd());
+        if (!keepCaptionTitle_) return start;
+        const float limit = (std::max)(0.f, CaptionButtonsLeft() - captionDragSpace_ - 96.f);
+        return (std::max)(start, (std::min)(limit,CaptionTitleEnd(TitleTextLeft(appIcon != nullptr))));
+    }
+    // A separate row keeps the ordinary title and uses the full client width.
+    // The host layout reserves that row above its page, leaving the pane independent.
+    void SetCaptionContentBelow(bool below) {
+        if (captionBelow_ == below) return;
+        captionBelow_ = below;
+        layoutDirty = true;
+        Invalidate();
+    }
+    bool CaptionContentBelow() const { return captionBelow_; }
+    Widget *CaptionContent() const { return CaptionChild(captionUid_); }
+    D2D1_RECT_F RootBox() const override {
+        return { 0.0f, captionBody_ ? 0.f : CaptionHeight(), ClientW(), ClientH() };
+    }
+    float PopupTopInset() const override { return (std::max)(0.0f, CaptionHeight() - RootBox().top); }
+private:
+    View *captionBody_ = nullptr;
+    void EnsureCaptionFrame();
+    Widget *CaptionChild(int uid) const {
+        if (uid && content)
+            for (const auto &child : content->children)
+                if (child->uid == uid) return child.get();
+        return nullptr;
+    }
+    int leadingUid_ = 0;
+    float leadingWidth_ = 0, leadingHeight_ = 0;
+    static constexpr float kLeadingInset = 6.f;
+    float LeadingEnd() const {
+        auto *item = CaptionLeading();
+        return item && item->visible ? leadingWidth_ + 2*kLeadingInset : 0.f;
+    }
+    void SetLeadingState(bool visibility, bool value);
+    int captionUid_ = 0;
+    bool captionBelow_ = false;
+    bool keepCaptionTitle_ = false;
+    motion::Track captionHeight_{kCaptionH};
+    TextAlign captionTitleAlign_ = TextAlign::Left;
+    static constexpr float kCaptionIconSize = 16.f;
+    float captionPadding_ = -1.f;
+    float TitleTextLeft(bool icon) const {
+        return (std::max)(CaptionPadding(),LeadingEnd()) + (icon ? kCaptionIconSize + 8.f : 0.f);
+    }
+    float captionLeft_ = 0, captionDragSpace_ = 32;
+    struct CaptionLayout : Layout {
+        Window &win;
+        explicit CaptionLayout(Window &window) : win(window) {}
+        void Arrange(const Room &room, const RectF &box) override {
+            const float bottom = win.CaptionHeight();
+            auto *body = win.captionBody_;
+            body->drawn = body->rect = { 0, bottom, box.right, (std::max)(bottom, box.bottom) };
+            if (auto *item = win.CaptionLeading()) {
+                const float width = std::clamp(win.CaptionButtonsLeft()-kLeadingInset,0.f,win.leadingWidth_);
+                const float height = (std::min)(bottom,win.leadingHeight_);
+                item->drawn = item->rect = Rect(kLeadingInset,(bottom-height)*0.5f,width,height);
+            }
+            if (auto *bar = win.CaptionContent()) {
+                const float left = win.CaptionContentLeft();
+                const bool below = win.captionBelow_;
+                const float right = (std::max)(left, below ? box.right :
+                                                win.CaptionButtonsLeft() - win.captionDragSpace_);
+                Room offer = room;
+                offer.width = right - left;
+                offer.height = below ? (std::max)(0.f,box.bottom-bottom) : bottom;
+                const auto h = bar->Measure(offer).h;
+                const float height = std::clamp(h.how == Sizing::Fill ? bottom : h.size,0.f,offer.height);
+                const float top = below ? bottom : bottom-height;
+                bar->drawn = bar->rect = { left, top, right, top+height };
+            }
+        }
+    };
+public:
     // A window's half of `Surface::Paint`: the material the surface clears to, what a client is told
     // about the tree, and the caption over it.
     D2D1_COLOR_F Backdrop() const override {
@@ -1701,7 +2076,7 @@ public:
     void PaintGuides(const Painter &p, Widget *w, float ox, float oy) {
         if (!w->visible) return;
         p.rt->SetTransform(D2D1::Matrix3x2F::Translation(ox, oy));
-        const D2D1_RECT_F where = w->placed ? w->drawn : w->rect;
+        const D2D1_RECT_F where = w->VisualBounds();
         p.StrokeRound(where, 0.0f, Rgb(0xFF3B30, 0.85f));
         if (w->placed && !SameRect(w->drawn, w->rect))
             p.StrokeRound(w->rect, 0.0f, Rgb(0xBF5AF2, 0.85f));
@@ -1716,7 +2091,7 @@ public:
     }
 #endif
     void EnsureIconBitmap();
-    LRESULT CaptionHitTest(POINT screen) const;
+    LRESULT CaptionHitTest(POINT screen, int *button = nullptr) const;
     // The pointer moved: the widget under it hears about it, and so does any widget whose watched
     // region outside itself contains it (see Widget::ExternalRegion). Returns true when something
     // under the pointer wants a repaint per move.
@@ -1871,8 +2246,11 @@ inline bool Surface::CreateDevice() {
 inline bool Surface::CreateSizedResources() {
     if (!swap || !dc) return false;
     IDXGISurface *surface = nullptr;
-    if (FAILED(swap->GetBuffer(0, __uuidof(IDXGISurface), (void **)&surface)) || !surface)
+    const auto buffer = swap->GetBuffer(0, __uuidof(IDXGISurface), (void **)&surface);
+    if (FAILED(buffer) || !surface) {
+        OnRenderFailure("GetBuffer", FAILED(buffer) ? buffer : E_POINTER);
         return false;
+    }
     // The DPI goes on the bitmap, so every coordinate a page or a control uses is a DIP
     // and the scale factor is applied once, by Direct2D, rather than being multiplied
     // into forty rectangles by hand.
@@ -1882,13 +2260,18 @@ inline bool Surface::CreateSizedResources() {
         (float)dpi, (float)dpi);
     const HRESULT hr = dc->CreateBitmapFromDxgiSurface(surface, &props, &target);
     surface->Release();
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        OnRenderFailure("CreateBitmapFromDxgiSurface", hr);
+        return false;
+    }
     dc->SetTarget(target);
     dc->SetDpi((float)dpi, (float)dpi);
     return true;
 }
 
 inline void Surface::ReleaseSizedResources() {
+    fullPaint = true;
+    previousAnimationBounds = {};
     if (dc) dc->SetTarget(nullptr);
     if (target) { target->Release(); target = nullptr; }
 }
@@ -1900,8 +2283,9 @@ inline void Surface::Resize() {
     RECT rc; GetClientRect(hwnd, &rc);
     if (rc.right <= 0 || rc.bottom <= 0) return;
     ReleaseSizedResources();
-    swap->ResizeBuffers(0, (UINT)rc.right, (UINT)rc.bottom, DXGI_FORMAT_UNKNOWN, 0);
-    CreateSizedResources();
+    const auto hr = swap->ResizeBuffers(0, (UINT)rc.right, (UINT)rc.bottom, DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr)) OnRenderFailure("ResizeBuffers", hr);
+    if (!CreateSizedResources()) ReleaseDevice();
 }
 
 inline void Surface::ReleaseImages() {
@@ -1912,6 +2296,10 @@ inline void Surface::ReleaseDevice() {
     // Before anything is released: whatever is holding a device resource has to see the new number and
     // the next frame rebuild what it needs. See the field's own note.
     deviceGen++;
+    if (localDrag) {
+        localDrag->overlay.reset();
+        localDrag->feedbackOverlay.reset();
+    }
     ReleaseSizedResources();
     ReleaseImages();
     if (iconBitmap) { iconBitmap->Release(); iconBitmap = nullptr; }
@@ -1931,9 +2319,35 @@ inline void Surface::ReleaseDevice() {
 // `ox, oy` is where the space `w->rect` is measured in sits on the target, which is the accumulated
 // offsets of the widget's ancestors. Everything below is called under that translation, which is what
 // lets a control go on drawing at `rect` regardless of where the subtree it is in has ended up.
-inline void PaintTree(const Painter &p, Widget *w, float ox, float oy) {
-    if (!w->visible) return;
-    const D2D1_RECT_F where = w->placed ? w->drawn : w->rect;
+#include "backend/child_geometry.inc"
+
+inline ID2D1PathGeometry *ChildRegionMask(const Painter &p, const std::vector<RectF> &regions) {
+    ID2D1Factory *factory = nullptr;
+    p.rt->GetFactory(&factory);
+    ID2D1PathGeometry *path = nullptr;
+    if (!factory) return nullptr;
+    factory->CreatePathGeometry(&path);
+    factory->Release();
+    if (!path) return nullptr;
+    ID2D1GeometrySink *sink = nullptr;
+    if (FAILED(path->Open(&sink))) { path->Release(); return nullptr; }
+    for (const auto &r : regions) {
+        sink->BeginFigure(Point(r.left, r.top), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(Point(r.right, r.top));
+        sink->AddLine(Point(r.right, r.bottom));
+        sink->AddLine(Point(r.left, r.bottom));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+    const auto result = sink->Close();
+    sink->Release();
+    if (FAILED(result)) { path->Release(); return nullptr; }
+    return path;
+}
+
+inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
+                      bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
+    if ((!w->visible && !paintHiddenRoot) || w == skip) return;
+    const D2D1_RECT_F where = w->VisualBounds();
     // A widget that is not where it was arranged is drawn where it is: the difference between the two
     // goes on as a translation for this widget alone.
     const float mx = where.left - w->rect.left, my = where.top - w->rect.top;
@@ -1945,7 +2359,7 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy) {
     // `NavigationView::transition`. Nothing is pushed at 1, which is every widget for all but a few
     // frames.
     Layer *layer = w->AsLayer();
-    const float op = w->opacity * (layer ? layer->Arrival() : 1.0f);
+    const float op = rootOpacity * w->PaintOpacity() * (layer ? layer->Arrival() : 1.0f);
     const bool fading = op < 1.0f;
     if (fading) {
         p.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
@@ -1969,6 +2383,19 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy) {
     // sliding list drawn past the panel's edge, and the row at the other edge cut off. See
     // Widget::Clips.
     const bool clips = w->Clips();
+    if (clips) {
+        const auto box = w->ClipBox();
+        auto &clip = p.clipBounds;
+        clip.left = (std::max)(clip.left, box.left + ox + mx);
+        clip.top = (std::max)(clip.top, box.top + oy + my);
+        clip.right = (std::min)(clip.right, box.right + ox + mx);
+        clip.bottom = (std::min)(clip.bottom, box.bottom + oy + my);
+        if (clip.right <= clip.left || clip.bottom <= clip.top) {
+            if (fading) p.rt->PopLayer();
+            p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            return;
+        }
+    }
     ID2D1PathGeometry *mask = nullptr;
     if (clips) {
         const Corners radii = w->ClipCorners();
@@ -1981,7 +2408,41 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy) {
             p.rt->PushAxisAlignedClip(w->ClipBox(), D2D1_ANTIALIAS_MODE_ALIASED);
     }
     const float cx = ox + where.left, cy = oy + where.top;
-    for (const auto &child : w->children) PaintTree(p, child.get(), cx, cy);
+    Widget *front = w->FrontChild();
+    for (const auto &child : w->children) {
+        if (child.get() == front || child.get() == skip) continue;
+        const RectF bounds = ChildRevealBox(*w, *child);
+        if (Width(bounds) <= 0 || Height(bounds) <= 0) {
+            if (w->layout && w->layout->IsEnteringChild(*child)) continue;
+        }
+        std::vector<RectF> regions;
+        bool covered = !SameRect(bounds, ChildPaintBox(*child));
+        if (covered) regions.push_back(bounds);
+        if (child->visible) VisitOccludingSiblings(*w, *child, [&](const RectF &sibling) {
+            if (sibling.right <= bounds.left || sibling.left >= bounds.right ||
+                sibling.bottom <= bounds.top || sibling.top >= bounds.bottom) return;
+            if (!covered) { regions.push_back(bounds); covered = true; }
+            SubtractChildRect(regions, sibling);
+        });
+        if (!covered) { PaintTree(p, child.get(), cx, cy, skip); continue; }
+        if (regions.empty()) continue;
+
+        // The mask clips the whole child subtree, while the parent's background stays visible
+        // underneath the sibling that owns the intersection.
+        p.rt->SetTransform(D2D1::Matrix3x2F::Translation(cx, cy));
+        if (regions.size() == 1) {
+            p.PushClip(regions.front());
+            PaintTree(p, child.get(), cx, cy, skip);
+            p.PopClip();
+        } else if (auto *region = ChildRegionMask(p, regions)) {
+            p.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), region,
+                D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix()), nullptr);
+            PaintTree(p, child.get(), cx, cy, skip);
+            p.rt->PopLayer();
+            region->Release();
+        } else PaintTree(p, child.get(), cx, cy, skip);
+    }
+    if (front) PaintTree(p, front, cx, cy, skip);
     if (clips) {
         if (mask) { p.rt->PopLayer(); mask->Release(); }
         else p.rt->PopAxisAlignedClip();
@@ -1990,12 +2451,119 @@ inline void PaintTree(const Painter &p, Widget *w, float ox, float oy) {
     p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
 }
 
+namespace detail {
+
+inline RECT DragPreviewPixels(const DragPosition &at, POINT sourceOrigin, float sourceScale, UINT overlayDpi) {
+    const float overlayScale = overlayDpi / 96.0f;
+    const LONG left = sourceOrigin.x + std::lround(at.previewAnchor.x * sourceScale +
+        (at.preview.left - at.previewAnchor.x) * overlayScale);
+    const LONG top = sourceOrigin.y + std::lround(at.previewAnchor.y * sourceScale +
+        (at.preview.top - at.previewAnchor.y) * overlayScale);
+    return {left, top, left + static_cast<LONG>(std::ceil(Width(at.preview) * overlayScale)),
+                       top + static_cast<LONG>(std::ceil(Height(at.preview) * overlayScale))};
+}
+
+inline void PaintDragPreview(const Painter &p, const LocalDrag &source, const DragPosition &at,
+                             Widget *lifted, float offsetX, float offsetY) {
+    if (lifted) {
+        const auto where = lifted->VisualBounds();
+        PaintTree(p, lifted, at.preview.left - where.left + offsetX, at.preview.top - where.top + offsetY);
+    }
+    if (source.paint) {
+        p.rt->SetTransform(D2D1::Matrix3x2F::Translation(offsetX, offsetY));
+        source.paint(p, at);
+        p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+}
+
+} // namespace detail
+
+inline bool Surface::PresentDragOverlay(DragSession &session, Widget *lifted, float opacity) {
+    auto &at = session.position;
+    at.desktopPreview.reset();
+    if (!hwnd || !session.source.desktopOverlay || (!lifted && !session.source.paint) || opacity <= 0) {
+        session.overlay.reset();
+        return false;
+    }
+    POINT origin{};
+    if (!ClientToScreen(hwnd, &origin)) {
+        session.overlay.reset();
+        return false;
+    }
+    const float sourceScale = scale();
+    const POINT anchor{origin.x + std::lround(at.previewAnchor.x * sourceScale),
+                       origin.y + std::lround(at.previewAnchor.y * sourceScale)};
+    const UINT overlayDpi = dpiapi::ForPoint(anchor);
+    const auto bounds = detail::DragPreviewPixels(at, origin, sourceScale, overlayDpi);
+    if (!session.overlay) session.overlay = std::make_unique<Overlay>();
+    if (!session.overlay->Present(hwnd, bounds, overlayDpi, opacity, [&](auto &context, auto &overlayBrush) {
+        Painter painter{&context, &overlayBrush, &fonts, &pal};
+        detail::PaintDragPreview(painter, session.source, at, lifted, -at.preview.left, -at.preview.top);
+    })) return false;
+    at.desktopPreview = bounds;
+    return true;
+}
+
+inline bool Surface::PresentDragFeedback(DragSession &session) {
+    const auto &source = session.source;
+    POINT origin{};
+    if (!source.desktopOverlay || !source.feedback || !source.desktopFeedbackBounds ||
+        !hwnd || !ClientToScreen(hwnd, &origin)) {
+        session.feedbackOverlay.reset();
+        return false;
+    }
+    const auto box = source.desktopFeedbackBounds(session.position);
+    if (Width(box) <= 0 || Height(box) <= 0) {
+        session.feedbackOverlay.reset();
+        return true;
+    }
+    const float s = scale();
+    const RECT bounds{origin.x + static_cast<LONG>(std::floor(box.left * s)),
+                      origin.y + static_cast<LONG>(std::floor(box.top * s)),
+                      origin.x + static_cast<LONG>(std::ceil(box.right * s)),
+                      origin.y + static_cast<LONG>(std::ceil(box.bottom * s))};
+    const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const RECT desktop{left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                                 top + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+    RECT visible{};
+    if (!IntersectRect(&visible, &bounds, &desktop)) {
+        session.feedbackOverlay.reset();
+        return true;
+    }
+    if (!session.feedbackOverlay) session.feedbackOverlay = std::make_unique<Overlay>();
+    // Keep the arrow in source DIPs across the entire desktop. The preview can resize
+    // independently at the grab point's monitor, and the feedback receives its new screen bounds.
+    return session.feedbackOverlay->Present(hwnd, visible, dpi, 1.0f, [&](auto &context, auto &overlayBrush) {
+        context.SetTransform(D2D1::Matrix3x2F::Translation((origin.x - visible.left) / s,
+                                                            (origin.y - visible.top) / s));
+        const Painter painter{&context, &overlayBrush, &fonts, &pal};
+        source.feedback(painter, session.position);
+    });
+}
+
 // **One paint, and the device is made here if it is not there.** Called from the loop in `App::Run`
 // while something is moving, and from a subclass's WM_PAINT when nothing is -- which is why the
 // arrangement is asked for again here: the loop is what normally arranges, and in that case there is
 // no loop. Idempotent either way: a paint that follows a frame finds the flag already clear.
+inline bool Widget::ContinuousAnimation(float width, float height) const {
+    auto *owner = surface();
+    if (!owner || !owner->animationProbe) return true;
+    auto &region = *owner->animationProbe;
+    const auto at = owner->DrawnBox(this);
+    auto box = Rect(at.left + (Width(rect) - width) * .5f, at.top + (Height(rect) - height) * .5f, width, height);
+    if (Width(region) <= 0) region = box;
+    else region = { (std::min)(region.left, box.left), (std::min)(region.top, box.top),
+                    (std::max)(region.right, box.right), (std::max)(region.bottom, box.bottom) };
+    // Continue the normal animation walk to detect any unbounded animation.
+    return false;
+}
+
 inline void Surface::Paint() {
-    if (!CreateDevice() || !target) return;
+    if (!CreateDevice() || !target) {
+        OnRenderFailure("CreateDevice", E_FAIL);
+        if (dc) ReleaseDevice();
+        return;
+    }
     if (layoutDirty) ArrangeTree();
     // After the tree is the tree that is about to be drawn, and before anything is: a window tells a
     // client what changed here, because this is the one moment every change has to pass through. See
@@ -2003,8 +2571,34 @@ inline void Surface::Paint() {
     BeforeDraw();
     Painter p;
     p.rt = dc; p.br = brush; p.font = &fonts; p.pal = &pal;
+    p.imageSurface = this;
+    auto *lifted = LiftedWidget();
+    const auto drag = DragState() && localDrag->position.phase == DragPhase::Dragging ? localDrag : nullptr;
+    const float opacity = drag && std::isfinite(drag->source.previewOpacity)
+        ? std::clamp(drag->source.previewOpacity, 0.0f, 1.0f) : 1.0f;
+    const bool onDesktop = drag && PresentDragOverlay(*drag, lifted, opacity);
+    const bool feedbackOnDesktop = drag && PresentDragFeedback(*drag);
 
+    const auto bounds = AnimationBounds();
+    RECT dirty{};
+    bool partial = !fullPaint && Width(bounds) > 0 && Height(bounds) > 0 &&
+                   SameRect(bounds, previousAnimationBounds);
+    previousAnimationBounds = bounds;
+    fullPaint = false;
+    if (partial) {
+        const auto pixels = target->GetPixelSize();
+        const float s = scale();
+        dirty = { (std::max)(0L, LONG(std::floor(bounds.left * s)) - 2),
+                  (std::max)(0L, LONG(std::floor(bounds.top * s)) - 2),
+                  (std::min)(LONG(pixels.width), LONG(std::ceil(bounds.right * s)) + 2),
+                  (std::min)(LONG(pixels.height), LONG(std::ceil(bounds.bottom * s)) + 2) };
+        partial = dirty.right > dirty.left && dirty.bottom > dirty.top;
+        if (partial) p.clipBounds = {dirty.left / s, dirty.top / s, dirty.right / s, dirty.bottom / s};
+    }
+    imageFrameStart = imageCacheClock;
     dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    if (partial) p.PushClip(p.clipBounds);
     // Transparent when the material is there, opaque when it is not. This one call is the difference
     // between a Mica window and a grey one. See `Backdrop`.
     dc->Clear(Backdrop());
@@ -2012,19 +2606,30 @@ inline void Surface::Paint() {
     // What the flat-list passes here used to carry is now where it belongs -- furniture before the
     // page is child order, the page-wide clip is a container's own clip, and the arrival opacity is
     // what a `Layer` is drawn through. See docs/layout.md.
-    PaintTree(p, content.get(), 0.0f, 0.0f);
+    PaintTree(p, content.get(), 0.0f, 0.0f, lifted);
+    if (drag) {
+        if (!onDesktop && opacity > 0) {
+            if (opacity < 1) dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), opacity), nullptr);
+            detail::PaintDragPreview(p, drag->source, drag->position, lifted, 0, 0);
+            if (opacity < 1) dc->PopLayer();
+        }
+        if (!feedbackOnDesktop && drag->source.feedback) drag->source.feedback(p, drag->position);
+    }
     PaintFurniture(p);
+    if (partial) p.PopClip();
+    imageFrameStart = UINT64_MAX;
     const HRESULT hr = dc->EndDraw();
     if (SUCCEEDED(hr)) {
-        swap->Present(1, 0);
-    } else if (hr != D2DERR_RECREATE_TARGET) {
-        // Nothing to do, and the comment is the point: Direct2D batches, so an illegal
-        // call is reported *here* rather than where it was made, and the entire frame
-        // is discarded. That reads as "the window drew nothing", which sends you
-        // looking at the layout. It has happened once already -- a FillOpacityMask in
-        // the wrong antialias mode, returning D2DERR_WRONG_STATE (0x88990001) -- and
-        // the way it was found was a temporary log of this HRESULT. Put one back here
-        // before looking anywhere else.
+        DXGI_PRESENT_PARAMETERS params{};
+        params.DirtyRectsCount = 1;
+        params.pDirtyRects = &dirty;
+        const auto present = partial ? swap->Present1(1, 0, &params) : swap->Present(1, 0);
+        if (present != S_OK) fullPaint = true;
+        if (FAILED(present)) OnRenderFailure("Present", present);
+    } else {
+        fullPaint = true;
+        OnRenderFailure("EndDraw", hr);
     }
 
     // The GPU went away -- a driver update, a remote session, a virtual display driver
@@ -2045,7 +2650,7 @@ inline void Window::PaintFurniture(const Painter &p) {
         // Blue: the page's own clip, which is what a container's overflow will narrow when there is
         // one. Drawn from the client area, before the walk that draws the rest.
         p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
-        p.StrokeRound({ 0.0f, kCaptionH, ClientW(), ClientH() }, 0.0f, Rgb(0x0A84FF, 0.85f));
+        p.StrokeRound({ 0.0f, CaptionHeight(), ClientW(), ClientH() }, 0.0f, Rgb(0x0A84FF, 0.85f));
         PaintGuides(p, content.get(), 0.0f, 0.0f);
     }
 #endif
@@ -2096,21 +2701,21 @@ inline void Window::EnsureIconBitmap() {
     wic->Release();
 }
 
-inline std::shared_ptr<const ImagePixels> DecodeImage(
-    const std::wstring &path, UINT maxW, UINT maxH) {
+namespace detail {
+
+inline HRESULT CreateImageFactory(IWICImagingFactory **factory) {
+    return CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                            IID_PPV_ARGS(factory));
+}
+
+inline std::shared_ptr<const ImagePixels> DecodeImageFrame(
+    IWICImagingFactory *factory, IWICBitmapDecoder *decoder, UINT maxW, UINT maxH) {
     using Microsoft::WRL::ComPtr;
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICBitmapScaler> scaler;
     ComPtr<IWICFormatConverter> converter;
     UINT width = 0, height = 0;
-    if (path.empty() ||
-        FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(factory.GetAddressOf()))) ||
-        FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-                                                   WICDecodeMetadataCacheOnDemand, &decoder)) ||
-        FAILED(decoder->GetFrame(0, &frame)) ||
+    if (FAILED(decoder->GetFrame(0, &frame)) ||
         FAILED(frame->GetSize(&width, &height)) || !width || !height)
         return {};
 
@@ -2146,6 +2751,49 @@ inline std::shared_ptr<const ImagePixels> DecodeImage(
     return pixels;
 }
 
+}  // namespace detail
+
+inline std::shared_ptr<const ImagePixels> DecodeImage(
+    const std::wstring &path, UINT maxW, UINT maxH) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (path.empty() || FAILED(detail::CreateImageFactory(factory.GetAddressOf())) ||
+        FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                   WICDecodeMetadataCacheOnDemand, &decoder)))
+        return {};
+    return detail::DecodeImageFrame(factory.Get(), decoder.Get(), maxW, maxH);
+}
+
+inline std::shared_ptr<const ImagePixels> DecodeImageFromMemory(
+    const void *data, std::size_t size, UINT maxW, UINT maxH) {
+    if (!data || !size || size > (std::numeric_limits<DWORD>::max)()) return {};
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    // WIC takes a mutable pointer for its stream API. The decoder reads the buffer.
+    auto *bytes = const_cast<BYTE *>(static_cast<const BYTE *>(data));
+    if (FAILED(detail::CreateImageFactory(factory.GetAddressOf())) ||
+        FAILED(factory->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(bytes, static_cast<DWORD>(size))) ||
+        FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
+                                                WICDecodeMetadataCacheOnDemand, &decoder)))
+        return {};
+    return detail::DecodeImageFrame(factory.Get(), decoder.Get(), maxW, maxH);
+}
+
+inline std::shared_ptr<const ImagePixels> DecodeImageResource(
+    HMODULE module, UINT resourceId, UINT maxW, UINT maxH) {
+    if (!resourceId || resourceId > 0xffff) return {};
+    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(resourceId),
+                                         RT_RCDATA);
+    if (!resource) return {};
+    const DWORD size = SizeofResource(module, resource);
+    const HGLOBAL loaded = LoadResource(module, resource);
+    return loaded ? DecodeImageFromMemory(LockResource(loaded), size, maxW, maxH) : nullptr;
+}
+
 inline void Surface::TrimImageCache(std::size_t limit) {
     while (images.size() > limit) {
         auto oldest = std::min_element(images.begin(), images.end(), [](const auto &a, const auto &b) {
@@ -2173,52 +2821,285 @@ inline ID2D1Bitmap1 *Surface::Image(const std::wstring &path, UINT maxW) {
 }
 
 inline ID2D1Bitmap1 *Surface::Image(const std::wstring &path, UINT maxW, UINT maxH) {
-    return path.empty() ? nullptr : CachedImage({path, maxW, maxH, {}});
+    return CachedImage({path, maxW, maxH, {}});
 }
 
 inline ID2D1Bitmap1 *Surface::Image(const std::shared_ptr<const ImagePixels> &pixels) {
-    return pixels ? CachedImage({{}, 0, 0, pixels}) : nullptr;
+    return CachedImage({{}, 0, 0, pixels});
+}
+
+inline ID2D1Bitmap1 *Surface::PrepareImage(const std::wstring &path, UINT maxW, UINT maxH) {
+    if (!dc) {
+        lastImageResult = E_PENDING;
+        if (!hwnd) return nullptr;
+        if (!CreateDevice()) {
+            ReleaseDevice();
+            lastImageResult = E_FAIL;
+            return nullptr;
+        }
+    }
+    return Image(path, maxW, maxH);
 }
 
 inline ID2D1Bitmap1 *Surface::CachedImage(ImageKey key) {
+    const auto &[path, maxW, maxH, supplied] = key;
+    lastImageResult = E_INVALIDARG;
+    if (path.empty() && !supplied) return nullptr;
+    lastImageResult = E_PENDING;
     if (!dc) return nullptr;
     auto hit = images.find(key);
     if (hit != images.end()) {
         hit->second.lastUsed = ++imageCacheClock;
+        lastImageResult = hit->second.bitmap ? S_OK : WINCODEC_ERR_BADIMAGE;
         return hit->second.bitmap.Get();
     }
 
-    const auto &[path, maxW, maxH, supplied] = key;
     const UINT limit = dc->GetMaximumBitmapSize();
     const auto pixels = supplied ? supplied :
         DecodeImage(path, maxW ? std::min(maxW, limit) : limit,
                           maxH ? std::min(maxH, limit) : limit);
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-    if (pixels && pixels->width && pixels->height &&
-        pixels->width <= limit && pixels->height <= limit &&
-        pixels->width <= (std::numeric_limits<UINT>::max)() / 4 &&
-        pixels->bytes.size() / (std::uint64_t(pixels->width) * 4) >= pixels->height) {
+    lastImageResult = WINCODEC_ERR_BADIMAGE;
+    if (pixels) {
+        lastImageResult = E_INVALIDARG;
+        if (!pixels->width || !pixels->height ||
+            pixels->width > limit || pixels->height > limit ||
+            pixels->width > (std::numeric_limits<UINT>::max)() / 4 ||
+            pixels->bytes.size() / (std::uint64_t(pixels->width) * 4) < pixels->height)
+            return nullptr;
+
         const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
             96.0f, 96.0f);
-        if (FAILED(dc->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height),
-                                    pixels->bytes.data(), pixels->width * 4, &props, &bitmap)))
-            return nullptr;
+        lastImageResult = dc->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height),
+                                           pixels->bytes.data(), pixels->width * 4, &props, &bitmap);
+        if (FAILED(lastImageResult)) return nullptr;
     }
-    TrimImageCache(imageCacheLimit - 1);
+    if (images.size() >= imageCacheLimit) {
+        auto age = [](const auto &a, const auto &b) { return a.second.lastUsed < b.second.lastUsed; };
+        auto victim = std::min_element(images.begin(), images.end(), age);
+        // Once every entry has been drawn this frame, reuse one overflow slot. Evicting
+        // the oldest would invalidate the first image needed on the next identical pass.
+        if (victim->second.lastUsed > imageFrameStart)
+            victim = std::max_element(images.begin(), images.end(), age);
+        images.erase(victim);
+    }
     auto entry = images.emplace(std::move(key), ImageEntry{std::move(bitmap), ++imageCacheClock});
     return entry.first->second.bitmap.Get();
 }
 
+inline void Painter::DrawImageFit(Surface *owner, RectF rect, const std::wstring &path,
+                                  const std::shared_ptr<const ImagePixels> &pixels,
+                                  unsigned maxW, unsigned maxH) const {
+    const float width = rect.right - rect.left;
+    const float height = rect.bottom - rect.top;
+    if (!owner || rt != owner->dc || width <= 0 || height <= 0 || !IntersectsClip(rect)) return;
+
+    auto *bitmap = pixels ? owner->Image(pixels)
+                           : owner->Image(path, maxW, maxH);
+    if (!bitmap) return;
+
+    const auto size = bitmap->GetSize();
+    const float scale = std::min(width / size.width, height / size.height);
+    const float imageWidth = size.width * scale;
+    const float imageHeight = size.height * scale;
+    const float x = rect.left + (width - imageWidth) * 0.5f;
+    const float y = rect.top + (height - imageHeight) * 0.5f;
+    const auto dest = D2D1::RectF(x, y, x + imageWidth, y + imageHeight);
+    rt->DrawBitmap(bitmap, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+}
+
+inline void Painter::DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const {
+    if (!pixels || !IntersectsClip(dest)) return;
+    // A drag preview can be drawn on another device, outside the surface cache.
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> local;
+    ID2D1Bitmap1 *bitmap = nullptr;
+    if (imageSurface && imageSurface->dc == rt) {
+        bitmap = imageSurface->Image(pixels);
+    } else {
+        const auto w = pixels->width, h = pixels->height;
+        if (!w || !h || w > rt->GetMaximumBitmapSize() || h > rt->GetMaximumBitmapSize() ||
+            pixels->bytes.size() / (std::uint64_t(w) * 4) < h) return;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(rt->CreateBitmap(D2D1::SizeU(w, h), pixels->bytes.data(), w * 4, &props, &local))) return;
+        bitmap = local.Get();
+    }
+    if (bitmap) rt->DrawBitmap(bitmap, &dest, 1.f, D2D1_INTERPOLATION_MODE_LINEAR);
+}
+
+inline void Window::SetCaptionButtons(std::vector<CaptionButton> buttons) {
+    const auto &previous = CaptionButtons();
+    const bool sameSlots = std::equal(buttons.begin(), buttons.end(), previous.begin(), previous.end(),
+        [](const CaptionButton &a, const CaptionButton &b) {
+            return a.role == b.role && a.visible == b.visible && a.size == b.size &&
+                   CaptionButtonGap(a) == CaptionButtonGap(b);
+        });
+    const bool animate = sameSlots && AnimateCaption();
+    auto fades = sameSlots ? captionMotion : std::vector<CaptionButtonMotion>(buttons.size());
+    if (!animate) {
+        for (size_t i = 0; i < buttons.size(); ++i)
+            fades[i].checked = CaptionChecked(buttons[i]);
+    }
+    auto next = std::make_shared<const std::vector<CaptionButton>>(std::move(buttons));
+    CancelCaptionPress();
+    captionButtons = std::move(next);
+    captionMotion = std::move(fades);
+    if (!sameSlots) captionHot = -1;
+    if (captionBody_) layoutDirty = true;
+    Invalidate();
+}
+
+inline void Window::SetCompactCaptionButtons(bool compact) {
+    if (compactCaptionButtons == compact) return;
+    CancelCaptionPress();
+    compactCaptionButtons = compact;
+    if (captionBody_) layoutDirty = true;
+    const float width = compact ? kCaptionH : kCaptionBtnW;
+    if (AnimateCaption()) captionWidth.To(width);
+    else {
+        captionWidth.Set(width);
+        captionHot = -1;
+    }
+    Invalidate();
+}
+
+inline float Window::CaptionButtonsLeft() const {
+    float left = ClientW();
+    float gap = 0.0f;
+    for (const auto &button : CaptionButtons()) {
+        if (!button.visible) continue;
+        left -= gap + CaptionButtonWidth(button);
+        gap = CaptionButtonGap(button);
+    }
+    return left;
+}
+
+inline float Window::CaptionButtonWidth(const CaptionButton &button) const {
+    if (button.size == CaptionButtonSize::Standard) return kCaptionBtnW;
+    if (button.size == CaptionButtonSize::Compact) return kCaptionH;
+    return Animations() ? captionWidth.value : captionWidth.to;
+}
+
+inline D2D1_RECT_F Window::CaptionButtonRect(const CaptionButton &button, float &left) const {
+    const D2D1_RECT_F rect = { left, 0, left + CaptionButtonWidth(button), kCaptionH };
+    left = rect.right + CaptionButtonGap(button);
+    return rect;
+}
+
+inline void Window::SetCaptionHot(int index) {
+    if (captionHot == index) return;
+    captionHot = index;
+    Invalidate();
+}
+
+inline void Window::TrackCaptionHover(int index) {
+    SetCaptionHot(index);
+    if (index >= 0) {
+        TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
+        TrackMouseEvent(&tme);
+    }
+}
+
+inline void Window::CancelCaptionPress() {
+    if (captionDown < 0) return;
+    captionDown = -1;
+    SetCaptionHot(-1);
+    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+    Invalidate();
+}
+
+inline void Window::ClickCaptionButton(int index) {
+    // Hold the list alive in case the callback replaces it.
+    const auto buttons = captionButtons;
+    const auto &button = (*buttons)[index];
+    if (button.onClick) {
+        button.onClick();
+        return;
+    }
+    switch (button.role) {
+    case CaptionButtonRole::Minimize: ShowWindow(hwnd, SW_MINIMIZE); break;
+    case CaptionButtonRole::Maximize: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
+    case CaptionButtonRole::Close: Close(); break;
+    case CaptionButtonRole::Custom: break;
+    }
+}
+
+inline void Window::EnsureCaptionFrame() {
+    if (!captionBody_) {
+        captionBody_ = EnsureContent();
+        auto frame = std::make_unique<View>();
+        frame->host = this;
+        frame->SetLayout(new CaptionLayout(*this));
+        frame->Add(content.release());
+        content = std::move(frame);
+    }
+}
+
+inline void Window::SetCaptionLeading(Widget *widget, float width, float height) {
+    if (!widget && !captionBody_) return;
+    if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0) return;
+    auto *old = CaptionLeading();
+    if (widget && widget != old && widget->parent) return;
+    EnsureCaptionFrame();
+    leadingWidth_ = width;
+    leadingHeight_ = height;
+    if (old != widget) {
+        if (old) content->Remove(old);
+        leadingUid_ = widget ? content->Add(widget)->uid : 0;
+    }
+    layoutDirty = true;
+    Invalidate();
+}
+
+inline void Window::SetLeadingState(bool visibility, bool value) {
+    auto *item = CaptionLeading();
+    if (!item) return;
+    bool &state = visibility ? item->visible : item->enabled;
+    if (state == value) return;
+    state = value;
+    if (!value) {
+        if (item->Holds(capture)) {
+            CancelCapture();
+            if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+        }
+        if (item->Holds(focused)) SetFocusTo(nullptr);
+        if (item->Holds(hovered)) HoverTo(nullptr);
+    }
+    if (visibility) layoutDirty = true;
+    Invalidate();
+}
+
+inline void Window::SetCaptionContent(Widget *widget, float left, float dragSpace) {
+    if (!widget && !captionBody_) return;
+    if (widget && widget == CaptionLeading()) return;
+    EnsureCaptionFrame();
+    captionLeft_ = (std::max)(0.f, left);
+    captionDragSpace_ = (std::max)(0.f, dragSpace);
+    auto *old = CaptionContent();
+    if (old != widget) {
+        captionBelow_ = false;
+        if (old) content->Remove(old);
+        captionUid_ = widget ? content->Add(widget)->uid : 0;
+    }
+    layoutDirty = true;
+    Invalidate();
+}
+
 inline void Window::PaintCaption(const Painter &p) {
-    const float w = ClientW();
+    float left = CaptionButtonsLeft();
     const Palette &c = *p.pal;
     // Dimmed when the window is not the active one, which is the one caption cue people
     // read without knowing they are reading it.
     const D2D1_COLOR_F fg = active ? c.textPrimary : c.textDisabled;
 
-    EnsureIconBitmap();
-    if (iconBitmap) {
+    const auto *bar = CaptionContent();
+    const bool shared = bar && bar->visible && !captionBelow_;
+    const bool showTitle = !shared || keepCaptionTitle_;
+    const float titleRight = shared ? (std::min)(left,bar->rect.left) : left;
+    if (showTitle) EnsureIconBitmap();
+    const float titleLeft = TitleTextLeft(iconBitmap != nullptr);
+    if (showTitle && iconBitmap && titleRight >= titleLeft) {
         // The four-argument overload, which belongs to ID2D1DeviceContext. The
         // five-argument one with the D2D1_OPACITY_MASK_CONTENT enum is
         // ID2D1RenderTarget's, and it is only legal while the antialias mode is
@@ -2227,7 +3108,8 @@ inline void Window::PaintCaption(const Painter &p) {
         // of bare Mica with nothing on it, and nothing in the code had moved except
         // this line.
         const D2D1_SIZE_F sz = iconBitmap->GetSize();
-        const D2D1_RECT_F dst = D2D1::RectF(12, 8, 28, 24);
+        const float top = (CaptionHeight() - kCaptionIconSize) * 0.5f;
+        const auto dst = Rect(CaptionPadding(), top, kCaptionIconSize, kCaptionIconSize);
         const D2D1_RECT_F src = D2D1::RectF(0, 0, sz.width, sz.height);
         // ALIASED for the duration, and it is not optional: FillOpacityMask refuses in
         // per-primitive antialiasing mode and returns D2DERR_WRONG_STATE -- which
@@ -2243,34 +3125,50 @@ inline void Window::PaintCaption(const Painter &p) {
     }
 
     // Beside the icon when there is one, and at the icon's own inset when there is not.
-    p.Text(Title(), { iconBitmap ? 36.0f : 12.0f, 0, w - kCaptionBtnW * 3 - 8, kCaptionH },
-           p.font->caption, fg);
+    if (showTitle && titleRight - 8 > titleLeft) {
+        RectF box{titleLeft, 0, titleRight - 8, CaptionHeight()};
+        const std::wstring title = DisplayTitle();
+        p.AlignTitle(box, CaptionTitleAlign(), title, p.font->caption);
+        p.Text(title, box, p.font->caption, fg);
+    }
 
-    // Minimise, maximise/restore, close. Segoe Fluent Icons' own caption glyphs, which
-    // exist at the same code points in Segoe MDL2 Assets -- see theme.h's fallback.
-    const bool zoomed = IsZoomed(hwnd) != 0;
-    const Glyph glyphs[3] = { Glyph(L"\uE921"), Glyph(zoomed ? L"\uE923" : L"\uE922"),
-                              Glyph(L"\uE8BB") };
-    for (int i = 0; i < 3; i++) {
-        const D2D1_RECT_F r = { w - kCaptionBtnW * (3 - i), 0,
-                                w - kCaptionBtnW * (2 - i), kCaptionH };
-        D2D1_COLOR_F glyphColour = fg;
-        const float t = captionT[i];
-        if (t > 0.0f) {
-            // Close goes red and its glyph goes white, which is the one caption button
-            // Windows colours rather than tints. Everything else takes the subtle fill.
-            // Both fade, and the fill carries its own alpha -- so there is nothing to
-            // mix against and no need to know what the caption is drawn over.
-            if (i == 2) {
-                p.Fill(r, Fade(captionDown == i ? Rgb(0xC42B1C, 0.9f) : Rgb(0xC42B1C), t));
-                glyphColour = Mix(fg, Rgb(0xFFFFFF), t);
-            } else {
-                p.Fill(r, Fade(captionDown == i ? c.subtlePressed : c.subtleHover, t));
+    const auto &buttons = CaptionButtons();
+    for (int i = 0; i < static_cast<int>(buttons.size()); i++) {
+        const auto &button = buttons[i];
+        if (!button.visible) continue;
+        const auto r = CaptionButtonRect(button, left);
+        Glyph icon = button.icon;
+        if (!icon) {
+            switch (button.role) {
+            case CaptionButtonRole::Minimize: icon = Glyph(L"\uE921"); break;
+            case CaptionButtonRole::Maximize: icon = Glyph(IsZoomed(hwnd) ? L"\uE923" : L"\uE922"); break;
+            case CaptionButtonRole::Close: icon = glyph::kClose; break;
+            case CaptionButtonRole::Custom: break;
             }
         }
-        const float gw = p.MeasureWidth(glyphs[i], p.font->iconSmall);
-        p.Text(glyphs[i], { (r.left + r.right) / 2 - gw / 2, 0, r.right, kCaptionH },
-               p.font->iconSmall, glyphColour);
+        D2D1_COLOR_F glyphColour = fg;
+        const float t = captionMotion[i].hover;
+        const float checked = Animations() ? captionMotion[i].checked : CaptionChecked(button);
+        const bool pressed = captionDown == i && captionHot == i;
+        if (button.role == CaptionButtonRole::Close) {
+            if (t > 0.0f) {
+                p.Fill(r, Fade(pressed ? Rgb(0xC42B1C, 0.9f) : Rgb(0xC42B1C), t));
+                glyphColour = Mix(fg, Rgb(0xFFFFFF), t);
+            }
+        } else if (t > 0.0f && checked < 1.0f) {
+            p.Fill(r, Fade(pressed ? c.subtlePressed : c.subtleHover, t * (1.0f - checked)));
+        }
+        if (checked > 0.0f) {
+            const D2D1_RECT_F background = { r.left + 2, r.top + 3, r.right - 2, r.bottom - 3 };
+            const auto accent = pressed ? c.accentPressed : Mix(c.accent, c.accentHover, t);
+            p.FillRound(background, 5.0f, Fade(accent, checked));
+            glyphColour = Mix(fg, c.accentText, checked);
+        }
+        if (icon) {
+            const float gw = p.MeasureWidth(icon, p.font->iconSmall);
+            p.Text(icon, { (r.left + r.right) / 2 - gw / 2, 0, r.right, kCaptionH },
+                   p.font->iconSmall, glyphColour);
+        }
     }
 }
 
@@ -2282,7 +3180,8 @@ inline void Window::PaintCaption(const Painter &p) {
 // button -- a custom caption that returns HTCLIENT there silently loses a feature
 // people use. `HTCAPTION` is what makes dragging, double-click-to-maximise and the
 // right-click window menu keep working without any of them being reimplemented.
-inline LRESULT Window::CaptionHitTest(POINT screen) const {
+inline LRESULT Window::CaptionHitTest(POINT screen, int *button) const {
+    if (button) *button = -1;
     RECT wr;
     GetWindowRect(hwnd, &wr);
     const float s = dpi / 96.0f;
@@ -2305,14 +3204,38 @@ inline LRESULT Window::CaptionHitTest(POINT screen) const {
         if (l) return HTLEFT;
         if (r) return HTRIGHT;
     }
-    if (y < kCaptionH) {
-        if (x >= w - kCaptionBtnW)     return HTCLOSE;
-        if (x >= w - kCaptionBtnW * 2) return HTMAXBUTTON;
-        if (x >= w - kCaptionBtnW * 3) return HTMINBUTTON;
+    POINT client = screen;
+    ScreenToClient(hwnd, &client);
+    const float cx = client.x / s;
+    const float cy = client.y / s;
+    if (cy >= 0 && cy < CaptionHeight() && cx >= 0 && cx < ClientW()) {
+        float left = CaptionButtonsLeft();
+        const auto &buttons = CaptionButtons();
+        for (int i = 0; i < static_cast<int>(buttons.size()); i++) {
+            const auto &entry = buttons[i];
+            if (!entry.visible) continue;
+            const auto rect = CaptionButtonRect(entry, left);
+            if (cx >= rect.left && cx < rect.right && cy < rect.bottom) {
+                if (button) *button = i;
+                switch (entry.role) {
+                case CaptionButtonRole::Minimize: return HTMINBUTTON;
+                case CaptionButtonRole::Maximize: return HTMAXBUTTON;
+                case CaptionButtonRole::Close: return HTCLOSE;
+                case CaptionButtonRole::Custom: return HTBORDER;
+                }
+            }
+        }
+        if (auto *item = CaptionLeading())
+            if (item->visible && item->Covers(cx, cy)) return HTCLIENT;
+        if (auto *bar = CaptionContent())
+            if (bar->visible && bar->enabled && bar->Covers(cx, cy)) return HTCLIENT;
         return HTCAPTION;
     }
     return HTCLIENT;
 }
+
+#include "backend/tree_host.inc"
+#include "backend/accessibility_tree.inc"
 
 inline RECT Surface::ScreenBox(const Widget *w) const {
     return ScreenBox(w, w ? w->rect : D2D1_RECT_F{});
@@ -2321,7 +3244,7 @@ inline RECT Surface::ScreenBox(const Widget *w) const {
 inline RECT Surface::ScreenBox(const Widget *w, const D2D1_RECT_F &local) const {
     RECT r = {};
     if (!w || !hwnd) return r;
-    const D2D1_RECT_F b = w->placed ? w->drawn : w->rect;
+    const D2D1_RECT_F b = w->VisualBounds();
     const D2D1_POINT_2F o = OriginOf(w);
     POINT origin = { 0, 0 };
     ClientToScreen(hwnd, &origin);
@@ -2335,58 +3258,6 @@ inline RECT Surface::ScreenBox(const Widget *w, const D2D1_RECT_F &local) const 
     r.right = origin.x + (LONG)std::lround((x + local.right) * s);
     r.bottom = origin.y + (LONG)std::lround((y + local.bottom) * s);
     return r;
-}
-
-inline void Surface::DismissOthers(Widget *except, float x, float y) {
-    std::vector<Layer *> layers;
-    CollectLayers(content.get(), layers);
-    // Three things survive a click. What the click was over, and the widgets above it. What is
-    // *above* it -- a layer over a layer keeps its place while the lower one is being used, and
-    // "above" in a tree is "later in the order", which is where the walk found it. And any layer
-    // whose own body holds the click, wherever the click was aimed: a dialog sits below the button
-    // on it, so an order alone would read a click on that button as a click outside the dialog.
-    size_t stop = layers.size();
-    if (except) {
-        for (size_t i = 0; i < layers.size(); i++) {
-            if (!layers[i]->Holds(except)) continue;
-            stop = i;
-            break;
-        }
-    }
-    for (size_t i = 0; i < stop; i++) {
-        Layer *l = layers[i];
-        if (l->Holds(except) || !l->BackdropReady()) continue;
-        const D2D1_POINT_2F o = OriginOf(l);
-        if (Inside(l->Body(), x - o.x, y - o.y)) continue;
-        l->Dismiss();
-    }
-}
-
-inline void Surface::CollectLayers(Widget *w, std::vector<Layer *> &out) {
-    if (!w) return;
-    for (const auto &child : w->children) {
-        if (!child->visible) continue;
-        if (Layer *l = child->AsLayer()) out.push_back(l);
-        CollectLayers(child.get(), out);
-    }
-}
-
-// The layer the window's keyboard goes to first: the last of the raised controls that is one,
-// which is the same one the pointer would reach -- the hit test walks the list this way round.
-inline Layer *Surface::TopLayer() {
-    return content ? TopLayerIn(content.get()) : nullptr;
-}
-
-inline Layer *Surface::TopLayerIn(Widget *w) {
-    for (auto it = w->children.rbegin(); it != w->children.rend(); ++it) {
-        Widget *child = it->get();
-        if (!child->visible) continue;
-        // Depth first, and the deepest wins: a dialog with a flyout open over it has the flyout on
-        // top, and the flyout's own contents are above the flyout.
-        if (Layer *l = TopLayerIn(child)) return l;
-        if (Layer *l = child->AsLayer()) return l;
-    }
-    return nullptr;
 }
 
 inline bool Surface::RefreshHover() {
@@ -2416,55 +3287,248 @@ inline bool Surface::RefreshHover() {
     return HoverTo(over);
 }
 
-// One widget is hovered and every other one is not. A walk rather than a loop over a list, and the
-// point of doing it from the tick is that the widget which is *not* under the pointer has to be told
-// so whether or not it ever heard about a move: a page can change shape under a pointer that has not
-// moved at all.
-#include "backend/pointer_tree.inc"
-
-// The pointer is over `over`, or over nothing when that is null. The tree is told by `SetHover`, the
-// surface remembers it, and whatever asked to hear about it hears about it -- in that order, because
-// the thing being told is usually about to ask the tree what it just did.
-//
-// **Called from the move as well as from the frame.** The frame is where the *correction* is made (a
-// page that changed shape under a stationary pointer), and the move is where the hover really happens:
-// the frame loop only runs while something is animating, so a window sitting still under a still
-// pointer has no frames to notice anything in. See `MoveTo` and `RefreshHover`.
-inline bool Surface::HoverTo(Widget *over) {
-    Widget *was = hovered;
-    hovered = over;
-    const bool changed = content ? SetHover(content.get(), over && over->enabled ? over : nullptr) : false;
-    if (was != over && onHoverMoved) onHoverMoved(was, over);
-    return changed;
+inline bool Surface::DragWidgetAttached(const Widget *widget) const {
+    // Search by address before reading the widget. A query may have replaced the tree.
+    const auto find = [&](const auto &self, const Widget *node) -> bool {
+        if (!node || !node->visible || !node->enabled) return false;
+        if (node == widget) return true;
+        for (const auto &child : node->children)
+            if (self(self, child.get())) return true;
+        return false;
+    };
+    return widget && find(find, content.get());
 }
 
-// The pointer moved, in client DIPs. The widget under the pointer hears about it, and so does any
-// widget whose watched region outside itself contains it -- a scroll bar showing itself when the
-// pointer crosses the page it scrolls is what that exists for. Nobody else hears about it: being
-// told about every move in the window is not the same offer, it is a coordinate space each control
-// would then have to correct by hand.
-//
-// The same walk as HitTestIn, and it has to be: what a control is offered a point *by* has to be
-// what the hit test would have chosen at that point, or a control is told about moves that are not
-// over it. `x, y` are in the space `w`'s rect is measured in; the point goes into `w`'s own space
-// here, once, and the children are then handed points in theirs.
-// Implemented with the shared pointer tree walk in backend/pointer_tree.inc.
+inline RectF Surface::DrawnBox(const Widget *widget) const {
+    const auto origin = OriginOf(widget);
+    const auto box = widget->VisualBounds();
+    return Rect(origin.x + box.left, origin.y + box.top, Width(box), Height(box));
+}
 
-// Everything puts away what it is showing -- an open list, a peeked pane. A walk rather than a
-// broadcast to a list, and the reason it is a broadcast at all is that a control cannot see a click
-// or a deactivation it did not get.
+inline bool Post(Window *w, std::function<void()> fn);
 
-// The gesture that was in progress cannot finish: see `Surface::CancelCapture`.
+inline void Widget::SetDropHandler(DropHandler handler) {
+    dropHandler_ = handler.drop ? std::make_shared<DropHandler>(std::move(handler)) : nullptr;
+}
+
+inline bool Widget::AcceptsDrops() const { return static_cast<bool>(dropHandler_); }
+
+inline DropAction Widget::OnDropOver(const DropEvent &event) {
+    const auto handler = dropHandler_;
+    if (handler && handler->chooseAction) return handler->chooseAction(event);
+    if (!handler) return event.proposed;
+    return !(event.keyState & MK_SHIFT) && AllowsDrop(event.allowed, DropAction::Copy)
+        ? DropAction::Copy : DropAction::None;
+}
+
+inline void Widget::OnDropHoverChanged(bool inside) {
+    const auto handler = dropHandler_;
+    if (handler && handler->hoverChanged) handler->hoverChanged(inside);
+}
+
+inline bool Widget::OnDrop(const DropEvent &event, DropAction action) {
+    const auto handler = dropHandler_;
+    return handler && handler->drop(event, action);
+}
+
+inline bool Widget::ArmOleDrag(OleDrag drag) {
+    auto *owner = surface();
+    if (!owner || !owner->AsWindow() || !drag.prepare || owner->capturing != Surface::Hand::Mouse
+        || owner->captureButton != MouseButton::Left) return false;
+    LocalDrag gesture;
+    gesture.threshold = drag.threshold;
+    if (!ArmDrag(std::move(gesture))) return false;
+    owner->localDrag->ole = std::move(drag);
+    return true;
+}
+
+inline bool Widget::ArmDrag(LocalDrag drag) {
+    auto *w = surface();
+    if (!w || w->capture != this || w->localDrag ||
+        (w->capturing == Surface::Hand::Finger && drag.touch == TouchDrag::Disabled)) return false;
+    if (!drag.visual) drag.visual = this;
+    if (!w->DragWidgetAttached(drag.visual)) return false;
+    auto session = std::make_shared<Surface::DragSession>();
+    session->position.press = session->position.pointer = {w->pressX, w->pressY};
+    session->position.origin = session->position.preview = drag.origin.value_or(w->DrawnBox(drag.visual));
+    session->position.previewAnchor = session->position.press;
+    session->position.button = w->captureButton;
+    session->started = MonotonicSeconds();
+    session->source = std::move(drag);
+    w->localDrag = std::move(session);
+    return true;
+}
+
+inline Widget *Surface::LiftedWidget() const {
+    if (!localDrag || !localDrag->source.lift ||
+        localDrag->position.phase != DragPhase::Dragging) return nullptr;
+    auto *visual = localDrag->source.visual;
+    return DragWidgetAttached(visual) ? visual : nullptr;
+}
+
+inline void Surface::EndLocalDrag() {
+    if (!localDrag) return;
+    localDrag->feedbackOverlay.reset();
+    localDrag->overlay.reset();
+    if (localDrag->position.phase == DragPhase::Dragging) {
+        if (localDrag->source.relayout) layoutDirty = true;
+        lastClickWidget = nullptr;
+        Invalidate();
+    }
+    localDrag.reset();
+    localDragPointer = 0;
+}
+
+inline void Surface::DragRemoving(Widget *subtree) {
+    if (!localDrag || (!subtree->Holds(capture) && !subtree->Holds(localDrag->source.visual) &&
+                       !subtree->Holds(localDrag->target))) return;
+    EndLocalDrag();
+    if (capture) capture->pressed = false;
+    capture = panning = nullptr;
+    if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+}
+
+inline std::optional<LocalDrop> Surface::ResolveLocalDrop(float x, float y) {
+    const auto session = localDrag;
+    auto &position = session->position;
+    const auto &source = session->source;
+    const auto valid = [&] {
+        return localDrag == session && DragWidgetAttached(capture) &&
+            DragWidgetAttached(source.visual) && (!session->target || DragWidgetAttached(session->target));
+    };
+    if (!valid() || (source.valid && !source.valid()) || !valid()) {
+        if (localDrag == session) CancelCapture();
+        return {};
+    }
+    if (source.currentBounds) {
+        session->source.bounds = source.currentBounds();
+        if (!valid()) return {};
+    }
+    position.pointer = {x, y};
+    const auto &origin = position.origin;
+    float left = origin.left + (source.axis == DragAxis::Vertical ? 0 : x - position.press.x);
+    float top = origin.top + (source.axis == DragAxis::Horizontal ? 0 : y - position.press.y);
+    if (source.bounds) {
+        const auto &bounds = *source.bounds;
+        left = std::clamp(left, bounds.left, (std::max)(bounds.left, bounds.right - Width(origin)));
+        top = std::clamp(top, bounds.top, (std::max)(bounds.top, bounds.bottom - Height(origin)));
+    }
+    position.preview = Rect(left, top, Width(origin), Height(origin));
+    position.previewAnchor = {position.press.x + left - origin.left, position.press.y + top - origin.top};
+    position.target.reset();
+    session->target = nullptr;
+    if (!content || LeavingLayer() || (!source.sourceOnly && !Inside(DrawnBox(content.get()), x, y))) return {};
+    auto *first = source.sourceOnly ? source.visual : HitTestIn(content.get(), x, y, false, LiftedWidget());
+    for (auto *target = first; target; target = source.sourceOnly ? nullptr : target->parent) {
+        const auto uid = target->uid;
+        session->target = target;
+        auto offer = target->QueryDrop(source, position);
+        if (!valid() || target->uid != uid) {
+            if (localDrag == session) CancelCapture();
+            return {};
+        }
+        if (offer) {
+            if (session->finishing && offer->commit && source.valid && (!source.valid() || !valid())) {
+                if (localDrag == session) CancelCapture();
+                return {};
+            }
+            position.target = DragPosition::Target{offer->id, offer->bounds, offer->anchor, bool(offer->commit)};
+            return offer;
+        }
+    }
+    session->target = nullptr;
+    return {};
+}
+
+inline bool Surface::UpdateLocalDrag(float x, float y, bool allowStart) {
+    const auto session = localDrag;
+    if (!DragWidgetAttached(capture) || !DragWidgetAttached(session->source.visual)) {
+        if (!DragWidgetAttached(capture)) capture = nullptr;
+        CancelCapture();
+        return true;
+    }
+    auto &position = session->position;
+    const auto previousPointer = position.pointer;
+    bool started = false;
+    if (position.phase == DragPhase::Prepared) {
+        position.pointer = {x, y};
+        const float distance = std::hypot(x - position.press.x, y - position.press.y);
+        const bool hold = capturing == Hand::Finger && session->source.touch == TouchDrag::Hold;
+        if (hold && (distance >= kTouchSlop || panning)) {
+            EndLocalDrag();
+            return false;
+        }
+        if (!allowStart || (hold ? MonotonicSeconds() - session->started < session->source.holdSeconds
+                                 : distance < session->source.threshold)) return false;
+        position.phase = DragPhase::Dragging;
+        started = true;
+        capture->pressed = false;
+        panning = nullptr;
+        capture->OnPressCanceled();
+        if (localDrag != session) return true;
+        if (session->ole) {
+            // OLE pumps messages. Finish the current pointer dispatch before entering it.
+            auto *window = AsWindow();
+            auto *widget = capture;
+            const auto uid = widget->uid;
+            if (!Post(window, [window, session, widget, uid] {
+                if (window->localDrag != session) return;
+                if (!window->DragWidgetAttached(widget)) {
+                    window->CancelCapture();
+                    return;
+                }
+                const auto &drag = *session->ole;
+                auto data = (GetKeyState(VK_LBUTTON) & 0x8000) ? drag.prepare() : std::nullopt;
+                if (window->localDrag != session) return;
+                window->CancelCapture();
+                if (!data || !window->alive || !window->DragWidgetAttached(widget)
+                    || widget->uid != uid) return;
+                const auto result = StartDrag(*data, drag.allowed, drag.preferred);
+                if (drag.onFinished && window->alive && window->DragWidgetAttached(widget)
+                    && widget->uid == uid) drag.onFinished(result);
+            })) CancelCapture();
+            Invalidate();
+            return true;
+        }
+    }
+    if (session->ole) return true;
+    const auto previous = position.target;
+    const auto preview = position.preview;
+    ResolveLocalDrop(x, y);
+    if (localDrag == session) {
+        const auto &target = position.target;
+        const bool changed = bool(previous) != bool(target) ||
+            (previous && target && (previous->id != target->id || previous->accepted != target->accepted));
+        const bool previewMoved = !SameRect(preview, position.preview);
+        if (session->source.relayout && (started || changed || previewMoved)) layoutDirty = true;
+        if (started || changed || previewMoved ||
+            previousPointer.x != x || previousPointer.y != y ||
+            (previous && target && (!SameRect(previous->bounds, target->bounds) ||
+             previous->anchor.x != target->anchor.x || previous->anchor.y != target->anchor.y))) Invalidate();
+    }
+    return true;
+}
+
 inline void Surface::CancelCapture() {
     Widget *w = capture;
+    const auto button = captureButton;
+    const bool armed = bool(localDrag);
+    const bool drag = armed && localDrag->position.phase == DragPhase::Dragging;
+    if (armed && !DragWidgetAttached(w)) w = nullptr;
+    EndLocalDrag();
+    if (w) lastClickWidget = nullptr;
     finger = 0;
     // The gesture is abandoned rather than finished, so nothing carries on from it: a page left to
     // coast into its own end would be an animation nobody asked for, from a hand that is not there.
     panning = nullptr;
-    if (!w) return;
     capture = nullptr;
+    if (armed && hwnd && GetCapture() == hwnd) ReleaseCapture();
+    if (!w) return;
     w->pressed = false;
-    if (w->enabled) w->OnRelease();
+    if (!drag && w->enabled) {
+        if (armed) w->OnPressCanceled();
+        else w->OnRelease(button);
+    }
     Invalidate();
 }
 
@@ -2479,6 +3543,27 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     const float s = scale();
     const float mx = (float)GET_X_LPARAM(lp) / s;
     const float my = (float)GET_Y_LPARAM(lp) / s;
+    const auto extraButton = [&] {
+        if (m == WM_MBUTTONDOWN || m == WM_MBUTTONUP) return MouseButton::Middle;
+        return GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? MouseButton::X1 : MouseButton::X2;
+    };
+    const auto release = [&](MouseButton button) {
+        const unsigned bit = 1u << static_cast<unsigned>(button);
+        const bool handled = (handledMouseButtons & bit) != 0;
+        handledMouseButtons &= ~bit;
+        if (!capture || capturing != Hand::Mouse || captureButton != button) return handled || capture;
+        pointerX = mx;
+        pointerY = my;
+        ReleaseAt(Hand::Mouse, button);
+        return true;
+    };
+    const auto pressAlternate = [&](MouseButton button) {
+        const unsigned bit = 1u << static_cast<unsigned>(button);
+        handledMouseButtons &= ~bit;
+        if (!capture && !PressAt(mx, my, Hand::Mouse, button)) return false;
+        handledMouseButtons |= bit;
+        return true;
+    };
     switch (m) {
     case WM_MOUSEMOVE:
         TrackLeave();
@@ -2492,13 +3577,19 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         PressAt(mx, my, Hand::Mouse);
         return true;
     case WM_LBUTTONUP:
-        ReleaseAt(Hand::Mouse);
+        release(MouseButton::Left);
         return true;
+    case WM_MBUTTONDOWN:
+    case WM_XBUTTONDOWN:
+        return pressAlternate(extraButton());
+    case WM_MBUTTONUP:
+    case WM_XBUTTONUP:
+        return release(extraButton());
+    case WM_RBUTTONDOWN:
+        return pressAlternate(MouseButton::Right);
     case WM_RBUTTONUP: {
-        // **The context menu, and the only place a right-click is heard.** A right-press on its own is not
-        // a gesture -- nothing moves and nothing highlights -- so a menu opens on the release, which is also
-        // where Windows opens one. Answered where it was asked: the widget under the hand, whose menu may
-        // be one it inherited from the card it sits on. See `Menus` in menu.h.
+        if (release(MouseButton::Right)) return true;
+        // Unclaimed right clicks open the context menu on release.
         POINT at = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ClientToScreen(h, &at);
         return ContextMenu(HitTest(mx, my), at);
@@ -2529,6 +3620,7 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return true;
     }
     // ---- the wheel, which a window and a popup both arrive here for -------------------------------------
+    case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL: {
         // **The wheel, in the one place a window and a popup both pass through.** It used to live only in the
         // window's own handler -- and a menu is a `Popup`, whose window never goes through that one, so a wheel
@@ -2544,7 +3636,8 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // of the thing around it. See `Widget::OnWheel`.
         for (Widget *w = HitTest(x, y); w; w = w->parent) {
             const D2D1_POINT_2F at = LocalPoint(w, x, y);
-            if (w->OnWheel(at.x, at.y, notches)) {
+            if (m == WM_MOUSEHWHEEL ? w->OnHorizontalWheel(at.x, at.y, notches)
+                                    : w->OnWheel(at.x, at.y, notches)) {
                 Invalidate();
                 return true;
             }
@@ -2553,7 +3646,8 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // is up is what a wheel over it is for, and the page under it is not the thing being turned.
         if (Layer *top = TopLayer()) {
             const D2D1_POINT_2F at = LocalPoint(top, x, y);
-            if (top->OnWheel(at.x, at.y, notches)) {
+            if (m == WM_MOUSEHWHEEL ? top->OnHorizontalWheel(at.x, at.y, notches)
+                                    : top->OnWheel(at.x, at.y, notches)) {
                 Invalidate();
                 return true;
             }
@@ -2581,6 +3675,10 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         const float x = (float)p.x / s, y = (float)p.y / s;
         const bool contact = (info.pointerFlags & POINTER_FLAG_INCONTACT) != 0;
         const Hand hand = touching ? Hand::Finger : Hand::Pen;
+        if (info.pointerFlags & POINTER_FLAG_CANCELED) {
+            if (localDragPointer == id) CancelCapture();
+            return true;
+        }
         if (m == WM_POINTERDOWN) {
             GestureBegin(id, info);
             if (!touching) {
@@ -2588,19 +3686,24 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             } else if (finger == 0) {
                 finger = id;
                 PressAt(x, y, hand);
+            } else if (localDrag) {
+                CancelCapture();
             } else if (capture) {
                 // **A second finger takes the first one's click away**, and leaves the gesture: what
                 // one finger would have been a click on is not what the hand is doing any more, but
                 // the page is still being held by it.
                 capture->pressed = false;
             }
+            if (localDrag && capturing == hand && !localDragPointer) localDragPointer = id;
         } else if (m == WM_POINTERUPDATE) {
             GestureFeed(info);
             if (!touching || finger == id) MoveTo(x, y, hand, contact);
         } else if (!touching) {
+            if (localDragPointer == id) { pointerX = x; pointerY = y; }
             GestureFeed(info);
             ReleaseAt(hand);
         } else if (finger == id) {
+            if (localDragPointer == id) { pointerX = x; pointerY = y; }
             GestureFeed(info);
             finger = 0;
             ReleaseAt(hand);
@@ -2609,14 +3712,11 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return true;
     }
-    // **Not the end of a gesture.** The system moves a pointer's capture on its own account as soon as
-    // one is down, so this arrives at the beginning of every touch -- and treating it as "the capture
-    // is gone" cancels the press that was just made, which is a tap that does nothing and a list that
-    // cannot be dragged. A gesture that really loses the capture this surface holds goes through
-    // `WM_CAPTURECHANGED` like any other, and that is where it ends. Answered rather than handed on,
-    // for the same reason as the three above: a message a window says it handles is a message the
-    // system does not promote.
+    // The system can move pointer capture while setting a touch up. Only cancel an enrolled
+    // drag when the pointer it owns loses capture to another window (or to no window).
     case WM_POINTERCAPTURECHANGED:
+        if (localDrag && localDragPointer == GET_POINTERID_WPARAM(wp) &&
+            reinterpret_cast<HWND>(lp) != h) CancelCapture();
         return true;
     // The capture went away without a button-up: alt-tab, a system modal, another
     // application taking the mouse. Windows revokes it and no WM_LBUTTONUP is ever
@@ -2645,7 +3745,12 @@ inline bool Surface::HandMessage(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 // the widget's callbacks are, what a click means -- is written here once and reached from two message
 // handlers, and the hand decides only what a hand really decides. See `Hand`, and the two handlers in
 // `Proc`.
-inline void Surface::PressAt(float x, float y, Hand hand) {
+inline bool Surface::PressAt(float x, float y, Hand hand, MouseButton button) {
+    if (capture || localDrag) return false;
+    if (hand != Hand::Mouse) button = MouseButton::None;
+    const bool alternate = button != MouseButton::None && button != MouseButton::Left;
+    Widget *w = HitTest(x, y);
+    if (alternate && (!w || !w->AcceptsMouseButton(button))) return false;
     // **A press is an operation on the caret**, whether or not it turns out to move it: it is where the
     // caret goes next, and Windows' own edit control puts the caret back on screen for it. See `WakeCaret`.
     WakeCaret();
@@ -2654,8 +3759,8 @@ inline void Surface::PressAt(float x, float y, Hand hand) {
     pointerX = x;
     pointerY = y;
     pointerHand = hand;    capturing = hand;
+    captureButton = button;
     panning = nullptr;
-    Widget *w = HitTest(x, y);
     // Everything else puts away whatever it was showing. This is what closes an open
     // drop-down when the click lands somewhere else -- including on nothing, which is
     // the case the control itself can never see.
@@ -2666,6 +3771,7 @@ inline void Surface::PressAt(float x, float y, Hand hand) {
     // taken on it would leave the capture pointing at memory that is going: the mouse-up
     // after it is the crash. So the hit test is made again, on the page that is there now.
     w = HitTest(x, y);
+    if (alternate && (!w || !w->AcceptsMouseButton(button))) return false;
     // Clicking anywhere takes the focus ring away again: it is a keyboard
     // affordance, and a mouse user who has just clicked a button does not want the
     // rectangle left behind on it.
@@ -2696,16 +3802,19 @@ inline void Surface::PressAt(float x, float y, Hand hand) {
         // this running, and a press position that disagrees with the hit test by a
         // pixel is a gesture that grabbed the wrong sub-region of its own control. In the
         // widget's own space, which is the space its `rect` is in.
+        if (capture != w) return true;
         const D2D1_POINT_2F at = LocalPoint(w, x, y);
-        w->OnPress(at.x, at.y);
+        w->OnPress(at.x, at.y, button);
     } else if (!LeavingLayer()) {
         // Nothing at all, and no layer on its way out to have swallowed the click -- and a layer
         // that is leaving *is* what swallows it: the hit test answers with nothing while one is
         // going, which is what stops the click that dismissed a flyout from also landing on the
         // page it was over. That click is the layer's; this one is the blank page's.
+        lastClickWidget = nullptr;
         SetFocusTo(nullptr);
     }
     Invalidate();
+    return true;
 }
 
 // What the pointer is over: the capture while one is held, and the hit test otherwise. The one
@@ -2714,10 +3823,12 @@ inline Widget *Surface::PointerOver(float x, float y) {
     return capture ? capture : HitTest(x, y);
 }
 
-// The cursor for that widget, and the whole of what a control has to say about it. Three of them and
-// no more: the I-beam of a text field, the hand of something that is a link, and the arrow everything
-// else gets -- which is also what nothing under the pointer gets.
+// A widget can supply a cursor handle. Otherwise use the standard I-beam, pointing hand or arrow.
 inline void Surface::ApplyCursor(Widget *over) {
+    if (const auto cursor = over ? over->NativeCursor() : nullptr) {
+        SetCursor(cursor);
+        return;
+    }
     SetCursor(LoadCursorW(nullptr, !over             ? kCursorArrow
                                  : over->TextCursor() ? kCursorIBeam
                                  : over->HandCursor() ? kCursorHand
@@ -2736,6 +3847,8 @@ inline bool Surface::MoveTo(float x, float y, Hand hand, bool contact) {
         pointerY = y;
         pointerHand = hand;
     }
+    if (localDrag && hand == capturing && contact && UpdateLocalDrag(x, y, true))
+        return true;
     // **A finger has no hover.** Nothing is "over" a control that a hand is touching, and a control
     // that lit up as the hand went by would be lighting up for nothing, so a touch clears whatever was
     // hovering rather than putting something new there. A mouse always hovers and a pen hovers while it
@@ -2773,12 +3886,14 @@ inline bool Surface::MoveTo(float x, float y, Hand hand, bool contact) {
             // so its own highlight can follow -- a list's rows -- does not, because a list's rows following
             // a finger and the list scrolling under it are the same gesture. Failing both, it is the first
             // thing above that scrolls, found once and kept for the rest of the gesture.
-            if (hand == Hand::Finger && contact && !panning && !down) {
+            if (hand == Hand::Finger && contact && !panning && !down &&
+                !(localDrag && localDrag->source.touch == TouchDrag::Handle)) {
                 if (capture->Pans()) panning = capture;
                 else if (!capture->Dragging()) panning = PanTargetFor(capture);
+                panLastX = x;
                 panLastY = y;
                 panLastT = MonotonicSeconds();
-                panSpeedY = 0.0f;
+                panSpeedX = panSpeedY = 0.0f;
             }
             capture->pressed = down;
             if (panning) {
@@ -2787,8 +3902,12 @@ inline bool Surface::MoveTo(float x, float y, Hand hand, bool contact) {
                 panLastT = now;
                 // Smoothed rather than taken whole: one jittery frame at the end of a fling would be the
                 // whole of what the fling is worth.
-                if (dt > 0.001f) panSpeedY = panSpeedY * 0.6f + ((y - panLastY) / dt) * 0.4f;
-                panning->PanMove(0.0f, y - panLastY);
+                if (dt > 0.001f) {
+                    panSpeedX = panSpeedX * 0.6f + ((x - panLastX) / dt) * 0.4f;
+                    panSpeedY = panSpeedY * 0.6f + ((y - panLastY) / dt) * 0.4f;
+                }
+                panning->PanMove(x - panLastX, y - panLastY);
+                panLastX = x;
                 panLastY = y;
             } else {
                 capture->OnDrag(at.x, at.y);
@@ -2803,14 +3922,35 @@ inline bool Surface::MoveTo(float x, float y, Hand hand, bool contact) {
     return changed || tracks;
 }
 
-inline void Surface::ReleaseAt(Hand hand) {
-    if (hand != capturing) return;
+inline void Surface::ReleaseAt(Hand hand, MouseButton button) {
+    if (hand != capturing || (hand == Hand::Mouse && button != captureButton)) return;
+    button = captureButton;
     // The hand is off: whatever the press and any drag did to the caret is finished with, and the caret
     // starts its period over, showing. See `WakeCaret`.
     WakeCaret();
     Widget *w = capture;
     Widget *pan = panning;
     const float speed = panSpeedY;
+    const float speedX = MonotonicSeconds() - panLastT < 0.1 ? panSpeedX : 0.f;
+    if (localDrag && localDrag->position.phase == DragPhase::Dragging) {
+        if (localDrag->finishing) return;
+        if (layoutDirty && hwnd) ArrangeTree();
+        if (!localDrag) return;
+        const auto session = localDrag;
+        session->finishing = true;
+        auto drop = session->ole ? std::optional<LocalDrop>{} : ResolveLocalDrop(pointerX, pointerY);
+        if (localDrag != session) return;
+        const bool commit = drop && drop->commit;
+        EndLocalDrag();
+        capture = nullptr;
+        panning = nullptr;
+        if (GetCapture() == hwnd && hwnd) ReleaseCapture();
+        if (commit) drop->commit(session->source, session->position);
+        else if (!drop && !session->ole && session->source.onUnhandledDrop)
+            session->source.onUnhandledDrop(session->position);
+        return;
+    }
+    EndLocalDrag();
     capture = nullptr;
     panning = nullptr;
     ReleaseCapture();
@@ -2819,7 +3959,7 @@ inline void Surface::ReleaseAt(Hand hand) {
     // the fling is made of. Nothing here is a click.
     if (pan) {
         if (w) w->pressed = false;
-        pan->PanRelease(0.0f, speed);
+        pan->PanRelease(speedX, speed);
         Invalidate();
         return;
     }
@@ -2832,12 +3972,25 @@ inline void Surface::ReleaseAt(Hand hand) {
         const bool click = gesture ? gestureTap : w->pressed;
         w->pressed = false;
         Invalidate();
-        if (w->enabled) w->OnRelease();
+        const auto uid = w->uid;
+        const bool primaryClick = click && button == MouseButton::Left;
+        const bool doubleClick = primaryClick && lastClickWidget == w &&
+            lastClickUid == uid && (MonotonicSeconds() - lastClickTime) * 1000 <= DoubleClickMilliseconds() &&
+            std::fabs(pointerX - lastClickPoint.x) * scale() <= GetSystemMetrics(SM_CXDOUBLECLK) * 0.5f &&
+            std::fabs(pointerY - lastClickPoint.y) * scale() <= GetSystemMetrics(SM_CYDOUBLECLK) * 0.5f;
+        lastClickWidget = primaryClick && !doubleClick ? w : nullptr;
+        lastClickUid = uid;
+        lastClickTime = MonotonicSeconds();
+        lastClickPoint = {pointerX, pointerY};
+        if (w->enabled) w->OnRelease(button);
         // OnClick last, and after the state is already tidy: a click can replace
         // the entire widget list (that is what "next page" is), and touching `w`
         // after that is a use-after-free. OnRelease goes before it for the same
         // reason -- by the time OnClick has returned, `w` may not exist.
-        if (click && w->enabled) w->OnClick();
+        if (click && DragWidgetAttached(w) && w->uid == uid) {
+            if (doubleClick) w->OnDoubleClick();
+            else w->OnClick(button);
+        }
     }
 }
 
@@ -2883,7 +4036,9 @@ inline bool Surface::GestureApply() {
     // looking pressed and find out who the movement belongs to. A control dragging its own value keeps
     // it -- a slider -- and anything else offers it to a container above it, once.
     const bool traveling = gestureDx != 0.0f || gestureDy != 0.0f;
-    if (!gestureLooked && capture && (gestureDragging || traveling)) {
+    const bool ownsDrag = localDrag && (capturing != Hand::Finger ||
+        localDrag->position.phase == DragPhase::Dragging || localDrag->source.touch == TouchDrag::Handle);
+    if (!ownsDrag && !gestureLooked && capture && (gestureDragging || traveling)) {
         gestureLooked = true;
         // **The control is asked first, and that is not the same as asking its parent.** The press
         // landed on it, so a control that pans is the one the drag belongs to -- a pane that draws its
@@ -2895,7 +4050,7 @@ inline bool Surface::GestureApply() {
             capture->pressed = false;
             // A new gesture starts from nothing: the speed the last one ended with is not this hand's.
             panLastT = MonotonicSeconds();
-            panSpeedY = 0.0f;
+            panSpeedX = panSpeedY = 0.0f;
             Invalidate();
             moved = true;
         }
@@ -2910,7 +4065,10 @@ inline bool Surface::GestureApply() {
             const double now = MonotonicSeconds();
             const float dt = (float)(now - panLastT);
             panLastT = now;
-            if (dt > 0.001f) panSpeedY = panSpeedY * 0.6f + (gestureDy / dt) * 0.4f;
+            if (dt > 0.001f) {
+                panSpeedX = panSpeedX * 0.6f + (gestureDx / dt) * 0.4f;
+                panSpeedY = panSpeedY * 0.6f + (gestureDy / dt) * 0.4f;
+            }
             panning->PanMove(gestureDx, gestureDy);
         }
         gestureDx = gestureDy = 0.0f;
@@ -2975,18 +4133,7 @@ inline void Surface::GestureFinish() {
     gestureIdle = 0;
 }
 
-// ---- the three calls that belong to the window, which is what widget.h has only declared --------
-//
-// A node knows how to ask for things and the window knows what to do about them: an arrangement is
-// one walk of the whole tree, and there is no per-widget dirty flag to keep honest.
-
-#include "backend/tree_host.inc"
-
-inline void Surface::SetFocusTo(Widget *w) {
-    if (focused == w) return;
-    if (focused) { focused->focus = false; focused->OnBlur(); }
-    focused = w;
-    if (focused) { focused->focus = true; focused->OnFocus(); }
+inline void Surface::SyncInputFocus() {
     // **The IME follows the focus, and a control that cannot be typed into does not get it.** Windows
     // starts a composition from the keys the *window* receives, whatever the control under the caret
     // thinks, so a read-only field would still open an IME over itself and a PageUp would be taken by a
@@ -3033,11 +4180,6 @@ inline void Window::MoveFocus(int delta) {
     showFocusRing = true;
     SetFocusTo(tab[at]);
 }
-
-// Tab order is document order, which is the order a screen reader reads and the order the controls
-// were added -- a page no longer has to keep anything in step. A layer that is on its way out is not
-// in it: its ring is on its way to being gone, and Tab in the middle of a dismissal belongs to the
-// page that is about to be the only thing there.
 
 // A composition string out of the context, as the wide characters it is made of. Both of the strings an
 // input method hands over are read this way, and neither can be read anywhere but here: the context belongs
@@ -3279,7 +4421,7 @@ inline bool Window::Create(int dipW, int dipH, bool canResize, HICON icon) {
     appIcon = icon;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     if (resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-    hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, ClassName(), Title(), style,
+    hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, ClassName(), DisplayTitle(), style,
                            CW_USEDEFAULT, CW_USEDEFAULT, 100, 100,
                            nullptr, nullptr, wc.hInstance, this);
     if (!hwnd) return false;
@@ -3300,7 +4442,8 @@ inline bool Window::Create(int dipW, int dipH, bool canResize, HICON icon) {
     GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
-    SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER);
+    // Positioning a hidden HWND can still activate it. Leave activation to ShowWindow.
+    SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 
     ApplyThemeToFrame();
     // A page has already built its tree by the time it gets here -- Add forwards to the root widget
@@ -3423,6 +4566,120 @@ inline double MonotonicSeconds() {
 // `Run` returns when the last window in the list is gone, or when something posts WM_QUIT.
 struct App {
     App() = default;
+    // Catalog registrations follow the app's base language. A complete Language
+    // keeps its own base catalog and formatter defaults.
+    void AddLanguage(std::string tag, TranslationCatalog application, TranslationCatalog framework = {}) {
+        Language value{application, framework, {}, tag};
+        RegisterLanguage(std::move(tag), std::move(value), true);
+    }
+    void AddLanguage(std::string tag, Language language) {
+        RegisterLanguage(std::move(tag), std::move(language), false);
+    }
+    void SetBaseLanguage(std::string tag) {
+        if (SameTag(baseTag_, tag)) return;
+        baseTag_ = std::move(tag);
+        RefreshLanguages(true);
+    }
+    // An empty override restores each registration's formatting locale.
+    void SetFormatLocale(std::string locale) {
+        if (formatLocale_ == locale) return;
+        formatLocale_ = std::move(locale);
+        RefreshLanguages(false);
+    }
+    std::string_view LanguageTag() const { return activeTag_; }
+
+    bool SetLanguage(std::string_view tag) {
+        auto *entry = FindLanguage(tag);
+        if (!entry) return false;
+        if (!entry->resolved) {
+            Language value = entry->source;
+            if (entry->useBase) {
+                auto *base = FindLanguage(baseTag_);
+                if (base && base != entry) value.base = base->source.application;
+            }
+            if (!formatLocale_.empty()) value.locale = formatLocale_;
+            entry->resolved = std::make_shared<const Language>(std::move(value));
+        }
+        activeTag_ = entry->tag;
+        ActivateLanguage(entry->resolved);
+        return true;
+    }
+    void SetLanguage(Language language) {
+        activeTag_.clear();
+        ActivateLanguage(std::make_shared<const Language>(std::move(language)));
+    }
+    // Try only explicit parents, never an arbitrary sibling region or script.
+    bool UsePreferredLanguage(std::string_view tag, std::string_view fallback = {}) {
+        while (!tag.empty()) {
+            if (SetLanguage(tag)) return true;
+            auto split = tag.find_last_of("-_");
+            if (split == tag.npos) break;
+            tag = tag.substr(0, split);
+        }
+        return SetLanguage(fallback.empty() ? std::string_view(baseTag_) : fallback);
+    }
+    bool UseSystemLanguage(std::string_view fallback = {}) {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+        const LCID ui = MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT);
+        std::string tag;
+        if (LCIDToLocaleName(ui, name, LOCALE_NAME_MAX_LENGTH, 0))
+            for (const wchar_t *p = name; *p; ++p) tag += static_cast<char>(*p);
+        return UsePreferredLanguage(tag, fallback);
+    }
+private:
+    struct LanguageEntry {
+        std::string tag;
+        Language source;
+        bool useBase;
+        detail::LanguageRef resolved;
+    };
+    std::vector<LanguageEntry> languages_;
+    std::string activeTag_, baseTag_ = "en-US", formatLocale_;
+
+    static bool SameTag(std::string_view a, std::string_view b) {
+        auto fold = [](char c) {
+            if (c == '_') return '-';
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+        };
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (fold(a[i]) != fold(b[i])) return false;
+        return true;
+    }
+    LanguageEntry *FindLanguage(std::string_view tag) {
+        for (auto &entry : languages_)
+            if (SameTag(entry.tag, tag)) return &entry;
+        return nullptr;
+    }
+    void RegisterLanguage(std::string tag, Language value, bool useBase) {
+        if (tag.empty()) throw std::invalid_argument("Empty language tag");
+        const bool base = SameTag(tag, baseTag_);
+        const bool active = SameTag(tag, activeTag_);
+        LanguageEntry next{std::move(tag), std::move(value), useBase, {}};
+        if (auto *entry = FindLanguage(next.tag)) *entry = std::move(next);
+        else languages_.push_back(std::move(next));
+        if (base) RefreshLanguages(true);
+        else if (active) SetLanguage(activeTag_);
+    }
+    void RefreshLanguages(bool baseOnly) {
+        for (auto &entry : languages_)
+            if (!baseOnly || entry.useBase) entry.resolved.reset();
+        if (!activeTag_.empty()) SetLanguage(activeTag_);
+    }
+    void ActivateLanguage(detail::LanguageRef next) {
+        if (language_ == next) return;
+        language_ = std::move(next);
+        // Updating a native title may synchronously dispatch window messages.
+        const auto targets = surfaces;
+        for (Surface *s : targets)
+            if (std::find(surfaces.begin(), surfaces.end(), s) != surfaces.end())
+                s->LanguageChanged();
+    }
+public:
+    const detail::LanguageRef &LanguageContext() const { return language_; }
+private:
+    detail::LanguageRef language_;
+public:
     App(const App &) = delete;
     App &operator=(const App &) = delete;
     ~App();
@@ -3510,10 +4767,21 @@ private:
     void PumpMessage(MSG *msg);
 };
 
+inline const detail::LanguageRef &Surface::LanguageContext() const {
+    return language_ ? language_ : InheritedLanguage();
+}
+
+inline const detail::LanguageRef &Surface::InheritedLanguage() const {
+    return app ? app->LanguageContext() : language_;
+}
+
 inline App::~App() {
     // The App is usually a local in wWinMain and the windows are usually locals after it, so it is
     // the App that goes first. Nothing else would notice that a pointer it kept had died.
-    for (Surface *w : surfaces) w->app = nullptr;
+    for (Surface *w : surfaces) {
+        w->app = nullptr;
+        w->notifiedLanguage_.reset();
+    }
     // A driver that stopped without `Finish` still gets the waitable timer back.
     if (pace) CloseHandle(pace);
 }
@@ -3536,6 +4804,7 @@ inline void App::Add(Surface &w) {
     // is most of an 83 ms transition gone before the first repaint. The caret's timer is the other
     // half, and it is the one that would have been noticed eventually.
     if (running) w.BeginPump();
+    w.LanguageChanged();
 }
 
 inline void App::Remove(Surface &w) {
@@ -3545,6 +4814,9 @@ inline void App::Remove(Surface &w) {
         break;
     }
     w.app = nullptr;
+    // Remove also runs from destructors. Do not call into a dying control tree.
+    w.notifiedLanguage_.reset();
+    w.layoutDirty = true;
     // **An app ends when the program's own window goes** -- or, if it never had one, when the last surface that is
     // not a popup goes. Not when the list is empty: a menu and a tip are `Popup`s, and one that has ever been shown
     // stays in this loop for as long as the page does, so an app that waited for an empty list waited forever after
@@ -3589,6 +4861,7 @@ inline bool App::Moving() {
         // A surface that is not moving still has to keep its own flag honest: false means its
         // Invalidate() sets an update region and its WM_PAINT does the drawing, which is how a
         // surface that is not animating is meant to be repainted.
+        if (!on) w->previousAnimationBounds = {};
         w->animOn = on;
         if (on) any = true;
     }
@@ -3649,7 +4922,182 @@ inline bool App::Drain() {
     return true;
 }
 
+namespace detail {
+
+class WindowDropTarget final : public DragComObject<IDropTarget> {
+public:
+    explicit WindowDropTarget(Window &window) : window_(&window) {}
+
+    void Detach(bool notify = true) {
+        if (notify) DetachData();
+        window_ = nullptr;
+        data_.Reset();
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *object, DWORD keys, POINTL point,
+                                         DWORD *effect) override {
+        if (!effect) return E_POINTER;
+        return Dispatch(effect, [&] {
+            Leave();
+            data_ = object;
+            preferred_ = DropDataView(object).PreferredAction();
+            Route(keys, point, *effect, false);
+        });
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL point, DWORD *effect) override {
+        if (!effect) return E_POINTER;
+        return Dispatch(effect, [&] { Route(keys, point, *effect, false); });
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        return Dispatch(nullptr, [&] { DetachData(); });
+    }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject *object, DWORD keys, POINTL point,
+                                    DWORD *effect) override {
+        if (!effect) return E_POINTER;
+        return Dispatch(effect, [&] {
+            data_ = object;
+            Route(keys, point, *effect, true);
+            DetachData();
+        });
+    }
+
+private:
+    Window *window_;
+    Microsoft::WRL::ComPtr<IDataObject> data_;
+    DropAction preferred_ = DropAction::None;
+    std::optional<int> hovered_;
+
+    template<class Callback>
+    HRESULT Dispatch(DWORD *effect, Callback callback) {
+        Microsoft::WRL::ComPtr<IDropTarget> keepAlive(this);
+        if (!window_) {
+            if (effect) *effect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        Surface::Dispatch frame(window_);
+        try {
+            callback();
+            return S_OK;
+        } catch (...) {
+            if (effect) *effect = DROPEFFECT_NONE;
+            DetachData();
+            return E_FAIL;
+        }
+    }
+
+    void Leave() noexcept {
+        if (!window_) return;
+        auto uid = std::exchange(hovered_, std::nullopt);
+        if (!uid) return;
+        if (auto *widget = window_->FindUid(window_->content.get(), *uid)) {
+            try { widget->OnDropHoverChanged(false); }
+            catch (...) {} // Cleanup also runs on the COM error and window destruction paths.
+        }
+    }
+
+    void DetachData() {
+        Leave();
+        if (window_) {
+            window_->oleDragOver = false;
+            if (window_->hwnd) InvalidateRect(window_->hwnd, nullptr, FALSE);
+        }
+        data_.Reset();
+        preferred_ = DropAction::None;
+    }
+
+    void Route(DWORD keys, POINTL screen, DWORD &effect, bool dropping) {
+        const auto allowed = static_cast<DropAction>(std::exchange(effect, DROPEFFECT_NONE));
+        Window *window = window_;
+        Microsoft::WRL::ComPtr<IDataObject> object = data_;
+        if (!window || !object) return;
+        POINT point{screen.x, screen.y};
+        if (!ScreenToClient(window->hwnd, &point)) return;
+        RECT client{};
+        if (!GetClientRect(window->hwnd, &client) || !PtInRect(&client, point)) {
+            Leave();
+            if (window_ == window) Repaint();
+            return;
+        }
+        const float x = static_cast<float>(point.x) / window->scale();
+        const float y = static_cast<float>(point.y) / window->scale();
+        const bool insideContent = window->content && Inside(window->DrawnBox(window->content.get()), x, y);
+        Widget *widget = insideContent ? window->HitTest(x, y) : nullptr;
+        Layer *modal = window->TopLayer();
+        if (!widget && insideContent && !modal && !window->LeavingLayer())
+            widget = window->content.get();
+        const DropDataView data(object.Get());
+        const auto proposed = ProposedDrop(allowed, preferred_, keys);
+        for (; widget && (!modal || modal->Holds(widget)); widget = widget->parent) {
+            if (!window->DragWidgetAttached(widget) || !widget->AcceptsDrops()) continue;
+            const int uid = widget->uid;
+            auto event = DropEvent{data, window->LocalPoint(widget, x, y), allowed, proposed, keys};
+            const auto action = widget->OnDropOver(event);
+            if (window_ != window) return;
+            if (window->FindUid(window->content.get(), uid) != widget) break;
+            if (!AllowsDrop(allowed, action)) continue;
+            if (hovered_ != uid) {
+                Leave();
+                if (window_ != window || window->FindUid(window->content.get(), uid) != widget)
+                    return;
+                if (!dropping) {
+                    hovered_ = uid;
+                    widget->OnDropHoverChanged(true);
+                }
+            }
+            if (window_ != window) return;
+            if (dropping) {
+                Leave();
+                if (window_ != window || window->FindUid(window->content.get(), uid) != widget)
+                    return;
+                if (widget->OnDrop(event, action)) effect = static_cast<DWORD>(action);
+            } else if (window->FindUid(window->content.get(), uid) == widget) {
+                effect = static_cast<DWORD>(action);
+            }
+            if (window_ == window) Repaint();
+            return;
+        }
+        Leave();
+        if (window_ == window) Repaint();
+    }
+
+    void Repaint() {
+        window_->oleDragOver = true;
+        if (window_->hwnd) InvalidateRect(window_->hwnd, nullptr, FALSE);
+    }
+};
+
+}  // namespace detail
+
+inline HRESULT Window::EnableDropTarget(bool enable) {
+    if (enable) {
+        if (dropTarget) return S_FALSE;
+        if (!alive || !hwnd || !IsWindow(hwnd)) return DRAGDROP_E_INVALIDHWND;
+        if (!OnUiThread()) return RPC_E_WRONG_THREAD;
+        const HRESULT ole = detail::EnsureOleForDrag();
+        if (FAILED(ole)) return ole;
+        auto *receiver = new (std::nothrow) detail::WindowDropTarget(*this);
+        if (!receiver) return E_OUTOFMEMORY;
+        Microsoft::WRL::ComPtr<IDropTarget> owner;
+        owner.Attach(receiver);
+        const HRESULT status = RegisterDragDrop(hwnd, receiver);
+        if (SUCCEEDED(status)) dropTarget = std::move(owner);
+        return status;
+    }
+    if (!dropTarget) return S_FALSE;
+    if (!OnUiThread()) return RPC_E_WRONG_THREAD;
+    Surface::Dispatch frame(this);
+    auto receiver = std::move(dropTarget);
+    const HRESULT status = RevokeDragDrop(hwnd);
+    static_cast<detail::WindowDropTarget *>(receiver.Get())->Detach();
+    return status;
+}
+
 inline Window::~Window() {
+    if (dropTarget) {
+        static_cast<detail::WindowDropTarget *>(dropTarget.Get())->Detach(false);
+        RevokeDragDrop(hwnd);
+        dropTarget.Reset();
+    }
     // A window that dies while it is still in an app takes itself out of it: the app holds bare
     // pointers, and this may be the last thing that happens to either of them.
     if (app) app->Remove(*this);
@@ -3734,6 +5182,7 @@ inline void Surface::WakeCaret() {
 // one thing here that survives -- a window closing is not a reason to take the theme away from the
 // menu that is still open, or from the window that is still running.
 inline void Surface::EndPump() {
+    EndLocalDrag();
     caretTimer.Stop();
     ReleaseDevice();
 }
@@ -4080,7 +5529,7 @@ struct UiaElement : IRawElementProviderSimple,
                     IExpandCollapseProvider,
                     IScrollProvider,
                     ISelectionProvider,
-                    ISelectionItemProvider {
+                    ISelectionItemProvider, IScrollItemProvider {
     // `uid` 0 is the window itself, which is the root of the tree; `item` is which of that widget's
     // items this element is, or -1 for the widget itself. See `Widget::AccessibleItems`.
     UiaElement(Surface *w, int uid, int item = -1) : win(w), widget(uid), item(item) {}
@@ -4109,6 +5558,8 @@ struct UiaElement : IRawElementProviderSimple,
             *out = static_cast<IScrollProvider *>(this);
         else if (iid == __uuidof(ISelectionProvider))
             *out = static_cast<ISelectionProvider *>(this);
+        else if (iid == __uuidof(IScrollItemProvider))
+            *out = static_cast<IScrollItemProvider *>(this);
         else if (iid == __uuidof(ISelectionItemProvider))
             *out = static_cast<ISelectionItemProvider *>(this);
         else
@@ -4146,8 +5597,15 @@ struct UiaElement : IRawElementProviderSimple,
         *out = nullptr;
         Widget *w = Target();
         if (!w) return S_OK;
+        if (item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (IsItem()) {
-            // An item is a row of something: the one pattern it can have is being the chosen one.
+            Widget::Item it;
+            Item(&it);
+            if (id == UIA_ScrollItemPatternId && it.level) *out = static_cast<IScrollItemProvider *>(this);
+            if (id == UIA_InvokePatternId && it.invokable) *out = static_cast<IInvokeProvider *>(this);
+            if (id == UIA_TogglePatternId && it.toggle >= 0) *out = static_cast<IToggleProvider *>(this);
+            if (id == UIA_ExpandCollapsePatternId && it.expanded >= 0)
+                *out = static_cast<IExpandCollapseProvider *>(this);
             if (id == UIA_SelectionItemPatternId && SelectableItem())
                 *out = static_cast<ISelectionItemProvider *>(this);
         } else if (id == UIA_InvokePatternId && w->AccessibleActionable()) {
@@ -4162,7 +5620,7 @@ struct UiaElement : IRawElementProviderSimple,
             *out = static_cast<IExpandCollapseProvider *>(this);
         } else if (id == UIA_ScrollPatternId && CanScroll(*w)) {
             *out = static_cast<IScrollProvider *>(this);
-        } else if (id == UIA_SelectionPatternId && w->AccessibleItems() > 0) {
+        } else if (id == UIA_SelectionPatternId && (w->AccessibleHierarchy() || w->AccessibleItems() > 0)) {
             *out = static_cast<ISelectionProvider *>(this);
         }
         if (*out) AddRef();
@@ -4180,7 +5638,7 @@ struct UiaElement : IRawElementProviderSimple,
             // The window itself: enough to place the tree inside a screen, and no more than that.
             switch (id) {
             case UIA_ControlTypePropertyId:   return SmallInt(out, UIA_WindowControlTypeId);
-            case UIA_NamePropertyId:          return Text(out, win->Title());
+            case UIA_NamePropertyId:          return Text(out, win->DisplayTitle());
             case UIA_IsEnabledPropertyId:     return Flag(out, true);
             case UIA_FrameworkIdPropertyId:   return Text(out, L"Micula");
             case UIA_BoundingRectanglePropertyId: return BoxOf(out, box);
@@ -4191,49 +5649,57 @@ struct UiaElement : IRawElementProviderSimple,
         }
         Widget::Item it;
         const bool isItem = Item(&it);
+        if (item >= 0 && !isItem) return UIA_E_ELEMENTNOTAVAILABLE;
         switch (id) {
         case UIA_ControlTypePropertyId:
             return SmallInt(out, isItem ? it.type : w->AccessibleType());
         case UIA_NamePropertyId:
             return Text(out, isItem ? it.name : w->AccessibleLabel());
-        case UIA_HelpTextPropertyId:                 return Text(out, w->tips.c_str());
-        case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled);
+        case UIA_AutomationIdPropertyId:
+            return isItem ? S_OK : Text(out, w->GetAutomationId().c_str());
+        case UIA_HelpTextPropertyId:
+            return Text(out, isItem ? w->GetTips().c_str() : w->GetAccessibleDescription().c_str());
+        case UIA_IsEnabledPropertyId:                return Flag(out, w->enabled && it.enabled);
         // **A control nothing can show is off screen**, and so is an item a list has carried out of its
         // panel: what is not drawn is not there as far as a client is concerned, and a screen reader
         // that read out the rows a scroll had taken away from the panel would be reading the wrong list.
         // See `VisibleArea`.
         case UIA_IsOffscreenPropertyId:
-            return Flag(out, !w->visible || (isItem ? !it.onscreen : BoxIsEmpty(VisibleBox(*w))));
+            return Flag(out, !w->visible || (isItem ? !it.onscreen : BoxIsEmpty(AccessibilityTree::Bounds(*win, *w))));
         // A control that is switched off is not one the focus can be put on: the tab order and the
         // hit test both pass it by, and a client asking this is told the same thing they are.
         case UIA_IsKeyboardFocusablePropertyId:
-            return Flag(out, !isItem && w->enabled && w->Focusable());
-        case UIA_HasKeyboardFocusPropertyId:         return Flag(out, !isItem && win->focused == w);
+            return Flag(out, (!isItem || it.level) && it.enabled && w->enabled && w->Focusable());
+        case UIA_HasKeyboardFocusPropertyId:         return Flag(out, win->focused == w && item == w->AccessibleFocusedKey());
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:         return Flag(out, w->AccessibleControlElement());
         case UIA_FrameworkIdPropertyId:              return Text(out, L"Micula");
         case UIA_BoundingRectanglePropertyId:        return BoxOf(out, box);
         // Where an item sits in the set it belongs to, which is what a screen reader says "3 of 40"
         // with. The place, not the page's own index: an item is usually the only one that has both.
-        case UIA_PositionInSetPropertyId:            return isItem ? SmallInt(out, item + 1) : S_OK;
+        case UIA_LevelPropertyId: return it.level ? SmallInt(out, it.level) : S_OK;
+        case UIA_PositionInSetPropertyId: return isItem ? SmallInt(out, it.level ? it.position : item + 1) : S_OK;
         case UIA_SizeOfSetPropertyId:
-            return isItem ? SmallInt(out, w->AccessibleItems()) : S_OK;
-        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, !isItem && w->AccessibleActionable());
+            return isItem ? SmallInt(out, it.level ? it.siblings : w->AccessibleItems()) : S_OK;
+        case UIA_IsScrollItemPatternAvailablePropertyId: return Flag(out, it.level > 0);
+        case UIA_SelectionCanSelectMultiplePropertyId: return Flag(out, !isItem && w->AccessibleMultiple());
+        case UIA_ToggleToggleStatePropertyId: return SmallInt(out, isItem ? it.toggle : w->AccessibleToggle());
+        case UIA_IsInvokePatternAvailablePropertyId: return Flag(out, isItem ? it.invokable : w->AccessibleActionable());
         case UIA_IsTogglePatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleToggle() >= 0);
+            return Flag(out, isItem ? it.toggle >= 0 : w->AccessibleToggle() >= 0);
         case UIA_IsValuePatternAvailablePropertyId:  return Flag(out, !isItem && HasText(*w));
         case UIA_IsRangeValuePatternAvailablePropertyId:
             return Flag(out, !isItem && HasRange(*w));
         case UIA_IsScrollPatternAvailablePropertyId: return Flag(out, !isItem && CanScroll(*w));
         case UIA_IsExpandCollapsePatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleExpanded() >= 0);
+            return Flag(out, isItem ? it.expanded >= 0 : w->AccessibleExpanded() >= 0);
         case UIA_IsSelectionPatternAvailablePropertyId:
-            return Flag(out, !isItem && w->AccessibleItems() > 0);
+            return Flag(out, !isItem && (w->AccessibleHierarchy() || w->AccessibleItems() > 0));
         case UIA_IsSelectionItemPatternAvailablePropertyId:
             return Flag(out, isItem && it.index >= 0);
         case UIA_SelectionItemIsSelectedPropertyId:  return Flag(out, isItem && it.selected);
         case UIA_ExpandCollapseExpandCollapseStatePropertyId:
-            return SmallInt(out, w->AccessibleExpanded() == 1 ? ExpandCollapseState_Expanded
+            return SmallInt(out, isItem ? it.expanded : w->AccessibleExpanded() == 1 ? ExpandCollapseState_Expanded
                                                               : ExpandCollapseState_Collapsed);
         // The property and the pattern's own `get_IsReadOnly` are one answer: a client that asks
         // whether it may write gets the same word either way. An item has no value to write.
@@ -4266,52 +5732,13 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return Navigate(dir, out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
-        // An item: the widget it is an item of is its parent, and the items beside it are its siblings.
-        // It has no children of its own -- an item is one thing to read, and the widget that draws it
-        // is what a client asks about what is inside it.
-        if (item >= 0) {
-            Widget *w = Target();
-            if (!w) return S_OK;
-            const int n = w->AccessibleItems();
-            if (dir == NavigateDirection_Parent) *out = new UiaElement(win, widget, -1);
-            else if (dir == NavigateDirection_NextSibling && item + 1 < n)
-                *out = new UiaElement(win, widget, item + 1);
-            else if (dir == NavigateDirection_PreviousSibling && item > 0)
-                *out = new UiaElement(win, widget, item - 1);
-            return S_OK;
+        Widget *host = widget ? Target() : win->content.get();
+        if (host && host->AccessibleHierarchy() && item >= 0 && !Item()) return UIA_E_ELEMENTNOTAVAILABLE;
+        auto node = AccessibilityTree::Navigate({host, item}, static_cast<AccessibleDirection>(dir));
+        if (node.widget) {
+            int id = node.widget == win->content.get() ? 0 : node.widget->uid;
+            *out = new UiaElement(win, id, node.item);
         }
-        // First and last child, from any element: what the children *are* is the host's business --
-        // items for a widget that draws a set of them, child widgets for one that does not.
-        Widget *host = Host();
-        const int count = VisibleChildren(host);
-        if (dir == NavigateDirection_FirstChild && count > 0) {
-            *out = ChildAt(host, 0);
-            return S_OK;
-        }
-        if (dir == NavigateDirection_LastChild && count > 0) {
-            *out = ChildAt(host, count - 1);
-            return S_OK;
-        }
-        // No parent above the window: the HWND is the root's host, not its parent.
-        if (!widget) return S_OK;
-        if (dir == NavigateDirection_Parent) {
-            // The parent widget, and the window for one whose parent is the root widget -- which is not
-            // an element of its own, because the window already is one.
-            Widget *p = Target();
-            Widget *up = p ? p->parent : nullptr;
-            *out = new UiaElement(win, (up && up != win->content.get()) ? up->uid : 0);
-            return S_OK;
-        }
-        // A sibling is one of the *parent's* children, so the set to count and walk is the parent's.
-        Widget *p = Target();
-        Widget *parent = p ? p->parent : nullptr;
-        const int at = SiblingIndex(p);
-        const int among = VisibleChildren(parent ? parent : win->content.get());
-        if (at < 0) return S_OK;
-        if (dir == NavigateDirection_NextSibling && at + 1 < among)
-            *out = ChildAt(parent ? parent : win->content.get(), at + 1);
-        else if (dir == NavigateDirection_PreviousSibling && at > 0)
-            *out = ChildAt(parent ? parent : win->content.get(), at - 1);
         return S_OK;
     }
 
@@ -4366,8 +5793,14 @@ struct UiaElement : IRawElementProviderSimple,
         // out of the container showing it is reported with the sliver that is still there -- which is
         // nothing, which is an empty rectangle, which is what `IsOffscreen` says about it too.
         Widget::Item it;
-        const D2D1_RECT_F r = Item(&it) ? (it.onscreen ? Clipped(*w, it.box) : D2D1_RECT_F{ 0, 0, 0, 0 })
-                                        : VisibleBox(*w);
+        if (item >= 0 && !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (it.level) {
+            const auto visual = w->VisualBounds();
+            const float dx = visual.left - w->rect.left, dy = visual.top - w->rect.top;
+            it.box = Rect(it.box.left + dx, it.box.top + dy, Width(it.box), Height(it.box));
+        }
+        const RectF r = item < 0 ? AccessibilityTree::Bounds(*win, *w)
+                                 : (it.onscreen ? AccessibilityTree::Bounds(*win, *w, it.box) : RectF{});
         *out = { origin.x + (double)r.left * s, origin.y + (double)r.top * s,
                  (double)(r.right - r.left) * s, (double)(r.bottom - r.top) * s };
         return S_OK;
@@ -4382,6 +5815,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return SetFocus(); });
         Widget *w = Target();
         if (!w || !w->Focusable()) return S_OK;
+        if (item >= 0 && w->AccessibleHierarchy() && !w->AccessibleFocusKey(item))
+            return UIA_E_ELEMENTNOTAVAILABLE;
         win->showFocusRing = true;
         win->SetFocusTo(w);              // the one place the focus event is raised from
         win->Invalidate();
@@ -4406,8 +5841,8 @@ struct UiaElement : IRawElementProviderSimple,
         const double s = win->scale();
         POINT origin = { 0, 0 };
         ClientToScreen(win->hwnd, &origin);
-        Widget *w = win->HitTest((float)((x - origin.x) / s), (float)((y - origin.y) / s));
-        if (w) *out = new UiaElement(win, w->uid);
+        auto node = AccessibilityTree::Hit(*win, Point(float((x-origin.x)/s), float((y-origin.y)/s)));
+        if (node.widget) *out = new UiaElement(win, node.widget->uid, node.item);
         return S_OK;
     }
 
@@ -4415,7 +5850,7 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return GetFocus(out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
-        if (win->focused) *out = new UiaElement(win, win->focused->uid);
+        if (win->focused) *out = new UiaElement(win, win->focused->uid, win->focused->AccessibleFocusedKey());
         return S_OK;
     }
 
@@ -4423,9 +5858,20 @@ struct UiaElement : IRawElementProviderSimple,
     // Both are the keyboard's own action: `OnActivate` is Space, which presses a button and
     // switches a switch. A disabled control still answers and says it cannot, which is what a
     // client draws a greyed item from -- silence would look like a control without the pattern.
+    HRESULT STDMETHODCALLTYPE ScrollIntoView() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return ScrollIntoView(); });
+        auto *w = Target();
+        return w && w->AccessibleScrollKey(item) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
     HRESULT STDMETHODCALLTYPE Invoke() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Invoke(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleInvokeKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || !w->AccessibleActionable()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         w->OnActivate();
@@ -4436,6 +5882,12 @@ struct UiaElement : IRawElementProviderSimple,
     HRESULT STDMETHODCALLTYPE Toggle() override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return Toggle(); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleToggleKey(item) ? S_OK : UIA_E_NOTSUPPORTED;
+        }
         if (!w || w->AccessibleToggle() < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         // And a control that may not be changed says so -- the same refusal `SetValue` gives --
@@ -4450,7 +5902,8 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_ToggleState(out); });
         if (!out) return E_INVALIDARG;
         Widget *w = Target();
-        const int state = w ? w->AccessibleToggle() : -1;
+        Widget::Item it;
+        const int state = item >= 0 ? (Item(&it) ? it.toggle : -1) : w ? w->AccessibleToggle() : -1;
         if (state < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         *out = state == 1 ? ToggleState_On
              : state == 2 ? ToggleState_Indeterminate
@@ -4564,9 +6017,11 @@ struct UiaElement : IRawElementProviderSimple,
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_ExpandCollapseState(out); });
         if (!out) return E_INVALIDARG;
         Widget *w = Target();
-        const int state = w ? w->AccessibleExpanded() : -1;
+        Widget::Item it;
+        if (item >= 0 && !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int state = item >= 0 ? it.expanded : w ? w->AccessibleExpanded() : -1;
         if (state < 0) return UIA_E_ELEMENTNOTAVAILABLE;
-        *out = state == 1 ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        *out = static_cast<ExpandCollapseState>(state);
         return S_OK;
     }
 
@@ -4665,19 +6120,14 @@ struct UiaElement : IRawElementProviderSimple,
     }
 
     // ---- which of a set is chosen -------------------------------------------------------------
-    // The set is the widget and the chosen thing is one of its items: one choice out of the rows of a
-    // list, the cells of a segmented control, the items of a pane. Choosing is `Select`, which goes
-    // through the control's own path, and `RemoveFromSelection` has nothing to do -- see below.
+    // Query selected keys without asking for the geometry of every item.
     HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY **out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return GetSelection(out); });
         if (!out) return E_INVALIDARG;
         *out = nullptr;
         Widget *w = Target();
         if (!w) return UIA_E_ELEMENTNOTAVAILABLE;
-        std::vector<int> chosen;
-        Widget::Item it;
-        for (int i = 0; i < w->AccessibleItems(); i++)
-            if (w->AccessibleItem(i, it) && it.selected) chosen.push_back(i);
+        const auto chosen = w->AccessibleSelection();
         SAFEARRAY *a = SafeArrayCreateVector(VT_UNKNOWN, 0, (ULONG)chosen.size());
         if (!a) return E_OUTOFMEMORY;
         for (size_t k = 0; k < chosen.size(); k++) {
@@ -4693,16 +6143,16 @@ struct UiaElement : IRawElementProviderSimple,
         *out = a;
         return S_OK;
     }
-    // One choice, and the set is never empty: a drop-down always names something and a pane is always
-    // on something. A client that offers a "clear" would be offering a state the control cannot be in.
     HRESULT STDMETHODCALLTYPE get_CanSelectMultiple(BOOL *out) override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return get_CanSelectMultiple(out); });
         if (!out) return E_INVALIDARG;
-        *out = FALSE;
+        *out = Target() && Target()->AccessibleMultiple();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_IsSelectionRequired(BOOL *out) override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelectionRequired(out); });
         if (!out) return E_INVALIDARG;
-        *out = TRUE;
+        *out = !(Target() && Target()->AccessibleHierarchy());
         return S_OK;
     }
 
@@ -4714,18 +6164,26 @@ struct UiaElement : IRawElementProviderSimple,
         Widget::Item it;
         if (!w || !Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
+        if (!it.enabled) return UIA_E_ELEMENTNOTENABLED;
         if (it.index < 0) return UIA_E_NOTSUPPORTED;   // an item that is not a place a choice can be
         if (!w->AccessibleSelect(it.index)) return UIA_E_NOTSUPPORTED;
         win->Invalidate();
         return S_OK;
     }
-    // The same thing here, because there is one of them: this control's set always has a choice in it
-    // and cannot have two. See `get_CanSelectMultiple`.
-    HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
-    // **Nothing can be taken out of the set.** `IsSelectionRequired` is true, so a client asking for
-    // the choice to be cleared is asking for a state this control cannot be in -- which is answered
-    // rather than ignored, because a client that gets an answer can stop offering it.
-    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return UIA_E_NOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return AddToSelection(); });
+        if (!Item()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Target()->AccessibleHierarchy()) return Select();
+        return Target()->AccessibleChangeSelection(item, true) ? S_OK : UIA_E_INVALIDOPERATION;
+    }
+    // Optional selection is supported by hierarchical controls.
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+        if (win && !win->OnUiThread()) return OnFrame([&] { return RemoveFromSelection(); });
+        Widget::Item it;
+        if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Target()->AccessibleHierarchy()) return UIA_E_NOTSUPPORTED;
+        return Target()->AccessibleChangeSelection(item, false) ? S_OK : UIA_E_NOTSUPPORTED;
+    }
     HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *out) override {
         if (win && !win->OnUiThread()) return OnFrame([&] { return get_IsSelected(out); });
         if (!out) return E_INVALIDARG;
@@ -4775,7 +6233,7 @@ private:
     // `Target`, and is why every caller has to ask rather than hold.
     bool Item(Widget::Item *out = nullptr) const {
         Widget *w = Target();
-        if (!w || item < 0 || item >= w->AccessibleItems()) return false;
+        if (!w || item < 0 || (!w->AccessibleHierarchy() && item >= w->AccessibleItems())) return false;
         Widget::Item it;
         if (!w->AccessibleItem(item, it)) return false;
         if (out) *out = it;
@@ -4809,72 +6267,18 @@ private:
     HRESULT SetExpanded(bool open) {
         if (win && !win->OnUiThread()) return OnFrame([&] { return SetExpanded(open); });
         Widget *w = Target();
+        if (w && item >= 0) {
+            Widget::Item it;
+            if (!Item(&it)) return UIA_E_ELEMENTNOTAVAILABLE;
+            if (!w->enabled || !it.enabled) return UIA_E_ELEMENTNOTENABLED;
+            return w->AccessibleExpandKey(item, open) ? S_OK : UIA_E_INVALIDOPERATION;
+        }
         if (!w || IsItem() || w->AccessibleExpanded() < 0) return UIA_E_ELEMENTNOTAVAILABLE;
         if (!w->enabled) return UIA_E_ELEMENTNOTENABLED;
         if (!w->AccessibleSetExpanded(open)) return UIA_E_NOTSUPPORTED;
         win->Invalidate();
         return S_OK;
     }
-    // **What is really on screen, in the client area and in DIPs**: where the widget is drawn, cut by
-    // the containers above it that clip. A widget a scroll has taken out of the container showing it
-    // comes back empty, which is what `IsOffscreen` is, and what keeps a client from drawing a
-    // highlight around a row nobody can see. `VisibleArea` answers with all of them together.
-    D2D1_RECT_F VisibleBox(const Widget &w) const {
-        return Cut(win->OriginOf(&w), w.VisibleArea(), w.placed ? w.drawn : w.rect);
-    }
-    // The same for a box inside the widget -- an item's row -- which is written in the space the
-    // widget's `rect` is in, and is a whole item only for as long as the container shows all of it.
-    D2D1_RECT_F Clipped(const Widget &w, const D2D1_RECT_F &box) const {
-        return Cut(win->OriginOf(&w), w.VisibleArea(), box);
-    }
-    static D2D1_RECT_F Cut(const D2D1_POINT_2F &origin, const D2D1_RECT_F &seen,
-                           const D2D1_RECT_F &box) {
-        const float l = (std::max)(box.left, seen.left), t = (std::max)(box.top, seen.top);
-        const float r = (std::max)(l, (std::min)(box.right, seen.right));
-        const float b = (std::max)(t, (std::min)(box.bottom, seen.bottom));
-        return { origin.x + l, origin.y + t, origin.x + r, origin.y + b };
-    }
-    // The widget whose children this element reports: the widget the uid names, and for the window
-    // itself the root widget -- whose box is the client area, and which is not an element of its own
-    // because the window already is one.
-    Widget *Host() const { return widget ? Target() : win->content.get(); }
-    // How many children the host has: the items for a widget that is made of them, and the visible
-    // child widgets for one that is not. An element that *is* an item has none either way: an item is
-    // one thing to read, and what is inside it is the widget's business.
-    int VisibleChildren(const Widget *host) const {
-        if (!host) return 0;
-        const int items = host->AccessibleItems();
-        if (items > 0) return items;
-        if (host == Target() && item >= 0) return 0;
-        int n = 0;
-        for (const auto &child : host->children)
-            if (child->AccessibleVisible()) n++;
-        return n;
-    }
-    UiaElement *ChildAt(const Widget *host, int index) const {
-        if (!host || index < 0) return nullptr;
-        const int items = host->AccessibleItems();
-        if (items > 0) return index < items ? new UiaElement(win, host->uid, index) : nullptr;
-        if (host == Target() && item >= 0) return nullptr;
-        for (const auto &child : host->children)
-            if (child->AccessibleVisible() && index-- == 0) return new UiaElement(win, child->uid);
-        return nullptr;
-    }
-    // Where a widget sits among the children its parent reports, which is the order a client visits
-    // them in -- and what is not drawn is not there as far as a client is concerned, so an invisible
-    // child is not counted. -1 for a widget that is not among them: the child widgets of a parent that
-    // is made of items are not in the tree at all.
-    static int SiblingIndex(const Widget *w) {
-        if (!w || !w->parent || w->parent->AccessibleItems() > 0) return -1;
-        int n = 0;
-        for (const auto &child : w->parent->children) {
-            if (!child->AccessibleVisible()) continue;
-            if (child.get() == w) return n;
-            n++;
-        }
-        return -1;
-    }
-
     // A property, four ways, into a VARIANT the caller has already initialised. One that is not
     // answered stays VT_EMPTY, which is UIA's own way of saying "no value here".
     static HRESULT Text(VARIANT *out, const wchar_t *s) {
@@ -4924,9 +6328,7 @@ inline IRawElementProviderSimple *Surface::UiaRoot() { return new UiaElement(thi
 inline Widget *Surface::UiaFind(int uid) const {
     if (!uid) return nullptr;
     Widget *w = FindUid(content.get(), uid);
-    for (Widget *at = w; at; at = at->parent)
-        if (!at->AccessibleVisible()) return nullptr;
-    return w;
+    return AccessibilityTree::Visible(w) ? w : nullptr;
 }
 
 inline Widget *Surface::FindUid(Widget *w, int uid) const {
@@ -4942,7 +6344,7 @@ inline Widget *Surface::FindUid(Widget *w, int uid) const {
 inline void Surface::UiaFocusChanged() {
     const uiaapi::Api &uia = uiaapi::Get();
     if (!uia.Ready() || !uia.ClientsAreListening()) return;
-    UiaElement *e = new UiaElement(this, focused ? focused->uid : 0);
+    UiaElement *e = new UiaElement(this, focused ? focused->uid : 0, focused ? focused->AccessibleFocusedKey() : -1);
     uia.RaiseAutomationEvent(e, UIA_AutomationFocusChangedEventId);
     e->Release();
 }
@@ -4968,6 +6370,7 @@ inline void Window::UiaAnnounce() {
 
     // One pass, and the only pass: what a control says is asked of the control, so there is nothing
     // kept in step and nothing a page can forget to tell.
+    const bool listening = uia.ClientsAreListening();
     uiaNow.clear();
     std::function<void(Widget *, int)> look = [&](Widget *w, int parentUid) {
         UiaSeen &s = uiaNow[w->uid];
@@ -4988,10 +6391,50 @@ inline void Window::UiaAnnounce() {
         s.hasScroll = w->AccessibleScroll(s.scroll, view, can);
         s.scroll *= 100.0f;
         const int items = w->AccessibleItems();
-        s.chosen.resize((size_t)items);
-        for (int i = 0; i < items; i++) {
-            Widget::Item it;
-            s.chosen[(size_t)i] = (w->AccessibleItem(i, it) && it.selected) ? 1 : 0;
+        // Pure geometry changes do not invalidate node identity or expansion state.
+        s.version = w->AccessibleStructureVersion();
+        auto previous = uiaSeen.find(w->uid);
+        s.reused = s.version && previous != uiaSeen.end() && previous->second.version == s.version;
+        if (items) s.selection = w->AccessibleSelection();
+        s.focusKey = w == focused ? w->AccessibleFocusedKey() : -1;
+        s.hierarchical = w->AccessibleHierarchy();
+        s.virtualSource = w->AccessibleVirtualSource();
+        if (s.virtualSource) {
+            s.toggles = w->TakeAccessibleToggles();
+        } else if (s.hierarchical) {
+            auto edits = w->TakeAccessibleChanges();
+            if (s.reused && previous->second.hierarchy.retired > previous->second.hierarchy.names.size() / 2)
+                s.reused = false;
+            // Keep a baseline even when no client is attached. Reuse its storage whenever
+            // the prior frame does not need to be compared with this one.
+            if (previous != uiaSeen.end() && (s.reused || !listening))
+                s.hierarchy = std::move(previous->second.hierarchy);
+            if (!s.reused) {
+                s.hierarchy.entries.clear();
+                s.hierarchy.names.clear();
+                s.hierarchy.retired = 0;
+                s.hierarchy.entries.reserve(items);
+                if (listening && previous != uiaSeen.end() && items >= previous->second.items / 2)
+                    s.hierarchy.names.reserve(previous->second.hierarchy.names.size() + 64);
+                w->AccessibleSnapshot(s.hierarchy);
+            } else for (int i : edits) {
+                if (i < 0 || size_t(i) >= s.hierarchy.entries.size()) continue;
+                auto &entry = s.hierarchy.entries[i];
+                Widget::Item item;
+                if (!w->AccessibleItem(entry.key, item)) continue;
+                const auto *before = s.hierarchy.names.c_str() + entry.name;
+                const auto *name = item.name ? item.name : L"";
+                const bool renamed = std::wcscmp(before, name) != 0;
+                if (!renamed && item.toggle == entry.toggle) continue;
+                if (listening) s.edits.push_back({i, entry.toggle, entry.name});
+                if (renamed) {
+                    s.hierarchy.retired += std::wcslen(before) + 1;
+                    entry.name = s.hierarchy.names.size();
+                    s.hierarchy.names.append(name);
+                    s.hierarchy.names.push_back(L'\0');
+                }
+                entry.toggle = item.toggle;
+            }
         }
         s.items = items;
         s.kids.clear();
@@ -5002,18 +6445,21 @@ inline void Window::UiaAnnounce() {
         }
     };
     look(content.get(), 0);
+    if (!listening) {
+        uiaSeeded = true;
+        uiaSeen.swap(uiaNow);
+        return;
+    }
 
     // The old value and the new one are handed over as they are made, and cleared here: a VARIANT
     // passed by value is the same string, so exactly one side of each of these frees it.
-    const bool listening = uia.ClientsAreListening();
     auto tell = [&](int uid, int item, PROPERTYID id, VARIANT was, VARIANT now) {
-        if (!listening || !uia.RaisePropertyChanged) return;
+        if (!uia.RaisePropertyChanged) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaisePropertyChanged(e, id, was, now);
         e->Release();
     };
     auto shout = [&](int uid, int item, EVENTID id) {
-        if (!listening) return;
         UiaElement *e = new UiaElement(this, uid, item);
         uia.RaiseAutomationEvent(e, id);
         e->Release();
@@ -5023,7 +6469,7 @@ inline void Window::UiaAnnounce() {
     // `GetRuntimeId` hands out, because an id a client is told about has to be one it can have seen.
     // Without them a client is told that something changed and not what, which is worth very little.
     auto raise = [&](int parentUid, StructureChangeType kind, const std::vector<int> &who) {
-        if (!listening || !uia.RaiseStructureChanged) return;
+        if (!uia.RaiseStructureChanged) return;
         UiaElement *e = new UiaElement(this, parentUid, -1);
         std::vector<int> ids;
         for (int one : who) {
@@ -5068,7 +6514,13 @@ inline void Window::UiaAnnounce() {
                 if (!came.empty()) raise(uid, StructureChangeType_ChildAdded, came);
             }
         }
-        if (seeded && a.items != b.items) {
+        const auto &oldRows = a.hierarchy.entries;
+        const auto &rows = b.hierarchy.entries;
+        const bool changed = !b.reused && (b.virtualSource ||
+            !std::equal(oldRows.begin(), oldRows.end(), rows.begin(), rows.end(), [](const auto &x, const auto &y) {
+                return x.key == y.key && x.parent == y.parent;
+            }));
+        if (seeded && (a.items != b.items || changed)) {
             // A list whose options were replaced is not a list with one option changed: every element
             // the client holds for it is the wrong one now, and there is no id that names a set that
             // replaced another. This is the event that says exactly that, and the only one that can.
@@ -5106,23 +6558,94 @@ inline void Window::UiaAnnounce() {
             VariantClear(&was);
             VariantClear(&now);
         }
-        const size_t count = a.chosen.size() < b.chosen.size() ? a.chosen.size() : b.chosen.size();
-        bool moved = false;
-        for (size_t i = 0; i < count; i++) {
-            if (a.chosen[i] == b.chosen[i]) continue;
-            VARIANT was = UiaVarBool(a.chosen[i] != 0);
-            VARIANT now = UiaVarBool(b.chosen[i] != 0);
-            tell(uid, (int)i, UIA_SelectionItemIsSelectedPropertyId, was, now);
-            VariantClear(&was);
-            VariantClear(&now);
-            // The event for the arriving half of it: a client that reads "4 of 6, selected" off the
-            // item's own properties wants to be told which item, and this is the one that says it.
-            if (b.chosen[i]) shout(uid, (int)i, UIA_SelectionItem_ElementSelectedEventId);
-            moved = true;
+        if (a.focusKey >= 0 && a.focusKey != b.focusKey && b.focusKey >= 0)
+            shout(uid, b.focusKey, UIA_AutomationFocusChangedEventId);
+        auto properties = [&](const auto &row, const wchar_t *beforeName, int toggle) {
+            const auto *afterName = b.hierarchy.names.c_str() + row.name;
+            if (std::wcscmp(beforeName, afterName) != 0) {
+                auto was = UiaVarText(beforeName), now = UiaVarText(afterName);
+                tell(uid, row.key, UIA_NamePropertyId, was, now);
+                VariantClear(&was);
+                VariantClear(&now);
+            }
+            if (toggle != row.toggle && toggle >= 0 && row.toggle >= 0)
+                tell(uid, row.key, UIA_ToggleToggleStatePropertyId, UiaVarInt(toggle), UiaVarInt(row.toggle));
+        };
+        for (auto [key, checked] : b.toggles)
+            tell(uid, key, UIA_ToggleToggleStatePropertyId, UiaVarInt(!checked), UiaVarInt(checked));
+        for (const auto &edit : b.edits)
+            properties(rows[edit.index], b.hierarchy.names.c_str() + edit.name, edit.toggle);
+        if (b.hierarchical && !b.reused) {
+            using Entry = Widget::HierarchySnapshot::Entry;
+            // A single insertion, removal or fold shifts an otherwise identical suffix.
+            // Match both ends directly and index only the reordered middle by stable key.
+            size_t first = 0, oldEnd = oldRows.size(), end = rows.size();
+            while (first < oldEnd && first < end && oldRows[first].key == rows[first].key) ++first;
+            while (first < oldEnd && first < end && oldRows[oldEnd - 1].key == rows[end - 1].key) {
+                --oldEnd;
+                --end;
+            }
+            std::unordered_map<int, const Entry *> displaced;
+            if (first < end)
+                for (size_t i = first; i < oldEnd; ++i)
+                    displaced.emplace(oldRows[i].key, &oldRows[i]);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto &row = rows[i];
+                const Entry *old;
+                if (i < first) old = &oldRows[i];
+                else if (i >= end) old = &oldRows[oldEnd + (i - end)];
+                else {
+                    auto found = displaced.find(row.key);
+                    if (found == displaced.end()) continue;
+                    old = found->second;
+                }
+                if (old->expanded != row.expanded)
+                    tell(uid, row.key, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                         UiaVarInt(old->expanded), UiaVarInt(row.expanded));
+                properties(row, a.hierarchy.names.c_str() + old->name, old->toggle);
+            }
         }
-        // And once for the set: which of them is chosen is not what it was, which is a sentence
-        // about the container and not about either row.
-        if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
+        if (b.hierarchical && a.selection != b.selection) {
+            std::unordered_map<int,int> delta;
+            for (int key : a.selection) --delta[key];
+            for (int key : b.selection) ++delta[key];
+            auto announceSelection = [&](int key, int change) {
+                if (!change) return;
+                auto was = UiaVarBool(change < 0), now = UiaVarBool(change > 0);
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, was, now);
+                shout(uid, key, change < 0 ? UIA_SelectionItem_ElementRemovedFromSelectionEventId :
+                    b.selection.size() > 1 ? UIA_SelectionItem_ElementAddedToSelectionEventId :
+                                             UIA_SelectionItem_ElementSelectedEventId);
+            };
+            // A collapse can retire many selected fragments at once. Filter in one pass.
+            if (changed) {
+                for (const auto &row : rows) {
+                    auto it = delta.find(row.key);
+                    if (it != delta.end()) announceSelection(row.key, it->second);
+                }
+            } else {
+                for (auto [key, change] : delta) announceSelection(key, change);
+            }
+            shout(uid, -1, UIA_Selection_InvalidatedEventId);
+        }
+        if (!b.hierarchical && a.selection != b.selection) {
+            // Flat controls return selected indices in display order.
+            const int count = (std::min)(a.items, b.items);
+            bool moved = false;
+            auto notify = [&](int key, bool selected) {
+                if (key < 0 || key >= count) return;
+                tell(uid, key, UIA_SelectionItemIsSelectedPropertyId, UiaVarBool(!selected), UiaVarBool(selected));
+                if (selected) shout(uid, key, UIA_SelectionItem_ElementSelectedEventId);
+                moved = true;
+            };
+            auto old = a.selection.begin(), now = b.selection.begin();
+            while (old != a.selection.end() || now != b.selection.end()) {
+                if (now == b.selection.end() || (old != a.selection.end() && *old < *now)) notify(*old++, false);
+                else if (old == a.selection.end() || *now < *old) notify(*now++, true);
+                else { ++old; ++now; }
+            }
+            if (moved) shout(uid, -1, UIA_Selection_InvalidatedEventId);
+        }
     }
     uiaSeen.swap(uiaNow);
 }
@@ -5162,7 +6685,28 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     // **And what a popup over this window has taken.** Asked before anything below sees the message: what
     // it takes is the menu's, and what it only reads -- an activation, which it reacts to by closing -- is
     // left for this window to go on handling. See `Surface::onInput`.
-    if (self->onInput && self->onInput(m, wp, lp)) return 0;
+    // Capture turns caption moves and releases into client messages. They still belong
+    // to the caption even when a popup filters client input from the owner.
+    const bool captionTracking = self->captionDown >= 0 &&
+                                 (m == WM_MOUSEMOVE || m == WM_LBUTTONUP);
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) self->NoteInput(InputSource::Keyboard);
+    if (m == WM_POINTERDOWN || m == WM_POINTERUPDATE) {
+        POINTER_INPUT_TYPE type{};
+        if (GetPointerType(GET_POINTERID_WPARAM(wp), &type)) {
+            if (type == PT_TOUCH) self->NoteInput(InputSource::Touch);
+            if (type == PT_PEN) self->NoteInput(InputSource::Pen);
+        }
+    }
+    if (m == WM_MOUSEMOVE || m == WM_NCMOUSEMOVE || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN ||
+        m == WM_MBUTTONDOWN || m == WM_XBUTTONDOWN || m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL) {
+        INPUT_MESSAGE_SOURCE source{};
+        if ((GetMessageExtraInfo() & 0xffffff00) != 0xff515700 &&
+            (GetCurrentInputMessageSource(&source)
+                ? (source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCHPAD)
+                : !self->UsingTouch()))
+            self->NoteInput(InputSource::Mouse);
+    }
+    if (!captionTracking && self->onInput && self->onInput(m, wp, lp)) return 0;
 
     if ((m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_HOTKEY) {
         if (Layer *layer = self->TopLayer()) {
@@ -5207,45 +6751,63 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return self->CaptionHitTest(pt);
     }
     case WM_NCMOUSEMOVE: {
-        const int was = self->captionHot;
-        self->captionHot = wp == HTMINBUTTON ? 0 : wp == HTMAXBUTTON ? 1
-                         : wp == HTCLOSE     ? 2 : -1;
-        if (self->captionHot >= 0) {
-            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE | TME_NONCLIENT, h, 0 };
-            TrackMouseEvent(&tme);
-        }
-        if (was != self->captionHot) self->Invalidate();
+        int button;
+        self->CaptionHitTest({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }, &button);
+        self->TrackCaptionHover(button);
         break;   // and on to DefWindowProc, which owns the caption's own behaviour
     }
     case WM_NCMOUSELEAVE:
-        if (self->captionHot != -1) { self->captionHot = -1; self->Invalidate(); }
+        self->SetCaptionHot(-1);
         break;
-    case WM_NCLBUTTONDOWN:
-        // Handled here rather than passed on, for the three buttons only. Left to
-        // DefWindowProc they enter its own modal loop, which paints the pre-Windows-10
-        // caption buttons into a frame that no longer exists.
-        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
-            self->captionDown = wp == HTMINBUTTON ? 0 : wp == HTMAXBUTTON ? 1 : 2;
-            self->Invalidate();
-            return 0;
-        }
-        break;
-    case WM_NCLBUTTONUP:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONDOWN: {
+        int button;
+        self->CaptionHitTest({ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }, &button);
+        if (button < 0) break;
+        // Track the release even when the pointer leaves the caption or the window.
+        // DefWindowProc's own button loop would draw into the old non-client frame.
+        self->SetCaptionHot(button);
+        self->captionDown = button;
+        SetCapture(h);
+        self->Invalidate();
+        return 0;
+    }
+    case WM_MOUSEMOVE:
         if (self->captionDown >= 0) {
-            const int which = self->captionDown;
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            ClientToScreen(h, &pt);
+            int button;
+            self->CaptionHitTest(pt, &button);
+            self->SetCaptionHot(button);
+            return 0;
+        }
+        self->SetCaptionHot(-1);
+        self->HandMessage(h, m, wp, lp);
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_NCLBUTTONUP: {
+        if (self->captionDown >= 0) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            if (m == WM_LBUTTONUP) ClientToScreen(h, &pt);
+            int button;
+            self->CaptionHitTest(pt, &button);
+            const bool clicked = button == self->captionDown;
+            const auto buttons = self->captionButtons;
+            const bool compact = self->compactCaptionButtons;
             self->captionDown = -1;
+            if (GetCapture() == h) ReleaseCapture();
+            if (buttons != self->captionButtons || compact != self->compactCaptionButtons) return 0;
+            self->TrackCaptionHover(button);
             self->Invalidate();
-            const bool same = (wp == HTMINBUTTON && which == 0) ||
-                              (wp == HTMAXBUTTON && which == 1) ||
-                              (wp == HTCLOSE && which == 2);
-            if (same) {
-                if (which == 0) ShowWindow(h, SW_MINIMIZE);
-                else if (which == 1) ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
-                else PostMessageW(h, WM_CLOSE, 0, 0);
-            }
+            if (clicked) self->ClickCaptionButton(button);
+            return 0;
+        }
+        if (m == WM_LBUTTONUP) {
+            self->HandMessage(h, m, wp, lp);
             return 0;
         }
         break;
+    }
     case WM_ACTIVATE:
         self->active = LOWORD(wp) != WA_INACTIVE;
         // **And the caret goes with it.** A window that has just been activated takes its caret back, on
@@ -5253,11 +6815,8 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // its controls work out from `Active()` rather than being told. See `Surface::BlinkCaret`.
         if (self->active) self->WakeCaret();
         self->Invalidate();
-        // A window that has just been alt-tabbed away from must not leave a flyout
-        // hanging open over its own page, waiting for a click it will never get -- nor a
-        // control lit under the pointer it no longer has. Alt-tab moves no mouse, so
-        // there is no WM_MOUSELEAVE to do the second; the hover would sit there until the
-        // pointer happened to move over this window again.
+        // Apply the deactivation policy to every control, including those inside a layer
+        // that stays open. Alt+Tab moves no mouse, so clear hover here as well.
         //
         // The gesture in progress ends here too. Losing the capture has its own message
         // and usually arrives first, which is why CancelCapture is written to be harmless
@@ -5265,8 +6824,9 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // capture, and the button that was down then comes up over whatever took the
         // activation. See WM_CAPTURECHANGED.
         if (!self->active) {
+            self->CancelCaptionPress();
             self->CancelCapture();
-            if (self->content) self->DismissIn(self->content.get());
+            if (self->content) self->DismissIn(self->content.get(), DismissReason::WindowDeactivated);
         }
         self->Invalidate();
         break;
@@ -5282,7 +6842,8 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // to happen or the window shows the size it had when the drag started.
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
-        if (!self->animOn || self->inSizeMove) self->Paint();
+        self->fullPaint = true;
+        if (!self->animOn || self->inSizeMove || self->oleDragOver) self->Paint();
         EndPaint(h, &ps);
         return 0;
     }
@@ -5350,13 +6911,15 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // `WM_SETCURSOR` case in `Surface::HandMessage`.
         if (self->HandMessage(h, m, wp, lp)) return 0;
         break;
-    case WM_MOUSEMOVE:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+        if (self->HandMessage(h, m, wp, lp))
+            return (m == WM_XBUTTONDOWN || m == WM_XBUTTONUP) ? TRUE : 0;
+        break;
     case WM_MOUSELEAVE:
     case WM_LBUTTONDOWN:
-    case WM_LBUTTONUP:
-    // **The right button, for the one thing it does here**, which is a context menu on the release. A
-    // right-press on its own is not a gesture -- nothing moves and nothing highlights -- and the release
-    // is where Windows opens a menu too. See `Surface::HandMessage`.
     case WM_RBUTTONDOWN:
     case WM_RBUTTONUP:
     // ---- a finger, and a pen ----------------------------------------------------------------------
@@ -5373,8 +6936,11 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     // **Not the end of a gesture**, whichever surface it arrives at: the system moves a pointer's
     // capture on its own account as soon as one is down, so answering it is what keeps a press alive.
     case WM_POINTERCAPTURECHANGED:
+        self->HandMessage(h, m, wp, lp);
+        return 0;
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
+        self->CancelCaptionPress();
         self->HandMessage(h, m, wp, lp);
         return 0;
     case WM_GETMINMAXINFO: {
@@ -5388,6 +6954,9 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (mh > 0) mmi->ptMinTrackSize.y = (LONG)(mh * self->scale()) + self->frameExtra.cy;
         return 0;
     }
+    case WM_MOUSEHWHEEL:
+        if (self->HandMessage(h, m, wp, lp)) return 0;
+        break;
     case WM_MOUSEWHEEL: {
         // Delivered in screen coordinates, unlike every other mouse message.
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -5509,6 +7078,11 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         self->PlaceImeAtCaret();
         return DefWindowProcW(h, m, wp, lp);
     case WM_KEYDOWN: {
+        if (wp == Key::Escape && self->localDrag) {
+            self->CancelCapture();
+            if (GetCapture() == h) ReleaseCapture();
+            return 0;
+        }
         // The same question as `WM_CHAR`'s: an arrow pressed against the end of the text is taken and moves
         // nothing, and a caret that restarted for it would be a caret that blinks to the keyboard rather
         // than to what the text did.
@@ -5521,25 +7095,25 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
     }
         switch (wp) {
-        case VK_TAB:
-            self->MoveFocus((GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1);
+        case Key::Tab:
+            self->MoveFocus(KeyDown(Key::Shift) ? -1 : 1);
             return 0;
-        case VK_APPS:
-        case VK_F10: {
+        case Key::ContextMenu:
+        case Key::F10: {
             // **The keyboard's right-click**, under the control the keyboard is on: the Menu key, and
             // Shift+F10 which is the older half of the same pair. F10 on its own belongs to a menu bar,
             // and this library has none -- so it is left to whatever else wants it.
-            if (wp == VK_F10 && !(GetKeyState(VK_SHIFT) & 0x8000)) break;
+            if (wp == Key::F10 && !KeyDown(Key::Shift)) break;
             Widget *menu = self->focused ? self->focused->MenuTarget() : nullptr;
             if (!menu) break;
             const RECT box = self->ScreenBox(menu);
             if (self->ContextMenu(menu, { box.left, box.bottom })) return 0;
             break;
         }
-        case VK_SPACE:
+        case Key::Space:
             if (self->focused) { self->focused->OnActivate(); self->Invalidate(); }
             return 0;
-        case VK_RETURN: {
+        case Key::Enter: {
             // Enter operates the focused control if it is one that can be operated,
             // and otherwise the page's default action. Without the first half, tabbing
             // to "Browse" and pressing Enter would press the page's default button. A
@@ -5557,7 +7131,7 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             self->Invalidate();
             return 0;
         }
-        case VK_ESCAPE:
+        case Key::Escape:
             // A layer first: Esc is how a dialog and a flyout are closed, and those say so with
             // `Layer::escape`. Below them there is only the page's own `OnCancel`, which does
             // nothing unless the page wrote something -- Esc is not a quit in this library, and a
@@ -5594,12 +7168,13 @@ inline LRESULT CALLBACK Window::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;   // every pixel comes from the composition surface
     case WM_DESTROY:
+        self->alive = false;
+        self->EnableDropTarget(false);
         // Before it stops being a window: the deferred calls that never arrived are freed
         // here. See DrainInvokes.
         for (const auto &entry : self->shortcuts) UnregisterHotKey(h, entry.first);
         self->shortcuts.clear();
         DrainInvokes(h);
-        self->alive = false;
         // The device, the fonts and the Write factory are this window's own and go with it. The
         // tail of Run() does this for the windows that are still there when the loop ends, and that
         // is the *other* way out: a window closed while the app carries on is destroyed here and

@@ -27,7 +27,7 @@
 // struct SettingsMenu : Popup {
 //     const wchar_t *ClassName() const override { return L"MiculaSettingsMenu"; }
 //     bool OnMessage(UINT m, WPARAM wp, LPARAM lp) override {
-//         if (m == WM_KEYDOWN && wp == VK_ESCAPE) { Hide(); return true; }
+//         if (m == WM_KEYDOWN && wp == Key::Escape) { Hide(); return true; }
 //         return false;
 //     }
 // };
@@ -350,7 +350,8 @@ inline LRESULT CALLBACK Popup::Proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     // The three things a hand does, and then whatever this popup is: the hit test, the press and the
     // click are the surface's and are shared with a window -- a menu answers a finger exactly as a
     // window does -- and Up/Down/Enter/Esc are the menu's own. See `Surface::HandMessage`.
-    if (self->HandMessage(h, m, wp, lp)) return 0;
+    if (self->HandMessage(h, m, wp, lp))
+        return (m == WM_XBUTTONDOWN || m == WM_XBUTTONUP) ? TRUE : 0;
     return self->OnMessage(m, wp, lp) ? 0 : DefWindowProcW(h, m, wp, lp);
 }
 

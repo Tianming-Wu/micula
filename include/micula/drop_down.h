@@ -136,7 +136,10 @@ struct DropMark : Widget {
 };
 
 struct DropDown : Widget {
-    std::vector<std::wstring> options;
+private:
+    TextOptions options_;
+public:
+    const std::vector<std::wstring> &Options() const { return options_.Get(LanguageContext()); }
     std::vector<Icon> optionIcons;
     int selected = 0;
     std::function<void(int)> onChange;
@@ -171,6 +174,7 @@ struct DropDown : Widget {
     // Typing to find an option. The letters go into a prefix, the option that starts with it is chosen,
     // and the prefix is forgotten after a second of quiet and whenever the list opens or closes: it is
     // a way of pointing at one option, not a query that stays.
+    detail::LanguageRef typedLanguage;
     std::wstring typed;
     std::uint64_t typedAt = 0;
     static constexpr std::uint64_t kTypeWindow = 1000;
@@ -178,8 +182,23 @@ struct DropDown : Widget {
     // The panel's margin, which the list draws and this measures against.
     static constexpr float kPad = 4.0f;
 
-    DropDown(std::vector<std::wstring> opts, int sel, std::function<void(int)> f)
-        : options(std::move(opts)), selected(sel), onChange(std::move(f)) {}
+    DropDown(TextOptions opts, int sel, std::function<void(int)> f)
+        : options_(std::move(opts)), selected(sel), onChange(std::move(f)) {}
+
+    // Replacing the model is silent, even if the old index no longer fits.
+    void SetOptions(TextOptions opts) { SetOptions(std::move(opts), selected); }
+    void SetOptions(TextOptions opts, int index) {
+        // A fading list would paint the new labels in the old panel geometry.
+        if (flyout) {
+            flyout->arrive.Set(0.0f);
+            flyout->Close();
+        }
+        typed.clear();
+        options_ = std::move(opts);
+        selected = options_.Size() == 0 ? -1 : std::clamp(index, 0, int(options_.Size()) - 1);
+        InvalidateLayout();
+        Invalidate();
+    }
 
     // A control's own row is one control tall, so that the panel which opens over it lines a row up
     // with it exactly.
@@ -201,8 +220,8 @@ struct DropDown : Widget {
     // older than, 1 week": the label, then the choice. The choice as the *name* reads as a control
     // called "1 week", and leaves nothing to say what it is 1 week of.
     bool AccessibleValue(std::wstring &out) const override {
-        if (selected < 0 || selected >= (int)options.size()) return false;
-        out = options[selected];
+        if (selected < 0 || selected >= (int)Options().size()) return false;
+        out = Options()[selected];
         return true;
     }
     // Whether the list is out, which is what says whether the rows are the page or a thing to open.
@@ -217,8 +236,8 @@ struct DropDown : Widget {
     // not free text but the name of one of the options. An exact match, so that a client spelling an
     // option out is believed and one saying something the list has never heard of is told so.
     bool AccessibleSetValue(const std::wstring &text) override {
-        for (size_t i = 0; i < options.size(); i++)
-            if (options[i] == text) {
+        for (size_t i = 0; i < Options().size(); i++)
+            if (Options()[i] == text) {
                 Choose((int)i);
                 return true;
             }
@@ -244,7 +263,7 @@ struct DropDown : Widget {
         if (static_cast<std::size_t>(i) < optionIcons.size() && optionIcons[i])
             optionIcons[i].Paint(p, {label.left, label.top, label.left + 18, label.bottom}, color, p.font->icon);
         label.left += OptionIconSpace();
-        if (label.left < label.right) p.Text(options[i], label, p.font->body, color);
+        if (label.left < label.right) p.Text(Options()[i], label, p.font->body, color);
     }
 
     void Paint(const Painter &p) override {
@@ -253,14 +272,14 @@ struct DropDown : Widget {
                     !enabled ? c.controlBg
                              : Mix(c.controlBg, c.controlBgHover, open ? 1.0f : hoverT));
         p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
-        if (selected >= 0 && selected < (int)options.size())
+        if (selected >= 0 && selected < (int)Options().size())
             PaintOption(p, selected, { rect.left + 11, rect.top, rect.right - 32, rect.bottom },
                         enabled ? c.textPrimary : c.textDisabled);
         p.Text(glyph::kChevronDown, { rect.right - 28, rect.top, rect.right, rect.bottom },
                p.font->icon, c.textSecondary);
         if (ShowFocusRing()) {
-            const RectF o = { rect.left - 2, rect.top - 2, rect.right + 2, rect.bottom + 2 };
-            p.StrokeRound(o, metric::kRadiusControl + 2, c.textPrimary, 2.0f);
+            const RectF ring = FocusRingBox(rect);
+            p.StrokeRound(ring, metric::kRadiusControl + rect.left - ring.left, c.textPrimary, 2.0f);
         }
     }
 
@@ -290,7 +309,7 @@ struct DropDown : Widget {
     // The choice, from a click on a row or from the keyboard, and whether it moved. A step that ran off
     // an end of the list is the option it started from, and the callers read that as nowhere to go.
     bool Choose(int i) {
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (n <= 0) return false;
         const int at = std::clamp(i, 0, n - 1);
         if (at == selected) return false;
@@ -301,7 +320,7 @@ struct DropDown : Widget {
         return true;
     }
     bool Step(int dir) {
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (n <= 0) return false;
         const int want = selected + dir;
         return Choose(wrapAround ? ((want % n) + n) % n : want);
@@ -316,8 +335,8 @@ struct DropDown : Widget {
     // at either end, where it is the mark that answers -- and if it were passed on instead, it would
     // scroll the page out from under the open list.
     bool Wheel(float notches) {
-        if (options.empty()) return true;
-        if (KeyDown(VK_SHIFT)) {
+        if (Options().empty()) return true;
+        if (KeyDown(Key::Shift)) {
             ScrollBy(notches);
             return true;
         }
@@ -414,7 +433,7 @@ struct DropDown : Widget {
     void OnBlur() override { if (open) SetOpen(false); }
 
     bool OnKey(KeyCode vk) override {
-        if (vk == VK_ESCAPE && open) { SetOpen(false); return true; }
+        if (vk == Key::Escape && open) { SetOpen(false); return true; }
         // **A control that is off answers no key but Escape.** The arrows reach the same steps the wheel
         // does, and the wheel is the one place this was already right: a page turns the picker off while
         // it waits for what the choice it has just taken means, the list is a child of the flyout rather
@@ -422,9 +441,9 @@ struct DropDown : Widget {
         // a picker that had been told not to take one. Escape stays: what is open is still the control's
         // to close, whatever it has been told about taking a choice.
         if (!enabled) return false;
-        if (vk != VK_UP && vk != VK_DOWN) return false;
-        if (options.empty()) return false;
-        const int dir = vk == VK_DOWN ? 1 : -1;
+        if (vk != Key::Up && vk != Key::Down) return false;
+        if (Options().empty()) return false;
+        const int dir = vk == Key::Down ? 1 : -1;
         // Open, a step goes through the same path the wheel's does, so the rows travel under the mark
         // as the choice moves. Closed, the label is the only thing that moves and there is no mark on
         // screen to give way, so the ends are silent.
@@ -447,12 +466,16 @@ struct DropDown : Widget {
     // next option that starts with it rather than looking for the prefix it is already on, which is the
     // only way to reach the second "Monthly" from the keyboard.
     bool OnChar(wchar_t ch) override {
-        const int n = (int)options.size();
+        const int n = (int)Options().size();
         if (!enabled || n <= 0) return false;
         // Only while the list is open: a closed drop-down is a button with a label on it, and it has
         // nothing to search in.
         if (!open) return true;
-        const std::uint64_t now = TickMilliseconds();
+        const std::uint64_t now = ControlMilliseconds();
+        if (typedLanguage != LanguageContext()) {
+            typedLanguage = LanguageContext();
+            typed.clear();
+        }
         const wchar_t lower = (wchar_t)std::towlower(ch);
         const bool again = typed.size() == 1 && typed[0] == lower;
         if (again || now - typedAt > kTypeWindow) typed.clear();
@@ -461,7 +484,7 @@ struct DropDown : Widget {
         const int from = typed.size() > 1 ? selected : selected + 1;
         for (int step = 0; step < n; step++) {
             const int i = ((from + step) % n + n) % n;
-            if (StartsWith(options[i], typed)) { Choose(i); return true; }
+            if (StartsWith(Options()[i], typed)) { Choose(i); return true; }
         }
         // Nothing starts with it. Answered rather than ignored: see DropMark::Refuse.
         if (mark) mark->Refuse();
@@ -487,7 +510,7 @@ struct DropDown : Widget {
         // the one hand that went on stepping it. Let past rather than swallowed: a control nobody can
         // work is not in the way of the page's scroll either, which is the same reason the focus rule
         // above exists.
-        if (open || options.empty() || !focus || !enabled) return false;
+        if (open || Options().empty() || !focus || !enabled) return false;
         Step(notches > 0.0f ? -1 : 1);
         return true;
     }
@@ -538,11 +561,10 @@ struct DropDownList : Widget {
     // **What the hand is over, whether or not there is a pointer over it.** `hover` is the mouse's, and
     // a finger does not hover -- so a list that asked it would find nothing under the finger at all, and
     // a tap would choose nothing. What a click asks is this; what lights up asks `Hot`, and nothing
-    // lights up under a finger on Windows. Android also lights the held row below.
+    // lights up under a finger.
     int Hot() const {
 #ifdef __ANDROID__
-        // Android clears hover on contact; the held row still needs press feedback.
-        // Capture cancellation by the scroll host clears pressed again.
+        // Contact ends pen hover. Keep the held row lit until release or pan cancellation.
         return (hover || pressed) ? UnderHand() : -1;
 #else
         return hover ? UnderHand() : -1;
@@ -557,7 +579,7 @@ struct DropDownList : Widget {
     // The text's own inset inside a row, and what the label leaves at the end of one.
     static constexpr float kTextPad = 7.0f;
 
-    int Count() const { return (int)dd->options.size(); }
+    int Count() const { return (int)dd->Options().size(); }
     float RowH() const { return dd->RowH(); }
     float RowTop(int i) const { return rect.top + DropDown::kPad + RowH() * (float)i; }
 
@@ -570,7 +592,7 @@ struct DropDownList : Widget {
     micula::Want Measure(const Room &room) const override {
         float text = 0.0f;
         if (room.fonts)
-            for (const std::wstring &o : dd->options)
+            for (const std::wstring &o : dd->Options())
                 text = (std::max)(text, room.fonts->Measure(room.fonts->body, o));
         const float w = 2 * DropDown::kPad + 2 * kTextPad + text + dd->OptionIconSpace() + ScrollBar::kSize + 2;
         return micula::Want(Axis::Content(w),
@@ -631,9 +653,12 @@ struct DropDownList : Widget {
     // has to be able to read one at a time -- "Row 14, 15 of 40, selected" -- so the children of this
     // element are the rows rather than anything the tree happens to hold. See Widget::AccessibleItems.
     int AccessibleItems() const override { return Count(); }
+    std::vector<int> AccessibleSelection() const override {
+        return SelectedIndex(dd->selected, AccessibleItems());
+    }
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= Count()) return false;
-        out.name = dd->options[i].c_str();
+        out.name = dd->Options()[i].c_str();
         out.SetRole(AccessibleRole::ListItem);
         out.index = i;                        // the page's own number for the option
         out.selected = (i == dd->selected);
@@ -657,7 +682,7 @@ struct DropDownList : Widget {
 };
 
 inline void DropDown::SetOpen(bool o) {
-    if (o == open || options.empty()) return;
+    if (o == open || Options().empty()) return;
     typed.clear();
     if (!o) {
         if (flyout) flyout->Close();
@@ -701,7 +726,7 @@ inline void DropDown::SetOpen(bool o) {
 inline void DropDown::Press(bool glide) {
     if (!scroll || !flyout) return;
     const float rowH = RowH();
-    const int n = (int)options.size();
+    const int n = (int)Options().size();
     const RectF here = InPage();
     const float anchor = (here.top + here.bottom) / 2.0f;
     // **The room, worked out the way the flyout will get it**: the page's own box, in the page's own
@@ -712,7 +737,9 @@ inline void DropDown::Press(bool glide) {
     // the control by exactly that much.
     const Widget *root = this;
     while (root->parent) root = root->parent;
-    const float roomTop = FlyoutLayout::kGap + kPad;
+    const auto *surface = this->surface();
+    flyout->topInset = surface ? surface->PopupTopInset() : 0.0f;
+    const float roomTop = flyout->topInset + FlyoutLayout::kGap + kPad;
     const float roomBottom = Height(root->rect) - FlyoutLayout::kGap - kPad;
     const float line = anchor - rowH / 2.0f;             // where the chosen row's own top edge has to be
     float above, below;

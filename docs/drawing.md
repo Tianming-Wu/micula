@@ -14,6 +14,11 @@
 | `const Fonts *font` | The window's text formats. |
 | `ID2D1Brush *Brush(const D2D1_COLOR_F &c) const` | A solid brush set to `c`. One brush is reused, so use it before asking for another color. |
 | `void Fill(const D2D1_RECT_F &r, const D2D1_COLOR_F &c) const` | Fills a rectangle. |
+| `void StrokeEllipse(float x, float y, float rx, float ry, const ColorF &c, float width = 1) const` | Strokes an ellipse centred at (x, y) with the given radii. |
+| `void FillTriangle(PointF a, PointF b, PointF c, ColorF color) const` | Fills the triangle through three points. |
+| `FillLinearGradient(RectF r, PointF start, PointF end, stops)` | Fills a rectangle along the axis from start to end. Pass an array of `GradientStop{position, color}` in ascending order from 0 to 1. |
+| `DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels)` | Scales immutable premultiplied BGRA8 pixels into the destination. On Windows the owning surface reuses uploaded bitmaps. |
+| `void Rotate(float degrees, float x, float y) const` | Rotates clockwise around (x, y) in the current coordinate system. Use `Save` and `Restore` to scope the transform. |
 | `void FillRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c) const` | Fills a rounded rectangle. |
 | `void StrokeRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c, float width = 1) const` | Strokes a rounded rectangle inside `r`, so a 1-DIP border is sharp. The radius comes in with it -- an 8-DIP corner inset by 0.5 is a 7.5-DIP corner -- because outer radius minus the margin is the inner radius, and anything else leaves the corner not quite round where the stroke meets it. |
 | `void Panel(const D2D1_RECT_F &r, const Corners &c, const D2D1_COLOR_F &fill, const D2D1_COLOR_F &border = transparent, unsigned edges = edge::kAll, float width = 1) const` | Fills a panel whose four corners are chosen one by one, and strokes `border` inside its edge. `edges` is which edges the border runs along -- a corner needs both of the edges meeting there -- and a transparent border or `edges = 0` draws none. |
@@ -24,6 +29,16 @@
 | `float TextWrappedCentred(const std::wstring &s, const D2D1_RECT_F &r, IDWriteTextFormat *fmt, const D2D1_COLOR_F &c) const` | The same paragraph, centred: line by line in `r`, and as a block in it, clipped to `r`. Returns its height. For the one line a panel has to say in the middle of a lot of nothing, which the above cannot say -- the alignment of the lines belongs to the text format, and the format is shared. |
 | `float MeasureWidth(const std::wstring &s, IDWriteTextFormat *fmt) const` | Width of one line of text, in DIPs. Measured once per string and format and kept in `Fonts`, so asking again is a lookup rather than a DirectWrite layout: a control that centres its label by measuring can do it in `Paint` every frame. |
 
+On Windows, pass a `StrokePattern` after the width in `StrokeRound` or `Line`.
+Both methods default to solid strokes when the pattern is omitted.
+`StrokeRound` keeps the stroke inside the rectangle with any pattern. Dashes
+and gaps are each twice the stroke width, and dots have round caps.
+
+```cpp
+p.StrokeRound(bounds, 8.0f, p.pal->accent, 1.0f, micula::StrokePattern::Dash);
+p.Line(0, 24, 100, 24, p.pal->controlStroke, 1.0f, micula::StrokePattern::Dot);
+```
+
 To measure outside of painting, in `Layout()`:
 
 ```cpp
@@ -32,7 +47,67 @@ measure.font = &fonts;
 const float w = measure.MeasureWidth(L"Label", fonts.body);
 ```
 
-### Geometry
+### Transform and opacity
+
+`Painter::Translation()` returns the current translation in surface DIPs without
+changing the saved state. Treat the result of `Save()` as an opaque token and
+pass it back to `Restore()`. Pair `PushOpacity(bounds, alpha)` with `PopOpacity()`
+to composite a group of primitives at one opacity. Use local bounds and alpha in [0, 1].
+
+Use `Scale(sx, sy, cx, cy)` around a local pivot and restore the saved transform afterwards.
+`Arc(cx, cy, radius, start, sweep, color, width)` uses degrees from the positive X axis.
+Positive sweeps turn clockwise. A `Painter::Path` starts at a point and accepts `LineTo`
+and `CubicTo`. Its `Paint` fills the contour and strokes the open edge.
+Pair a successful `PushFade(bounds, mask)` with `PopOpacity()`. A `Painter::FadeMask`
+can be reused for successive frames.
+
+### Paragraph layout
+
+Include `micula/text_layout.h` or the aggregate header. Create and use layouts
+on the UI thread. Recreate the layout when text, format or available width changes.
+
+```cpp
+micula::TextLayout paragraph(*p.font, p.font->body, text, micula::Width(rect));
+if (paragraph) {
+    const auto origin = micula::Point(rect.left, rect.top);
+    paragraph.PaintSelection(p, origin, first, last, p.pal->subtlePressed);
+    paragraph.Paint(p, origin, p.pal->textPrimary);
+}
+```
+
+`Extent()` measures the laid-out text in DIPs. `Hit(point)` takes a point relative
+to the paragraph origin. Use `caret` for a nearby insertion position and check
+`inside` before using `character` for a link. Offsets and half-open selection
+ranges count UTF-16 code units, even on hosts with 32-bit `wchar_t`.
+On Windows the constructor taking an existing DirectWrite layout retains it,
+including any styled runs and inline objects.
+
+Pass `TextLayoutOptions` after the width to set the height, line height multiplier,
+alignment, vertical centering, wrapping and ellipsis. To measure a single line with
+trailing spaces, disable wrapping and use `Extent(true)`. Explicit newlines still
+start a new line. `Lines()` returns UTF-16 start offsets, lengths including newline
+characters, newline lengths, heights and baselines. `Caret(offset)` returns a local
+position. `RangeBoxes(first, last, origin)` returns one rectangle per visual fragment.
+
+The remaining constructor arguments accept runs, inline factories, a painter and
+an owning surface. Use the same runs and inline factories for measurement and drawing.
+Supply the painter for colored ranges and inline rendering. Keep layouts with inline
+drawing callbacks local to the paint pass. `RichLabel::Inline` remains an alias for
+`TextLayout::Inline`. The Windows inline factory returns a DirectWrite object.
+
+### Geometry helpers
+
+`micula/platform.h` exposes `RectF`, `PointF`, `SizeF`, `ColorF`, `TextFormat`
+and `KeyCode`. On Windows these are exact aliases for the corresponding SDK types;
+existing override signatures remain compatible. `Point(x, y)`, `Size(w, h)` and
+`Rgba(r, g, b, a = 1)` construct values; `Rect(x, y, w, h)` remains available
+through `widget.h` and the aggregate headers.
+
+`Painter::Save()` returns the current transform, and `Restore(state)` restores it.
+They do not save clips or brush state. Pair `PushClip(rect)` with `PopClip()`
+separately; clip rectangles use the current transform when pushed. The Windows
+implementation uses an aliased axis-aligned clip, matching the Android branch's
+public drawing interface.
 
 | Function | Description |
 |---|---|
@@ -315,36 +390,5 @@ In `micula/theme.h`.
 
 ## Images (Windows)
 
-Add a static image to a layout with `ImageView`:
-
-```cpp
-auto *preview = page->Add(new micula::ImageView(L"preview.png", 240.0f, 135.0f, 512));
-preview->SetSource(L"another.png");
-```
-
-The width and height are in DIPs. The image fits inside the arranged rectangle
-at its original aspect ratio. The optional fourth and fifth arguments limit
-decoded width and height in pixels. Zero leaves that axis unconstrained.
-A missing or unreadable file leaves the rectangle empty. Animated files display
-their first frame.
-
-Each Windows surface holds up to 128 image entries by default, including failed
-file loads. `SetImageCacheLimit(n)` adjusts the entry limit (minimum one) and
-evicts the least recently used entries first. Use both decode limits to bound
-thumbnail dimensions. `InvalidateImage(path)` drops all cached sizes for that
-exact path. Call it on the UI thread after replacing a file or to retry a failed
-load. A bitmap returned by `Surface::Image` is borrowed until eviction,
-invalidation, or device release.
-
-For a scrolling gallery, create an `ImageView` with an empty path. On a worker
-thread with COM initialized, call `DecodeImage(path, maxWidth, maxHeight)`.
-Post the resulting `shared_ptr<const ImagePixels>` to the UI thread and pass it
-to `view->SetPixels(pixels)`. The application owns scheduling, cancellation,
-and checking that the result still matches the current item and file version.
-Use `SetPixels(nullptr)` to clear a recycled view while its next request runs.
-Applications can also provide their own immutable, tightly packed,
-premultiplied BGRA8 pixels. The first paint can still pay for a Direct2D upload.
-To upload ahead of paint, call `Surface::Image(pixels)` on the UI thread once
-its context exists. The surface cache retains submitted pixels while their
-entries are resident. An ImageView also retains its current pixels so it can
-re-upload them after device recreation without reading the file again.
+See [ImageView and image resources](image-view.md) for bitmap decoding, caching,
+and use in custom controls.

@@ -24,7 +24,78 @@ machine with nothing installed.
 ## Controls
 
 Button, CheckBox, ToggleSwitch, Segmented, Slider, ScrollBar, DropDown, SideNav,
-TextBox, ProgressBar, ProgressRing, ImageView.
+TextBox, ProgressBar, ProgressRing, ImageView, ColorPickerButton, ColorPicker, ColorPreview.
+
+The gallery uses a framed swatch that opens an HSV picker in a flyout. Click outside
+or press Escape to dismiss it and keep the current color. The second constructor
+argument enables the opacity bar. It defaults to false, which forces opaque colors.
+
+```cpp
+auto *swatch = page->Add(new ColorPickerButton(Rgb(0x0078D4, 0.8f), true));
+swatch->SetAccessibleName(L"Color");
+auto *exact = page->Add(new ColorPickerButton(Rgb(0x9055D6, .75f), true, ColorPickerVariant::WithInputs));
+exact->SetPresentation(ColorPickerHost::Popup);
+```
+
+The button's fifth constructor argument selects the host. The default
+`ColorPickerHost::Layer` opens inside the page. `ColorPickerHost::Popup` uses
+an owned Windows popup that can extend beyond the page, positioned within the
+anchor monitor's work area. Changing the host closes the current editor.
+Both hosts use the same field measurements. The HEX field reserves room for
+eight digits at the current font size. The component fields use two columns
+and reserve space for three digits. On narrow pages the fields move below
+the picker in one row. The panel then fits the wheel and any opacity bar.
+Use `Measure(room)` for the preferred size at a particular width.
+
+Both the button and the inline editor accept `ColorPickerVariant::WithInputs` as
+their third argument. The default is `Compact`. The optional fourth argument
+selects the layout independently of the input panel and opacity bar.
+
+| `ColorPickerLayout` | Main selection | Hue or brightness control |
+|---|---|---|
+| `HueSaturation` (default) | Hue across, saturation up | Brightness bar |
+| `SaturationValue` | Saturation across, brightness up | Hue bar |
+| `WheelSquare` | Saturation across, brightness up | Hue ring |
+| `WheelTriangle` | Pure hue, white and black at the vertices | Hue ring |
+
+```cpp
+auto *wheel = page->Add(new ColorPickerButton(Rgb(0x2D91C4), true,
+    ColorPickerVariant::WithInputs, ColorPickerLayout::WheelTriangle));
+wheel->SetTriangleFollowsHue(true);
+```
+
+The pure vertex points up by default. With `SetTriangleFollowsHue(true)` it
+tracks the hue marker clockwise around the ring. The selected point turns
+with the triangle, preserving saturation and brightness. Both `ColorPicker`
+and `ColorPickerButton` support changing this setting without changing the color.
+
+The input panel accepts HEX
+with an optional `#` and switches between RGB (0–255) and HSV (0–360°, 0–100%,
+0–100%). With opacity enabled, A uses 0–255 and HEX uses `#RRGGBBAA`.
+The copy button beside HEX puts the current color on the clipboard as `#RRGGBB`
+or `#RRGGBBAA` when opacity is enabled. The HEX field keeps the same width in both modes.
+Six hex digits keep the current alpha. Enter or leaving the field applies an
+edit. Invalid input reverts to the previous value. Tab cycles within the flyout.
+Disabling opacity reduces the flyout width by 36 DIPs and keeps the color plane
+and brightness bar the same size.
+
+For an inline editor, pair a `ColorPicker` with a separate `ColorPreview`.
+
+```cpp
+auto *picker = page->Add(new ColorPicker(Rgb(0x0078D4, 0.8f), true));
+auto *preview = page->Add(new ColorPreview(picker->Color()));
+picker->onChange = [preview](ColorF color) { preview->SetColor(color); };
+```
+
+Use `onChange` for live updates and `onCommit` to save after a changed drag or key step.
+`SetColor` and `SetAlphaEnabled` are silent. Disabling opacity resets alpha to 1.
+Rectangular color planes are 240 DIPs wide unless the available space is narrower.
+Wheels fit a circle inside the available space.
+The compact inline editor defaults to 180 DIPs high (`preferredHeight`).
+Both editors reserve 12 DIPs around the gradients so the selection ring stays visible.
+With the color plane or a bar focused, Space or Enter moves the accent outline
+to the next region. Arrow keys adjust the selected
+region. Home and End set saturation or the selected bar to its minimum or maximum.
 
 `CardGroup` joins existing cards with coordinated corners, spacing and clipped row transitions; `CardExpander` reveals a group below
 a card header. `StackLayout::maxWidth` optionally centres a bounded content column. See
@@ -120,7 +191,9 @@ rebuilt as it scrolls. `examples/gallery` does this.
 
 - [Overview](docs/README.md): headers and core concepts
 - [Window](docs/window.md): creating a window, page callbacks, input, scrolling
-- [Controls](docs/controls.md): the nine controls
+- [Controls](docs/controls.md)
+- [Localization](docs/localization.md) and the [bilingual example](examples/localization/localization.cpp)
+- [ImageView](docs/image-view.md) covers image display, embedded resources, and caching
 - [Custom controls](docs/widget.md): writing a control of your own
 - [Drawing](docs/drawing.md): painter, palette, fonts, icons, animation
 - [Layout](docs/layout.md): the retained object tree a page is arranged by, and the migration that

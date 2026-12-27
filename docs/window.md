@@ -2,8 +2,8 @@
 
 `struct micula::Window`, in `micula/window.h`.
 
-Subclass it, override `ClassName()`, `Title()` and `Layout()`, then call `Create()` and
-`Run()`.
+Subclass Window, override `ClassName()`, build the controls and call `Create()` and `Run()`.
+Use `SetTitle(Text)` for a [localized caption](localization.md) or override `Title()` for a fixed one.
 
 ```cpp
 struct Page : micula::Window {
@@ -12,11 +12,10 @@ struct Page : micula::Window {
     const wchar_t *ClassName() const override { return L"MyApp.Page"; }
     const wchar_t *Title() const override { return L"My App"; }
 
-    void Layout() override {
-        ClearWidgets();
-        auto *sw = Add(new micula::ToggleSwitch(L"Enabled", enabled,
-                                                [this](bool on) { enabled = on; }));
-        sw->rect = micula::Rect(24, 56, 300, 32);
+    Page() {
+        SetLayout(new micula::StackLayout());
+        Add(new micula::ToggleSwitch(L"Enabled", enabled,
+                                    [this](bool on) { enabled = on; }));
     }
 };
 
@@ -32,7 +31,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
 
 | Member | Description |
 |---|---|
-| `bool Create(int dipW, int dipH, bool canResize, HICON icon)` | Registers the window class, creates the window centered on its monitor with a client area of `dipW` x `dipH` DIPs, applies the theme, calls `Layout()` and shows it with `showCommand`. `canResize` adds the resize border and the maximize button. `icon` may be null. Returns false if the window could not be created. |
+| `bool Create(int dipW, int dipH, bool canResize, HICON icon)` | Registers the window class, creates the window centered on its monitor with a client area of `dipW` x `dipH` DIPs, applies the theme, and shows it with `showCommand`. `canResize` enables the resize border and the Win32 maximize style. `icon` may be null. Returns false if the window could not be created. |
 | `int Run()` | Runs the message loop until the window is destroyed. Returns the `WM_QUIT` exit code: 0, or the value passed to `PostQuitMessage`. Releases the window's Direct2D resources before returning. |
 | `void Close()` | Asks the window to close, which is what the title bar's close button does -- `WM_CLOSE` is posted, so it runs after the message being handled now. |
 | `int showCommand` | How `Create` shows the window. Default `SW_SHOW`. With `SW_HIDE` the window stays hidden until the program shows it. |
@@ -59,6 +58,73 @@ Occlusion is not part of that. Windows has no query for "another window is over 
 and the approximations of one are wrong for a partly covered window and for a layered one,
 so a window that is merely covered still paints. `Visible()` is the same test the frame loop
 uses, for a page that wants to ask it of itself.
+
+## Title bar buttons
+
+`Window::DefaultCaptionButtons()` returns the standard minimize, maximize/restore, and
+close buttons in left-to-right order. `CaptionButtons()` returns a const reference to the
+current list. Copy either list, edit it, and pass it to `SetCaptionButtons()` on the
+window's UI thread. This works before `Create()` and while the window is open.
+
+Each `CaptionButton` has a `role`, a `visible` flag, a `Glyph icon`, an `onClick`
+callback, and a `checked` flag. Visible entries are packed against the right edge in list order, with no
+space reserved for hidden entries. An empty list leaves the title bar without buttons.
+For standard roles, an empty icon or callback uses that role's standard icon or action.
+A `Custom` entry takes its icon and action from the application.
+
+For a toggle, set `checked` to the application's current state and update the list with
+`SetCaptionButtons()` when that state changes. A checked button has a solid accent fill
+and a contrasting icon. Clicking dispatches the action without changing
+`checked` automatically. The close role always uses the standard close-button styling.
+
+Call `SetCompactCaptionButtons(true)` to change the window's default button size from
+46 x 32 to 32 x 32 DIPs. `CompactCaptionButtons()` reports the current window setting.
+Each button's `size` defaults to `CaptionButtonSize::FollowWindow`. Use `Standard` or
+`Compact` to give it a fixed size. Both settings can be changed before `Create()` or
+at run time on the window's UI thread.
+
+Set a button's `gapAfter` to reserve space, in DIPs, before the next visible button.
+The gap is part of the draggable title bar. Spacing takes effect between visible
+buttons, so the row stays aligned to the right edge. For a compact Help button with
+an 8 DIP gap before Minimize, set these fields and insert the button at the front
+of the list.
+
+```cpp
+auto buttons = micula::Window::DefaultCaptionButtons();
+micula::CaptionButton help;
+help.icon = micula::Glyph(L"\uE897");
+help.onClick = [this] { OpenHelp(); };
+help.size = micula::CaptionButtonSize::Compact;
+help.gapAfter = 8.0f;
+buttons.insert(buttons.begin(), std::move(help));
+SetCaptionButtons(std::move(buttons));
+```
+
+In a visible window, the button row decelerates into its new width, and changing
+`checked` in an existing slot fades the accent fill and icon color. The hit targets
+follow the animated width. Both transitions use `motion::kFaster` (83 ms) and follow
+Micula's animation setting.
+
+Build and run the `micula-caption-demo` example to try two adjacent toggle buttons,
+both button widths, and the animation setting.
+
+For example, this hides maximize/restore and inserts an application action immediately
+before close:
+
+```cpp
+auto buttons = micula::Window::DefaultCaptionButtons();
+buttons[1].visible = false;
+buttons.insert(buttons.end() - 1, micula::CaptionButton{
+    micula::CaptionButtonRole::Custom, true, micula::glyph::kSettings,
+    [this] { OpenSettings(); }
+});
+SetCaptionButtons(std::move(buttons));
+```
+
+The button list controls the title bar. The window's resize style and its system
+menu are configured separately. A visible `Maximize` entry keeps the Win32 maximize
+hit target, which Windows 11 uses for the hover Snap Layouts menu. Use the `Custom`
+role for application actions that should have their own hit target.
 
 ## The app
 
@@ -173,7 +239,7 @@ sixth of a second. A subclass that wants its own entrance has both halves of the
 struct SettingsMenu : micula::Popup {
     const wchar_t *ClassName() const override { return L"MiculaSettingsMenu"; }
     bool OnMessage(UINT m, WPARAM wp, LPARAM lp) override {
-        if (m == WM_KEYDOWN && wp == VK_ESCAPE) { Hide(); return true; }
+        if (m == WM_KEYDOWN && wp == Key::Escape) { Hide(); return true; }
         return false;
     }
 };
@@ -205,7 +271,7 @@ tree of its own: `UiaElement` is the window's.
 
 ## Tips
 
-A control's `tips`, shown when the pointer comes to rest on it: `tip.h`. `Widget::tips` is one string and
+A control's `GetTips()`, shown when the pointer comes to rest on it: `tip.h`. `Widget::GetTips()` is one string and
 it is both the tooltip and what a screen reader is told, so there is nothing for a page to declare twice.
 
 `Tips` is the whole of the behaviour, and attaching it to a surface is the whole of using it:
@@ -217,7 +283,7 @@ struct MyWindow : micula::Window {
 };
 ```
 
-Every control in that window with `tips` set now has a tooltip. The box is a `Popup`, so it may cross the
+Every control in that window with `SetTips` called now has a tooltip. The box is a `Popup`, so it may cross the
 edge of the window it belongs to; it is as big as its words and no bigger, and it takes neither the
 foreground nor the click. **A finger triggers no tip**, because a tip waits for a pointer to rest and a
 finger does not rest. It fades in as it arrives -- see [Popups](#popups) -- and only *arrives* once: being asked
@@ -365,13 +431,30 @@ for it. The events below are the one half it does not get: the comparison that r
 a `Window`'s own frame, so a menu's rows are there to be read but the row the arrow keys are on is not
 announced as it moves.
 
-What a control has to say is a handful of virtuals, and one string for the page's half of it:
+Controls expose roles, names, state and actions through `Widget`. A backend reads
+`GetAccessibleRole()` on a widget or a virtual item. A custom control overrides
+`DescribeRole()` and uses `Item::SetRole()` for virtual rows. For hierarchy navigation,
+override `NavigateAccessible(key, AccessibleDirection)` and query `AccessibleNeighbor(key, direction)`.
+Existing integer overrides of `AccessibleType()` and `AccessibleRelative()` remain supported.
 
+```cpp
+button.SetAutomationId(L"start_stop");
+button.SetAccessibleName(L"Stop");
+button.SetAccessibleDescription(L"Stop the running task");
+```
+
+Keep the ID stable across language and label changes. Choose a distinct ID among siblings.
+Virtual rows do not inherit the owning widget's ID.
+
+| API | Meaning |
 |---|---|
-| `std::wstring tips` | The tooltip text, and the same string is what a client reads as the help text. One string, because what a control says in a tooltip and what it says to somebody who cannot see it are the same thought. `Tips` (tip.h) is what shows it -- see [Tips](#tips). |
-| `std::wstring accessibleName` | What the page calls the control, for the times the page knows a name the control does not -- the words beside a switch are page text and are not part of it, and a page cannot override a virtual on a control it did not write. Set, and it wins over `AccessibleName()` below. |
+| `SetTips(Text)`, `GetTips()` | Tooltip text and default help text. See [Tips](#tips). |
+| `SetAutomationId(std::wstring)`, `GetAutomationId()` | Optional unlocalized identifier exposed as UIA AutomationId. |
+| `SetAccessibleDescription(Text)`, `GetAccessibleDescription()` | Localizable help text exposed as UIA HelpText. An empty description falls back to the tooltip. |
+| `virtual AccessibleRole DescribeRole() const` | Defaults to `Custom`. Windows exposes `Switch` as Button and `ScrollView` as Pane. |
+| `SetAccessibleName(Text)`, `GetAccessibleName()` | What the page calls the control, for the times the page knows a name the control does not -- the words beside a switch are page text and are not part of it, and a page cannot override a virtual on a control it did not write. Set, and it wins over `AccessibleName()` below. |
 | `virtual const wchar_t *AccessibleName() const` | What the control is called. Null for a control whose whole content is a glyph, which is an honest answer and better than a name made up from the class. |
-| `virtual int AccessibleType() const` | The UIA control type -- `UIA_ButtonControlTypeId` and the rest. `UIA_CustomControlTypeId` by default. |
+| `virtual int AccessibleType() const` | Legacy UIA control type derived from the role by default. |
 | `virtual int AccessibleToggle() const` | -1 when the control is not a switch; otherwise 0 off, 1 on, 2 indeterminate. |
 | `virtual bool AccessibleValue(std::wstring &out) const` | False when there is no value worth reading. True fills `out` with what a client should say -- `"40%"` rather than 0.4, because the formatting is the control's business, not the client's. |
 | `virtual bool AccessibleActionable() const` | Whether `OnActivate` -- Space -- does something a client may ask for. Invoke and Toggle both land on it, so a control wired up for the keyboard is wired up for a screen reader by the same code. |
@@ -453,7 +536,7 @@ screen readers see the window as they did before -- the same reasoning as
   for the events above is a `Window`'s and a `Popup` is not one.
 ## Page callbacks
 
-All virtual. `ClassName()` and `Title()` must be overridden.
+Override `ClassName()`. A bound title takes precedence over the optional `Title()` override.
 
 | Callback | Default | When |
 |---|---|---|
@@ -492,7 +575,8 @@ that make it a layer rather than a control that happens to be raised.
 | Member | Description |
 |---|---|
 | `bool modal` | Default true. The layer takes the input *under* it: its rectangle is the page (see `CoverPage()`), so a click that is not on something the layer itself put there lands on the layer and stops there. |
-| `bool lightDismiss` | Default **false**, enabled by flyouts. Once the entrance transition finishes, pressing outside `Body()` dismisses the layer. Window deactivation can dismiss it during the transition. |
+| `bool lightDismiss` | Default **false**, enabled by flyouts. Once the entrance transition finishes, pressing outside `Body()` dismisses the layer. Changes take effect on the next press. |
+| `std::optional<bool> dismissOnDeactivate` | Set to **false** to keep the layer open when the window loses activation, or **true** to dismiss it even during the entrance transition. The default, `std::nullopt`, uses the existing `Dismiss()` behavior, which follows `lightDismiss` for a standard layer. Controls inside the layer apply their own deactivation policies. |
 | `bool smoke` | Default false. Dims what is behind it, over black, by `smokeAlpha`. The same black the pane puts on a page it floats over. |
 | `float smokeAlpha` | Default 0.14. The dim's own alpha: a dialog that wants to be the only thing on screen turns it up, a suggestion turns it down. |
 | `bool escape` | Default true. Esc closes it -- the window offers Esc to the layer before the page's `OnCancel()`. A dialog with a job still running says false. |
@@ -505,6 +589,10 @@ that make it a layer rather than a control that happens to be raised.
 | `bool Leaving() const` | On its way out. The window takes no clicks while a layer is: what is being dismissed is not a place to be pressed again. |
 | `bool HasLeft() const` | Leaving, and the fade has finished. The window sweeps these away after the frame's tick. |
 | `float Arrival() const` | How far the layer has arrived: 0 as it comes up, 1 at rest, and on its way back down while it leaves. For a subclass that draws a panel of its own and wants it to come in on the same clock. |
+
+For an editor flyout, set `dismissOnDeactivate = false` when creating it. In the editor's
+change handler, assign `flyout->lightDismiss = (text == initialText)` so background presses close
+it when the draft matches the original. Escape follows the layer's `escape` setting.
 
 **Add the layer first and what sits on it after it**, with a higher `z`: the hit test reaches the
 last added of the raised controls while the painter orders by `z`, and this is the order that makes
@@ -757,7 +845,7 @@ repaint -- so everything a control is holding survives a scroll, and is lost onl
 | `bool Post(Window *w, std::function<void()> fn)` | Runs `fn` on the thread that owns `w`, once the message in hand is finished. Safe to call from any thread; false if the window is already gone. See [Threads](#threads). |
 | `struct PostSlot` | A place for a worker to post from, one call at a time: `slot.Post(w, fn)` drops the call when one is already pending. See [Threads](#threads). |
 | `kCaptionH` | 32. Title bar height in DIPs. |
-| `kCaptionBtnW` | 46. Width of each title bar button in DIPs. |
+| `kCaptionBtnW` | 46. Default width of each title bar button in DIPs. |
 | `kResizeGrip` | 6. Width of the resize border in DIPs. |
 
 ## Threads
@@ -807,3 +895,32 @@ Public because `Window` is a struct, but not part of the interface: `Paint`, `Re
 and DirectComposition pointers (`dw`, `d3d`, `dxgi`, `d2d`, `d2dDevice`, `dc`, `swap`,
 `target`, `comp`, `compTarget`, `compVisual`, `brush`), and the `dpiapi` and `frameclock`
 namespaces.
+
+## Control input and time
+
+Override `bool OnKey(micula::KeyCode key)` and compare against `micula::Key` constants
+such as `Key::Left`, `Key::PageUp`, `Key::Enter` and `Key::ContextMenu`.
+Letters and digits use uppercase ASCII. The Windows alias preserves existing WPARAM
+overrides. Other hosts translate their native key codes before dispatch.
+
+Use `KeyDown(Key::Shift)`, `KeyDown(Key::Control)` and `KeyDown(Key::Alt)` during input dispatch.
+Windows defaults to the current message queue state. Hosts and tests may install a
+`platform::InputScope` for the duration of an event. Nested scopes restore the previous modifiers.
+Use differences of `ControlMilliseconds()` for control timeouts. Frame intervals come from the host.
+
+## Accessibility tree
+
+`AccessibilityTree::Navigate({widget, item}, direction)` follows the raw tree, including structural
+panels. Start at `{surface.content.get()}`. A missing neighbor has a null widget. An item of -1
+identifies the widget itself. Hierarchical lists use item keys and can provide embedded controls.
+The returned pointer is borrowed until the next tree mutation. Keep the widget UID and item key
+across callbacks. Use `Visible` for logical visibility, `Bounds` for clipped surface DIPs and
+`Hit` for the current pointer target. Offscreen rows can still be reached through navigation.
+
+## Surface frames
+
+A host supplies elapsed seconds to `Surface::AdvanceFrame(dt)`. The tree clamps the
+interval to 0–100 ms, arranges dirty content, refreshes hover, advances the controls
+and page, then removes dismissed layers. Windows `Frame()` samples the performance
+counter and calls this method. Call only one of the two entry points for a frame.
+Host code owns the message loop, IME, gesture recognizer and presentation.

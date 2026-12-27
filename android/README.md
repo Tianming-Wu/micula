@@ -9,6 +9,18 @@ Android 移植在 `android` 分支维护；Windows 的稳定发布保留在 `mas
 
 快捷键录入控件、`KeyCombination` 和全局热键目前仅支持 Windows。Android 聚合头不会包含 `key_combination.h` / `shortcut.h`；直接包含它们会产生明确的编译错误。共享应用请用 `_WIN32` 限定这部分代码，Android 的普通按键事件仍按宿主原有接口分发。
 
+## 与主库的接口
+
+Android 复用 `Surface::AdvanceFrame`、控件树命中测试、`PageHost`、弹层生命周期和无障碍边界计算。
+Android 系统负责手势、输入法、原生编辑区和 Canvas 绘制。硬件键盘事件转换为 `micula::Key`，
+Tab 和 Shift+Tab 在当前页面或弹层内移动焦点。简体中文系统使用内置框架词条。
+C++ 页面可通过 `Surface::SetLanguage` 或控件的 `SetLanguage` 覆盖语言，调用 `InheritLanguage` 恢复继承。
+
+从旧版 Android C++ 代码迁移时，按钮使用 `GetLabel()/SetLabel()`，标签和标题使用
+`GetText()/SetText()`，下拉框使用 `Options()/SetOptions()`。Kotlin 属性仍可直接读写。
+Windows 标题栏、全局热键和 OLE 拖放仅在 Windows 上提供。Android 聚合头暂未提供
+ListView、TreeView、TabStrip、SortableStack、ColorPicker、ImageView、RichLabel、CodeBlock 和 Markdown。
+
 ## 运行平板示例
 
 安装 `demo/build/outputs/apk/debug/demo-debug.apk`。0.7 示例参照原库 `examples/settings`：NavigationView 左侧导航，右侧是常规、计划、文件夹、滚动测试和关于页面，设置项放在卡片/卡片组中。关于页可打开由 C++ 构建的页面和 2000 行彩色日志样例。每页独立滚动，切换页面保留原来的控件树和输入内容。
@@ -210,7 +222,11 @@ C++ 的 `TextLayout(fonts, format, text, width)` 使用系统 StaticLayout，提
 `Extent()`、`Hit(point)`、`PaintSelection()` 和 `Paint()`。请在 UI 线程调用。
 命中坐标相对于段落左上角，选区为左闭右开的 UTF-16 区间。Android 的
 `std::wstring` 通常采用 UTF-32，含补充平面字符时不能直接使用其下标。
-此接口目前支持单一格式段落。弹层专项测试同时检查段落测量、命中和选区像素。
+可追加传入 `TextLayoutOptions` 和 `std::vector<Run>`。支持字体、颜色、粗体、斜体、下划线和删除线。
+`Lines()` 返回各行的 UTF-16 起点、长度、换行符长度、高度和基线。
+`Caret()` 返回插入位置，`RangeBoxes()` 按行返回选区外接矩形。同一行内双向文字的多个区段会合并为一个外接矩形。
+`wrap=false` 且未启用省略号时保留显式换行。使用 `PaintClipped()` 将绘制限制在段落区域。
+自定义 DirectWrite 内联对象仅在 Windows 上可用。
 
 ### 无障碍和自动化
 

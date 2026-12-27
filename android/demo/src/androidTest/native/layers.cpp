@@ -56,6 +56,19 @@ struct LayerProbe : micula::android::Application {
            wide.Hit(Point(500,2)).inside || !wide.Hit(Point(1,5)).inside){
             result="FAIL: Android paragraph geometry";phase=9;return;
         }
+        Run styled=Run::Code(1,2);
+        styled.font=Font::Make(L"sans-serif",28);
+        styled.bold=styled.underline=styled.hasColor=true;
+        styled.color=Rgb(0xff0000);
+        TextLayoutOptions options;
+        options.wrap=false;
+        TextLayout rich(surface.fonts,surface.fonts.body,L"A\U0001f600B\nCD",12,options,{styled});
+        auto metrics=rich.Lines();
+        if(metrics.size()!=2 || metrics[0].length!=5 || metrics[0].newlineLength!=1 ||
+           metrics[1].start!=5 || metrics[0].height<=metrics[1].height ||
+           rich.Caret(3).x<=rich.Caret(1).x || rich.RangeBoxes(0,7).size()!=2) {
+            result="FAIL: styled UTF-16 lines, nowrap, caret or selection bounds";phase=9;return;
+        }
         auto *root=host->EnsureContent();root->SetLayout(new StackLayout());
         painted=false;
         root->Add(new ParagraphProbe());

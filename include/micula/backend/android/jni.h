@@ -67,13 +67,19 @@ inline jint Color(const ColorF &c) {
     return static_cast<jint>((byte(c.a) << 24) | (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b));
 }
 struct Methods {
-    jmethodID paragraph, extent, hit, drawParagraph, selection, translation, boundedOpacity;
+    jmethodID styled, applyRun, lines, caret, boxes, intersects, paragraph, extent, hit, drawParagraph, selection, translation, boundedOpacity;
     jmethodID save, restore, origin, rotate, scale, clip, pop, opacity;
     jmethodID fill, round, ellipse, line, arc, panel, text, measure, nativeView,nativeText;
     bool Init(JNIEnv *e, jclass cls) {
         canvasClass = static_cast<jclass>(e->NewGlobalRef(cls));
-        paragraph = e->GetStaticMethodID(cls,"paragraph","(Ljava/lang/String;FIZLjava/lang/String;Ljava/lang/String;F)Landroid/text/StaticLayout;");
-        extent = e->GetStaticMethodID(cls,"extent","(Landroid/text/StaticLayout;)[F");
+        intersects=e->GetMethodID(cls,"intersects","(FFFF)Z");
+        styled=e->GetStaticMethodID(cls,"styled","(Ljava/lang/String;)Landroid/text/SpannableString;");
+        applyRun=e->GetStaticMethodID(cls,"applyRun","(Landroid/text/SpannableString;IIIIFIZLjava/lang/String;Ljava/lang/String;)V");
+        lines=e->GetStaticMethodID(cls,"lines","(Landroid/text/StaticLayout;)[I");
+        caret=e->GetStaticMethodID(cls,"caret","(Landroid/text/StaticLayout;IZ)[F");
+        boxes=e->GetStaticMethodID(cls,"boxes","(Landroid/text/StaticLayout;II)[F");
+        paragraph = e->GetStaticMethodID(cls,"paragraph","(Ljava/lang/CharSequence;FIZLjava/lang/String;Ljava/lang/String;FFIZZF)Landroid/text/StaticLayout;");
+        extent = e->GetStaticMethodID(cls,"extent","(Landroid/text/StaticLayout;Z)[F");
         hit = e->GetStaticMethodID(cls,"hit","(Landroid/text/StaticLayout;FF)[I");
         drawParagraph = e->GetMethodID(cls,"drawParagraph","(Landroid/text/StaticLayout;FFI)V");
         selection = e->GetMethodID(cls,"selection","(Landroid/text/StaticLayout;FFIII)V");

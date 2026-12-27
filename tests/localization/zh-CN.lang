@@ -1,0 +1,5 @@
+{ "ui.title", L"设置" },
+{ "ui.progress", L"{1} 已完成 {0}%" },
+{ "ui.actions", L"开始\0暂停\0" },
+{ "ui.files", L"打开 {0}\0保存 {0}" },
+{ "ui.date", L"截止于 {0}" },

@@ -3,6 +3,7 @@
 #include "../../view.h"
 #include "../../dispatch.h"
 #include <functional>
+#include <optional>
 #include <memory>
 #include <vector>
 
@@ -29,17 +30,34 @@ struct Surface {
     bool layoutDirty=true, showFocusRing=false, tearingDown=false;
     bool layerCleanupPending=false;
     int dispatchDepth=0;
+    struct Dispatch {
+        Surface *s;
+        explicit Dispatch(Surface *host):s(host){ ++s->dispatchDepth; }
+        ~Dispatch(){ if(!--s->dispatchDepth) s->retired.clear(); }
+        Dispatch(const Dispatch &)=delete;
+    };
+    detail::LanguageRef language_,notifiedLanguage_,systemLanguage;
+    const detail::LanguageRef &LanguageContext() const {return language_?language_:systemLanguage;}
+    virtual void OnLanguageChanged() {}
+    virtual void SyncLanguage() {}
+    void LanguageChanged();
+    void SetLanguage(Language language) {
+        language_=std::make_shared<Language>(std::move(language));
+        LanguageChanged();
+    }
+    void InheritLanguage(){ language_.reset(); LanguageChanged(); }
     std::vector<std::unique_ptr<Widget>> retired;
     Widget *focused=nullptr, *capture=nullptr, *hovered=nullptr;
-    Widget *pan=nullptr;
+    Widget *panning=nullptr;
     float pointerX=0, pointerY=0, downX=0, downY=0, lastX=0,lastY=0;
     float clientW=0,clientH=0,slop=8;
-    bool panning=false, dirty=true, hoverActive=false;
+    bool isPanning=false, dirty=true, hoverActive=false;
     std::vector<std::weak_ptr<Timer::State>> timers;
     DispatchQueue dispatch;
     bool resumed=true;
     Surface() { EnsureContent(); }
     virtual ~Surface() { dispatch.Close();tearingDown=true; content.reset(); }
+    float PopupTopInset() const { return 0; }
     bool Ready() const { return true; }
     bool Active() const { return resumed; }
     bool Visible() const { return resumed; }
@@ -53,52 +71,50 @@ struct Surface {
     virtual void OnTick(float) {}
     PointF OriginOf(const Widget *) const;
     Widget *HitTest(float,float);
-    Widget *HitTestIn(Widget *,float,float,bool for_hover = false);
+    Widget *HitTestIn(Widget *,float,float,bool for_hover = false,const Widget *skip=nullptr);
     Layer *LeavingLayer();
-    Layer *TopLayer() const {
-        std::function<Layer *(Widget *)> find=[&](Widget *w)->Layer *{
-            if(!w||!w->visible)return nullptr;
-            for(auto it=w->children.rbegin();it!=w->children.rend();++it)
-                if(auto *layer=find(it->get()))return layer;
-            return w->AsLayer();
-        };
-        return find(content.get());
-    }
+    Layer *TopLayer();
+    Layer *TopLayerIn(Widget *);
+    void CollectLayers(Widget *,std::vector<Layer *> &);
+    void DismissOthers(Widget *,float,float);
+    enum class DismissReason { General, WindowDeactivated };
+    bool HoverTo(Widget *);
+    std::function<void(Widget *,Widget *)> onHoverMoved;
+    void DragRemoving(Widget *w) { if(panning && w->Holds(panning)){panning=nullptr;isPanning=false;} }
+    void SyncInputFocus() { Invalidate(); }
+    bool scrollPending=false;
+    void AdvanceFrame(float);
+    void ArrangeRoot(RectF);
+    void Tick(float dt) { if(content) content->Tick(dt); }
     Layer *LeavingIn(Widget *);
     void DropGoneLayers();
     void DropGoneIn(Widget *);
-    void DismissIn(Widget *);
+    void DismissIn(Widget *,DismissReason=DismissReason::General);
     void CollectTab(Widget *, std::vector<Widget *> &);
     bool SetHover(Widget *, Widget *);
     bool SendMove(Widget *, float, float, Widget *);
     void RefreshHover() {
-        Widget *over=hoverActive && !capture && !panning ? HitTest(pointerX,pointerY) : nullptr;
-        hovered=over;
-        if(content)SetHover(content.get(),over);
+        Widget *over=hoverActive && !capture && !isPanning ? HitTest(pointerX,pointerY) : nullptr;
+        HoverTo(over);
     }
     void Hover(bool active,float x,float y) {
         ++dispatchDepth;
-        hoverActive=active && !capture && !panning;
+        hoverActive=active && !capture && !isPanning;
         if(hoverActive){pointerX=x;pointerY=y;}
         RefreshHover();
         if(hoverActive && content)SendMove(content.get(),x,y,hovered);
         --dispatchDepth;retired.clear();Invalidate();
     }
-    void SetFocusTo(Widget *w) {
-        if (w==focused) return;
-        if (focused) { focused->focus=false; focused->OnBlur(); }
-        focused=w;
-        if (focused) { focused->focus=true; focused->OnFocus(); }
-    }
+    void SetFocusTo(Widget *);
     bool Wheel(float x,float y,float notches) {
-        if(!std::isfinite(notches) || notches==0 || capture || panning)return false;
+        if(!std::isfinite(notches) || notches==0 || capture || isPanning)return false;
         ++dispatchDepth;
         pointerX=x;pointerY=y;
         bool handled=false;
         // Start at the visual hit (including popup layers), then bubble to the
         // nearest ancestor which accepts the wheel, just as the Windows host does.
         for(Widget *w=HitTest(x,y);w;w=w->parent) {
-            const auto at=Local(w,x,y);
+            const auto at=LocalPoint(w,x,y);
             if(w->OnWheel(at.x,at.y,notches)){handled=true;break;}
         }
         --dispatchDepth;retired.clear();RefreshHover();Invalidate();return handled;
@@ -108,14 +124,12 @@ struct Surface {
         if (old) { old->pressed=false; old->OnRelease(); }
     }
     void ArrangeTree() {
-        content->rect=Rect(0,0,clientW,clientH);
-        ArrangeSubtree(content.get(),fonts);
-        if (!content->placed) PlaceSubtree(content.get());
+        ArrangeRoot(Rect(0,0,clientW,clientH));
         layoutDirty=false;
     }
-    PointF Local(Widget *w,float x,float y) const {
+    PointF LocalPoint(const Widget *w,float x,float y) const {
         const auto o=OriginOf(w);
-        const auto r=w->placed?w->drawn:w->rect;
+        const auto r=w->VisualBounds();
         return Point(x-o.x-(r.left-w->rect.left),y-o.y-(r.top-w->rect.top));
     }
     void Touch(int action,float x,float y,float vx=0,float vy=0) {
@@ -123,11 +137,11 @@ struct Surface {
         pointerX=x; pointerY=y;
         if (action==0) {
             CancelCapture();
-            hoverActive=false;RefreshHover();
-            downX=lastX=x; downY=lastY=y; panning=false; pan=nullptr;
+            showFocusRing=false;hoverActive=false;RefreshHover();
+            downX=lastX=x; downY=lastY=y; isPanning=false; panning=nullptr;
             capture=HitTest(x,y);
             if (capture) {
-                for (Widget *at=capture;at;at=at->parent) if (at->Pans()) { pan=at; break; }
+                for (Widget *at=capture;at;at=at->parent) if (at->Pans()) { panning=at; break; }
                 if (capture->Focusable()) SetFocusTo(capture);
                 else {
                     auto *top=TopLayer();
@@ -135,29 +149,29 @@ struct Surface {
                         SetFocusTo(nullptr);
                 }
                 capture->pressed=true;
-                const auto p=Local(capture,x,y); capture->OnPress(p.x,p.y);
+                const auto p=LocalPoint(capture,x,y); capture->OnPress(p.x,p.y);
             }
         } else if (action==1) {
-            if (!panning && pan && (!capture || !capture->Dragging()) &&
-                std::hypot(x-downX,y-downY)>slop) { CancelCapture(); panning=true; }
-            if (panning) pan->PanMove(x-lastX,y-lastY);
+            if (!isPanning && panning && (!capture || !capture->Dragging()) &&
+                std::hypot(x-downX,y-downY)>slop) { CancelCapture(); isPanning=panning!=nullptr; }
+            if (isPanning) panning->PanMove(x-lastX,y-lastY);
             else if (capture) {
-                const auto p=Local(capture,x,y);
+                const auto p=LocalPoint(capture,x,y);
                 capture->pressed=capture->Covers(p.x,p.y);
                 capture->OnDrag(p.x,p.y);
             }
             lastX=x; lastY=y;
         } else {
-            if (panning && pan) pan->PanRelease(action==3?0:vx,action==3?0:vy);
+            if (isPanning && panning) panning->PanRelease(action==3?0:vx,action==3?0:vy);
             Widget *old=capture; capture=nullptr;
             if (old) {
-                const auto p=Local(old,x,y);
+                const auto p=LocalPoint(old,x,y);
                 const bool click=action==2 && old->enabled && old->Covers(p.x,p.y);
                 old->pressed=false;
                 old->OnRelease();
                 if (click) old->OnClick();
             }
-            pan=nullptr; panning=false;
+            panning=nullptr; isPanning=false;
         }
         --dispatchDepth;
         retired.clear(); Invalidate();
@@ -171,10 +185,7 @@ struct Surface {
         for (const auto &weak:pending) if (auto s=weak.lock()) {
             if (s->active && s->due<=now) { auto fn=s->fn; s->active=false; if (fn) fn(); }
         }
-        if (layoutDirty) ArrangeTree();
-        RefreshHover();
-        content->Tick((std::min)(dt,.05f)); OnTick(dt);
-        DropGoneLayers();
+        AdvanceFrame(dt);
         // Layout glides and layer transitions can change the hit under a still pen.
         RefreshHover();
         --dispatchDepth; retired.clear();
@@ -198,21 +209,52 @@ inline void Timer::Start(Surface *s,unsigned ms,std::function<void()> fn) {
     s->Invalidate();
 }
 
-#include "../pointer_tree.inc"
+inline bool Widget::ContinuousAnimation(float,float) const { return true; }
+#include "../child_geometry.inc"
 #include "../tree_host.inc"
+#include "../accessibility_tree.inc"
 
 inline void StartAnimation(Surface *s) { if (s) s->Invalidate(); }
 
-inline void PaintTree(const Painter &p,Widget *w,float ox,float oy) {
-    if (!w->visible) return;
-    const auto r=w->placed?w->drawn:w->rect;
+inline void PaintTree(const Painter &p,Widget *w,float ox,float oy,const Widget *skip=nullptr,bool paintHiddenRoot=false,float rootOpacity=1) {
+    if ((!w->visible && !paintHiddenRoot)||w==skip) return;
+    const auto r=w->VisualBounds();
     const int saved=p.Save();
     p.Origin(ox+r.left-w->rect.left,oy+r.top-w->rect.top);
-    const float opacity=w->opacity*(w->AsLayer()?w->AsLayer()->Arrival():1);
+    const float opacity=rootOpacity*w->PaintOpacity()*(w->AsLayer()?w->AsLayer()->Arrival():1);
     if (opacity<1) p.PushOpacity(opacity);
     w->Paint(p);
     if (w->Clips()) p.PushClip(w->ClipBox(),w->ClipCorners());
-    for (auto &c:w->children) PaintTree(p,c.get(),ox+r.left,oy+r.top);
+    const float cx = ox + r.left, cy = oy + r.top;
+    Widget *front = w->FrontChild();
+    for (const auto &child : w->children) {
+        if (child.get() == front || child.get() == skip) continue;
+        const RectF bounds = ChildRevealBox(*w, *child);
+        if (Width(bounds) <= 0 || Height(bounds) <= 0) {
+            if (w->layout && w->layout->IsEnteringChild(*child)) continue;
+        }
+        std::vector<RectF> regions;
+        bool covered = !SameRect(bounds, ChildPaintBox(*child));
+        if (covered) regions.push_back(bounds);
+        if (child->visible) VisitOccludingSiblings(*w, *child, [&](const RectF &sibling) {
+            if (sibling.right <= bounds.left || sibling.left >= bounds.right ||
+                sibling.bottom <= bounds.top || sibling.top >= bounds.bottom) return;
+            if (!covered) { regions.push_back(bounds); covered = true; }
+            SubtractChildRect(regions, sibling);
+        });
+        if (!covered) { PaintTree(p, child.get(), cx, cy, skip); continue; }
+        if (regions.empty()) continue;
+
+        // The mask clips the whole child subtree, while the parent's background stays visible
+        // underneath the sibling that owns the intersection.
+        for (auto &region:regions) {
+            p.Origin(cx,cy);
+            p.PushClip(region);
+            PaintTree(p,child.get(),cx,cy,skip);
+            p.PopClip();
+        }
+    }
+    if(front) PaintTree(p,front,cx,cy,skip);
     if (w->Clips()) p.PopClip();
     if (opacity<1) p.PopClip();
     p.Restore(saved);

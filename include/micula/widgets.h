@@ -50,17 +50,37 @@
 #include "card.h"
 #include "card_group.h"
 #include "check_box.h"
+#ifdef _WIN32
+#include "code_block.h"
+#include "color_picker.h"
+#endif
 #include "dialog.h"
+#ifdef _WIN32
+#include "drag_controls.h"
+#endif
 #include "drop_down.h"
 #ifdef _WIN32
 #include "image_view.h"
+#include "markdown.h"
 #include "shortcut.h"
 #endif
 #include "navigation_view.h"
+#include "page_host.h"
 #include "progress_bar.h"
 #include "progress_ring.h"
+#ifdef _WIN32
+#include "rich_label.h"
+#endif
 #include "scroll_view.h"
 #include "segmented.h"
+#ifdef _WIN32
+#include "tab_strip.h"
+#endif
+#ifdef _WIN32
+#include "tree_view.h"
+#include "list_view.h"
+#endif
+
 #include "side_nav.h"
 #include "slider.h"
 #include "text.h"

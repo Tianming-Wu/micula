@@ -8,6 +8,9 @@ struct Painter {
     jobject canvas = nullptr; // borrowed for this JNI call, UI thread only
     const Fonts *font = nullptr;
     const Palette *pal = nullptr;
+    bool IntersectsClip(RectF r) const {
+        return android::Env()->CallBooleanMethod(canvas,android::methods.intersects,r.left,r.top,r.right,r.bottom);
+    }
     void NativeView(int id) const { android::Env()->CallVoidMethod(canvas,android::methods.nativeView,id); }
     int Save() const { return android::Env()->CallIntMethod(canvas, android::methods.save); }
     void Restore(int state) const { android::Env()->CallVoidMethod(canvas, android::methods.restore, state); }
@@ -50,7 +53,8 @@ struct Painter {
     void Line(float x,float y,float x1,float y1,const ColorF &c,float w=1) const {
         android::Env()->CallVoidMethod(canvas,android::methods.line,x,y,x1,y1,android::Color(c),w);
     }
-    void Arc(float x,float y,float r,float start,float sweep,const ColorF &c,float w) const {
+    struct ArcStyle {};
+    void Arc(float x,float y,float r,float start,float sweep,const ColorF &c,float w,ArcStyle * = nullptr) const {
         android::Env()->CallVoidMethod(canvas,android::methods.arc,x,y,r,start,sweep,android::Color(c),w);
     }
     void Panel(const RectF &r,const Corners &k,const ColorF &fill,const ColorF &border=Rgba(0,0,0,0),

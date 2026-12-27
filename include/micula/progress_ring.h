@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace micula {
 
@@ -19,6 +20,11 @@ enum class RingStyle {
     Subtle,
 };
 
+enum class RingDirection {
+    Clockwise,
+    Counterclockwise,
+};
+
 struct ProgressRing : Widget {
     float value = 0.0f;      // 0..1
     bool  indeterminate = false;
@@ -26,6 +32,9 @@ struct ProgressRing : Widget {
     // The ring is square and it says so: a ring whose width and height differ is an ellipse, and
     // nobody draws one of those on purpose. A page places it by saying how big it is.
     float size = 32.0f;
+    RingDirection direction = RingDirection::Clockwise;
+    // Degrees clockwise from the top. An empty value keeps the mode's original start.
+    std::optional<float> startAngle;
 
     micula::Want Measure(const Room &) const override {
         return micula::Want(Axis::Fixed(size), Axis::Fixed(size));
@@ -75,7 +84,10 @@ struct ProgressRing : Widget {
 
     // Self-driving, like the indeterminate bar and for the same reason: a ring that has to be told
     // to advance is a ring that sits still wherever a page forgets.
-    bool Animating() const override { return Widget::Animating() || indeterminate; }
+    bool Animating() const override {
+        const float d = (std::min)(Width(rect), Height(rect));
+        return Widget::Animating() || (indeterminate && ContinuousAnimation(d, d));
+    }
 
     // Where in the cycle *now* is, in seconds -- read from the clock rather than counted across
     // frames. See ProgressBar::Cycle: a control is rebuilt for all sorts of reasons, and a phase
@@ -114,14 +126,18 @@ struct ProgressRing : Widget {
         const float w = d * kStrokeRatio;
         const ColorF col = style == RingStyle::Accent ? c.accent : c.textSecondary;
 
-        float start = 0.0f, sweep = 0.0f;
+        const bool clockwise = direction == RingDirection::Clockwise;
+        const float sign = clockwise ? 1.0f : -1.0f;
+        float start = indeterminate ? 0.0f : -90.0f;
+        if (startAngle && std::isfinite(*startAngle))
+            start = std::fmod(*startAngle, 360.0f) - 90.0f;
+        float sweep = 0.0f;
         if (indeterminate) {
-            ArcAt(Cycle() / kCycleS, &start, &sweep);
+            float phaseStart;
+            ArcAt(Cycle() / kCycleS, &phaseStart, &sweep);
+            start += sign * phaseStart;
         } else {
             const float v = std::clamp(value, 0.0f, 1.0f);
-            // From the top, clockwise, as much of the circle as there is progress: the Fluent ring
-            // fills the way a clock does, and an arc that starts anywhere else reads as a decoration.
-            start = -90.0f;
             sweep = 360.0f * v;
 
             // The track, drawn here and not for the indeterminate one: a track is "this much of the
@@ -131,9 +147,10 @@ struct ProgressRing : Widget {
             p.StrokeEllipse(cx, cy, r, r, c.controlStroke, w);
         }
 
-        p.Arc(cx, cy, r, start, sweep, col, w);
+        if (sweep > 0) p.Arc(cx, cy, r, start, sign * sweep, col, w, &arcStyle_);
     }
-
+private:
+    Painter::ArcStyle arcStyle_;
 };
 
 }  // namespace micula

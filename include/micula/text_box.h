@@ -1,7 +1,6 @@
 // Micula / text_box.h
 
 #pragma once
-
 #ifdef __ANDROID__
 #include "backend/android/text_box.h"
 #else
@@ -9,6 +8,8 @@
 #include "window.h"
 #include "scroll_bar.h"
 #include "glyphs.h"   // the cross in the delete button
+#include "text_run.h"
+#include "text_layout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,9 +35,7 @@ namespace micula {
 // `ScrollBar` of its own, laid over its right-hand edge the way WinUI's own bar lies
 // over the page it belongs to.
 //
-// It does not reimplement undo, drag-and-drop, right-click, spell checking or rich
-// text, and it should not grow them -- a dialog that needs those wants a redirected
-// window with a real edit control, not a bigger version of this.
+// Text selection can be transferred through Micula's local or OLE drag path.
 //
 // The layout object is kept rather than rebuilt per paint. Both things this needs --
 // where the caret goes for a character index, and which character index a click landed
@@ -74,32 +73,7 @@ enum class TextMode {
     RichText,     // not built -- see above
 };
 
-// One run of the text, drawn differently from the field's own font.
-//
-// **The run is the primitive, not the line**: a line's look is whatever its runs add up to, so anything
-// a page wants to say about a line -- a heading, a quoted block, the row of a log -- is said by giving
-// that line's characters a run. Nothing here knows what a line is, and that is what leaves the wrapping,
-// the caret, the hit test and the scroll alone -- they go on being the layout's own answers, and simply
-// follow the runs. A colour or an underline moves nothing at all; a *format* can change how wide a word
-// is, which is exactly what a page that asked for one asked for.
-//
-// Offsets are into `TextBox::text`, so a page that edits the text owns their upkeep -- which is what
-// `TextBox::formatRuns` exists to avoid: an engine asked for the runs again whenever the text changes
-// never has to know how it changed.
-struct Run {
-    size_t at = 0;                 // where in the text the run starts
-    size_t len = 0;                // how much of it is drawn this way
-    // **What is different about it, and every part of it means "the field's own" when unset.** The
-    // format is one the page made, like a field's own `font`: one for a keyword, one for a string, the
-    // same object used again for every run that wants it. Per-range formatting is expressed to DirectWrite
-    // in pieces rather than as a format, and a page should not have to know that. **Held rather than
-    // borrowed**: a run keeps its format alive, so an engine that rebuilds its formats when something
-    // else changes -- a theme, a setting -- can hand a fresh set over and stop thinking about the old one.
-    Font font;
-    bool hasColor = false;
-    D2D1_COLOR_F color = {};
-    bool underline = false;
-};
+enum class TextDragDrop { Disabled, Local, Ole };
 
 struct TextBox;
 struct ClearButton;
@@ -115,12 +89,13 @@ struct FieldLayout : Layout {
 };
 
 struct TextBox : Widget {
+    TextDragDrop textDragDrop = TextDragDrop::Disabled;
     std::wstring text;
     size_t caret  = 0;      // index into `text`
     size_t anchor = 0;      // the other end of the selection; equal to caret when none
     // **Where the caret is trying to be, while the keys moving it are vertical ones.** Down through a line
     // shorter than the column somebody was on clamps the caret to that line's end, and the run of presses
-    // has to come back out to the column it started from rather than creep leftwards -- see `VK_UP`. In the
+    // has to come back out to the column it started from rather than creep leftwards -- see `Key::Up`. In the
     // layout's own x, and -1 when there is no such run. An editor does this and the platform's own edit
     // control does not: that one takes the column it finds on the line it is leaving, so a run of presses
     // through a short line walks a caret leftwards and leaves it there.
@@ -133,16 +108,42 @@ struct TextBox : Widget {
     // **The clear button, and it is the page's to ask for.** Off by default: a field is not always a
     // field whose value can be emptied by a click, and the ones that can say so.
     bool showClearButton = false;
-    bool plainText = false;  // Read-only display can reuse selection without an edit border.
+    bool plainText = false;  // Borderless presentation with no text padding.
+    bool showCaret = true;   // Controls painting; the insertion position still serves input and IME.
+    void SetPlainText(bool on) {
+        if (plainText == on) return;
+        plainText = on;
+        if (focus) ScrollToCaret();
+        else ClampScroll();
+        InvalidateLayout();
+        Invalidate();
+    }
+    void SetShowCaret(bool on) {
+        if (showCaret == on) return;
+        showCaret = on;
+        Invalidate();
+    }
     bool clearButtonRequiresFocus = true;
     Glyph clearGlyph = glyph::kClear;
     std::function<void()> onClear;
     // What a screen reader is told it is -- the glyph says nothing out loud -- and a library has no
     // language, so the page puts its own word here.
-    std::wstring clearLabel = L"Clear";
+private:
+    detail::ControlText clearLabel_{TranslationMessage{TranslationKey("micula.common.clear"), 0, L"Clear"}};
+public:
+    const std::wstring &GetClearLabel() const { return clearLabel_.Get(LanguageContext()); }
+    void SetClearLabel(micula::Text label) { clearLabel_.Set(std::move(label)); Invalidate(); }
     // The button itself, a child of the field like the bar and arranged by `FieldLayout`.
     ClearButton *clearButton = nullptr;
-    std::wstring placeholder;
+private:
+    detail::ControlText placeholder_;
+public:
+    const std::wstring &GetPlaceholder() const { return placeholder_.Get(LanguageContext()); }
+    void SetPlaceholder(micula::Text value) {
+        placeholder_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     // **A field that shows rather than takes.** Typing, the clipboard's cut and paste, Backspace, Delete
     // and a new line are refused -- and *only* those. The caret still moves, a drag still selects,
     // Ctrl+A still selects all, Ctrl+C still copies and the wheel still scrolls, which is the whole
@@ -522,16 +523,19 @@ struct TextBox : Widget {
         return true;
     }
 
-    // Fluent's text field padding: 11 DIPs each side, and the border's own DIP is what the clip is
-    // inset by. See `Paint`.
+    // Fluent's text field padding: 11 DIPs each side and one DIP above and below.
     float InnerLeft() const  { return rect.left + (plainText ? 0.0f : 11.0f); }
+    float InnerTop() const { return rect.top + (plainText ? 0.0f : 1.0f); }
     // **The text stops short of the clear button when it is there**, which is the difference between
     // the button and the bar: the bar lies over the text, because a field is as wide as it was given
     // and one that took a column of it would narrow the text on the frames it appeared -- and a button
     // that lay over the text would be a button over somebody's last character. WinUI's own button
     // takes a column of its template, and so does this one.
-    float InnerWidth() const { return Width(rect) - (plainText ? 0.0f : 22.0f) - (ClearShown() ? ClearSize() : 0.0f); }
-    float InnerHeight() const { return Height(rect) - 2.0f; }
+    float InnerWidth() const {
+        return (std::max)(0.0f, Width(rect) - (plainText ? 0.0f : 22.0f) -
+                                (ClearShown() ? ClearSize() : 0.0f));
+    }
+    float InnerHeight() const { return (std::max)(0.0f, Height(rect) - (plainText ? 0.0f : 2.0f)); }
 
     // --- the clear button -------------------------------------------------------------------------
 
@@ -592,7 +596,7 @@ struct TextBox : Widget {
     // exactly where a single-line field puts its text. Every line after it is one row lower, so the
     // box grows downwards and the text does not move.
     float FirstLineTop(float rowH) const {
-        if (plainText) return rect.top + 1;
+        if (plainText) return InnerTop();
         const float box = Height(rect) - (float)(Rows() - 1) * rowH;
         return rect.top + (box - rowH) * 0.5f;
     }
@@ -605,17 +609,20 @@ struct TextBox : Widget {
     // line of a scrolled field short, by the inset less the border: with the body font in a three-line
     // box, 5.7 DIP, which is the descenders. The pitch is `LineH` and not `RowH` because that is what
     // `Paint` centres the first line with, and the two have to be the same number.
-    float TextTop() const { return Wraps() ? FirstLineTop(LineH()) - (rect.top + 1.0f) : 0.0f; }
+    float TextTop() const { return Wraps() ? FirstLineTop(LineH()) - InnerTop() : 0.0f; }
 
     // What of `in` the field will take, with `base` as the length the text already stands at once
     // whatever is selected has gone. One pass, and one report per rule rather than one per
     // character: what a page needs to know is that an attempt was refused, and roughly why.
     std::wstring Admitted(const std::wstring &in, size_t base, bool raw) const {
         if (raw) return in;
+        return Admit(in, base, maxLines ? BreaksIn(BaseText()) : 0);
+    }
+
+    std::wstring Admit(const std::wstring &in, size_t base, size_t breaks) const {
         std::wstring out;
         out.reserve(in.size());
         bool refusedChar = false, refusedLen = false, refusedLine = false;
-        size_t breaks = maxLines ? BreaksIn(BaseText()) : 0;
         for (wchar_t ch : in) {
             if (filter && !filter(ch)) { refusedChar = true; continue; }
             if (maxLength && base + out.size() >= maxLength) { refusedLen = true; continue; }
@@ -831,21 +838,7 @@ struct TextBox : Widget {
             MappedRanges(r.at, (std::min)(r.len, text.size() - r.at), cutAt, cutLen, insertLen,
                          range, &count);
             for (size_t i = 0; i < count; i++) {
-                if (!r.font.Empty()) {
-                    IDWriteTextFormat *typeface = r.font.Get();
-                    into->SetFontSize(typeface->GetFontSize(), range[i]);
-                    into->SetFontWeight(typeface->GetFontWeight(), range[i]);
-                    into->SetFontStyle(typeface->GetFontStyle(), range[i]);
-                    const UINT32 n = typeface->GetFontFamilyNameLength();
-                    if (n) {
-                        std::wstring name((size_t)n + 1, L'\0');
-                        if (SUCCEEDED(typeface->GetFontFamilyName(&name[0], n + 1))) {
-                            name.resize(n);
-                            into->SetFontFamilyName(name.c_str(), range[i]);
-                        }
-                    }
-                }
-                into->SetUnderline(r.underline ? TRUE : FALSE, range[i]);
+                detail::ApplyRunFormat(into, r, range[i]);
                 if (r.hasColor)
                     if (ID2D1SolidColorBrush *b = BrushFor(r.color)) into->SetDrawingEffect(b, range[i]);
             }
@@ -870,9 +863,9 @@ struct TextBox : Widget {
     float XOfIn(IDWriteTextLayout *into, size_t index) const { return CaretAtIn(into, index).x; }
     // A point in the field's own space, turned into a place in the text: the origin above has to come
     // off both halves of it, which is what a field with more than one line cannot avoid asking.
-    size_t IndexAtPoint(float x, float y, size_t *under = nullptr) const {
-        const D2D1_POINT_2F at = TextOrigin(RowHere());
-        return IndexAt(x - at.x, y - at.y, under);
+    size_t IndexAtPoint(float x, float y, size_t *under = nullptr, bool *inside = nullptr) const {
+        const D2D1_POINT_2F at = TextOrigin(LineH());
+        return IndexAt(x - at.x, Wraps() ? y - at.y : 0.0f, under, inside);
     }
     // The row height, asked of the surface's fonts -- the same place `Measure` takes it from, so the
     // box and the caret agree about where a line ends. Zero before there is a surface to ask.
@@ -1046,22 +1039,24 @@ struct TextBox : Widget {
     // `localY` is in the layout's own space, which is what a field with more than one line has to
     // hand over: a click on the second line is a click on the second line. A single-line field
     // passes zero and means it, because there is nowhere else for the point to be.
-    size_t IndexAt(float localX, float localY, size_t *under = nullptr) const {
+    size_t IndexAt(float localX, float localY, size_t *under = nullptr, bool *insideText = nullptr) const {
         Ensure();
         if (under) *under = 0;
+        if (insideText) *insideText = false;
         if (!layout) return 0;
         BOOL trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS m = {};
         layout->HitTestPoint(localX, localY, &trailing, &inside, &m);
         if (under) *under = (size_t)m.textPosition;
-        return (size_t)m.textPosition + (trailing ? 1u : 0u);
+        if (insideText) *insideText = inside && m.isText;
+        return (size_t)m.textPosition + (trailing ? m.length : 0u);
     }
-    // The layout's own origin as it is drawn, which is what a point has to be measured against. One
-    // line and it is the corner: the layout is drawn where the text is centred and the hit test asks
-    // about nothing but the column.
+    float SingleLineTop() const { return InnerTop() + (InnerHeight() - TextHeight()) * 0.5f; }
+
+    // The layout's origin in the same coordinate space as the field.
     D2D1_POINT_2F TextOrigin(float rowH) const {
-        if (!Wraps()) return D2D1::Point2F(InnerLeft() - scroll, 0.0f);
-        return D2D1::Point2F(InnerLeft() - scroll, FirstLineTop(rowH) - scrollY);
+        return D2D1::Point2F(InnerLeft() - scroll,
+                             Wraps() ? FirstLineTop(rowH) - scrollY : SingleLineTop());
     }
 
     bool HasSelection() const { return caret != anchor; }
@@ -1083,6 +1078,202 @@ struct TextBox : Widget {
         Reformat();
         ClearState();
         if (onChange) onChange(text);
+    }
+
+private:
+    struct SelectionDrag {
+        const TextBox *source;
+        size_t first, last;
+        std::wstring selected;
+        std::wstring original;
+    };
+
+    struct OleSelectionDrag {
+        SelectionDrag selection;
+        std::vector<unsigned char> id;
+        bool movedHere = false;
+    };
+
+    static constexpr auto OleSelectionFormat = L"Micula.TextBox.Selection";
+    std::optional<size_t> dragClick_;
+    std::optional<size_t> oleDropIndex_;
+    std::weak_ptr<OleSelectionDrag> oleSelection_;
+
+    static bool CompleteDragText(const std::wstring &value) {
+        for (size_t i = 0; i < value.size(); ++i) {
+            const auto ch = value[i];
+            if (ch == 0 || (ch >= 0xdc00 && ch <= 0xdfff)) return false;
+            if (ch >= 0xd800 && ch <= 0xdbff) {
+                if (++i == value.size() || value[i] < 0xdc00 || value[i] > 0xdfff)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static std::wstring WindowsDragText(const std::wstring &input) {
+        std::wstring output;
+        output.reserve(input.size());
+        for (size_t i = 0; i < input.size(); ++i) {
+            const auto ch = input[i];
+            if (ch == L'\n' && (i == 0 || input[i - 1] != L'\r')) output.push_back(L'\r');
+            output.push_back(ch);
+            if (ch == L'\r' && (i + 1 == input.size() || input[i + 1] != L'\n'))
+                output.push_back(L'\n');
+        }
+        return output;
+    }
+
+    std::optional<DragData> PrepareOleSelection(const std::wstring &wireText,
+                                               const std::shared_ptr<OleSelectionDrag> &move) {
+        DragData data;
+        data.text = wireText;
+        if (move) {
+            if (!CanDropText() || text != move->selection.original) return {};
+            data.formats[OleSelectionFormat] = move->id;
+            oleSelection_ = move;
+        }
+        return data;
+    }
+
+    bool ArmSelectionDrag() {
+        if (textDragDrop == TextDragDrop::Disabled) return false;
+        auto selected = Selected();
+        if (!CompleteDragText(selected)) return false;
+        if (textDragDrop == TextDragDrop::Local) {
+            LocalDrag drag;
+            drag.data = SelectionDrag{this, SelLo(), SelHi(), std::move(selected), text};
+            return ArmDrag(std::move(drag));
+        }
+        if (textDragDrop == TextDragDrop::Ole) {
+            OleDrag drag;
+            std::shared_ptr<OleSelectionDrag> move;
+            if (!readOnly) {
+                GUID id{};
+                if (FAILED(CoCreateGuid(&id))) return false;
+                const auto *bytes = reinterpret_cast<const unsigned char *>(&id);
+                move = std::make_shared<OleSelectionDrag>(OleSelectionDrag{
+                    {this, SelLo(), SelHi(), selected, text}, {bytes, bytes + sizeof(id)}});
+                drag.allowed = DropAction::Copy | DropAction::Move;
+                drag.preferred = DropAction::Move;
+                drag.onFinished = [this, move](const DragResult &result) {
+                    if (oleSelection_.lock() == move) oleSelection_.reset();
+                    if (result.status != DRAGDROP_S_DROP || result.action != DropAction::Move
+                        || move->movedHere || !CanDropText() || text != move->selection.original)
+                        return;
+                    const auto &selection = move->selection;
+                    text.erase(selection.first, selection.last - selection.first);
+                    caret = anchor = selection.first;
+                    preferredX = -1.0f;
+                    Changed();
+                    ScrollToCaret();
+                    Invalidate();
+                };
+            }
+            const auto wireText = WindowsDragText(selected);
+            drag.prepare = [this, move, wireText] {
+                return this->PrepareOleSelection(wireText, move);
+            };
+            return ArmOleDrag(std::move(drag));
+        }
+        return false;
+    }
+
+    bool CanDropText() const { return enabled && !readOnly && !ComposedIsDrawn(); }
+
+    std::shared_ptr<OleSelectionDrag> SameOleSelection(const DropDataView &data) const {
+        auto selection = oleSelection_.lock();
+        return selection && data.Format(OleSelectionFormat) == selection->id ? selection : nullptr;
+    }
+
+    bool DropTextAt(size_t at, const std::wstring &input, const SelectionDrag *move = nullptr,
+                    bool requireWholeText = false) {
+        if (!CanDropText() || at > text.size()) return false;
+        if (move && (move->source != this || text != move->original ||
+                     (at >= move->first && at <= move->last))) return false;
+        const auto original = text;
+        auto *owner = surface();
+        auto result = original;
+        if (move) {
+            result.erase(move->first, move->last - move->first);
+            if (at > move->last) at -= move->last - move->first;
+        }
+        const auto inputText = move ? input : Pasted(input);
+        const auto admitted = Admit(inputText, result.size(), maxLines ? BreaksIn(result) : 0);
+        if ((owner && !owner->DragWidgetAttached(this)) || admitted.empty() || !CompleteDragText(admitted)
+            || ((move || requireWholeText) && admitted != input) || text != original || !CanDropText())
+            return false;
+        result.insert(at, admitted);
+        text = std::move(result);
+        preferredX = -1.0f;
+        anchor = at;
+        caret = at + admitted.size();
+        Changed();
+        ScrollToCaret();
+        Invalidate();
+        return true;
+    }
+
+public:
+    std::optional<LocalDrop> QueryDrop(const LocalDrag &drag, const DragPosition &position) override {
+        const auto *selection = std::any_cast<SelectionDrag>(&drag.data);
+        auto *w = surface();
+        if (!selection || !w || textDragDrop != TextDragDrop::Local || !CanDropText())
+            return {};
+        const auto point = w->LocalPoint(this, position.pointer.x, position.pointer.y);
+        const auto index = IndexAtPoint(point.x, point.y);
+        const bool move = selection->source == this && !KeyDown(Key::Control);
+        LocalDrop offer{static_cast<std::uint64_t>(uid), w->DrawnBox(this), position.pointer, {}};
+        if (!move || (selection->original == text && (index < selection->first || index > selection->last))) {
+            offer.commit = [this, index, move](const LocalDrag &source, const DragPosition &) {
+                const auto &selection = std::any_cast<const SelectionDrag &>(source.data);
+                DropTextAt(index, selection.selected, move ? &selection : nullptr);
+            };
+        }
+        return offer;
+    }
+
+    bool AcceptsDrops() const override {
+        return Widget::AcceptsDrops() || (textDragDrop == TextDragDrop::Ole && CanDropText());
+    }
+
+    DropAction OnDropOver(const DropEvent &event) override {
+        if (Widget::AcceptsDrops()) return Widget::OnDropOver(event);
+        if (textDragDrop != TextDragDrop::Ole || !CanDropText() || !event.data.HasText()
+            || (event.proposed != DropAction::Copy && event.proposed != DropAction::Move))
+            return DropAction::None;
+        const auto index = IndexAtPoint(event.position.x, event.position.y);
+        if (event.proposed == DropAction::Move) {
+            if (auto origin = SameOleSelection(event.data)) {
+                const auto &selection = origin->selection;
+                if (text != selection.original || (index >= selection.first && index <= selection.last))
+                    return DropAction::None;
+            }
+        }
+        oleDropIndex_ = index;
+        return event.proposed;
+    }
+
+    void OnDropHoverChanged(bool inside) override {
+        if (!inside) oleDropIndex_.reset();
+        Widget::OnDropHoverChanged(inside);
+    }
+
+    bool OnDrop(const DropEvent &event, DropAction action) override {
+        if (Widget::AcceptsDrops()) return Widget::OnDrop(event, action);
+        oleDropIndex_.reset();
+        if (textDragDrop != TextDragDrop::Ole || !CanDropText()
+            || (action != DropAction::Copy && action != DropAction::Move))
+            return false;
+        const auto index = IndexAtPoint(event.position.x, event.position.y);
+        if (action == DropAction::Move) {
+            if (auto origin = SameOleSelection(event.data)) {
+                origin->movedHere = DropTextAt(index, origin->selection.selected, &origin->selection);
+                return origin->movedHere;
+            }
+        }
+        const auto data = event.data.Text();
+        return data && DropTextAt(index, WindowsDragText(*data), nullptr, action == DropAction::Move);
     }
 
     // Keep the caret in view. Without this a path longer than the field types itself
@@ -1139,15 +1330,17 @@ struct TextBox : Widget {
     bool Dragging() const override { return selecting; }
 
     void OnPress(float x, float y) override {
+        dragClick_.reset();
         size_t under = 0;
-        const size_t at = IndexAtPoint(x, y, &under);
-        const DWORD now = (DWORD)GetMessageTime();
+        bool insideText = false;
+        const size_t at = IndexAtPoint(x, y, &under, &insideText);
+        const DWORD now = InputMessageTime();
         Surface *w = surface();
         const float slop = (float)GetSystemMetrics(SM_CXDOUBLECLK) / 2.0f /
                            (w ? w->scale() : 1.0f);
-        const bool twice = lastPressTime != 0 && now - lastPressTime <= GetDoubleClickTime() &&
+        const bool twice = lastPressTime != 0 && now - lastPressTime <= DoubleClickMilliseconds() &&
                            std::fabs(x - lastPressX) <= slop;
-        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool shift = KeyDown(Key::Shift);
         lastPressX = x;
         if (twice && !shift) {
             SelectPieceAt(under);
@@ -1155,6 +1348,13 @@ struct TextBox : Widget {
             selecting = false;
         } else {
             lastPressTime = now;
+            if (!shift && insideText && w && w->capturing == Surface::Hand::Mouse
+                && w->captureButton == MouseButton::Left && !ComposedIsDrawn()
+                && under >= SelLo() && under < SelHi() && ArmSelectionDrag()) {
+                selecting = false;
+                dragClick_ = at;
+                return;
+            }
             caret = at;
             if (!shift) anchor = at;
             selecting = true;
@@ -1166,7 +1366,18 @@ struct TextBox : Widget {
         caret = IndexAtPoint(x, y);
         ScrollToCaret();
     }
-    void OnRelease() override { selecting = false; }
+    void OnRelease() override {
+        selecting = false;
+        if (dragClick_) {
+            caret = anchor = (std::min)(*dragClick_, text.size());
+            dragClick_.reset();
+            ScrollToCaret();
+        }
+    }
+    void OnPressCanceled() override {
+        dragClick_.reset();
+        selecting = false;
+    }
 
     // Nothing left to do: the press has placed the caret. This used to place it from
     // GetCursorPos, and Space reaches OnClick from the keyboard -- so every space typed
@@ -1215,7 +1426,7 @@ struct TextBox : Widget {
         // Asked before anything moves: what fits depends on the length the text will stand at, and
         // the selection is on its way out. Answered either way -- a character this field will not
         // take is still this field's to answer for, and returning false here would hand it to the
-        // window as a mnemonic. See the note on VK_SPACE below.
+        // window as a mnemonic. See the note on Key::Space below.
         const std::wstring ok = Admitted(std::wstring(1, ch), Base(), false);
         if (ok.empty()) return true;
         DeleteSelection();
@@ -1226,14 +1437,14 @@ struct TextBox : Widget {
         return true;
     }
 
-    bool OnKey(WPARAM vk) override {
+    bool OnKey(KeyCode vk) override {
         if (!enabled) return false;
-        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        const bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = KeyDown(Key::Shift);
+        const bool ctrl  = KeyDown(Key::Control);
         // **The column is kept across a run of vertical moves and nothing else.** A letter, a click, the
         // clipboard move the caret somewhere somebody chose, and a column remembered from before that is
         // not the column they are on. See `preferredX`.
-        const bool vertical = (vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR || vk == VK_NEXT);
+        const bool vertical = (vk == Key::Up || vk == Key::Down || vk == Key::PageUp || vk == Key::PageDown);
         if (!vertical) preferredX = -1.0f;
 
         if (ctrl) {
@@ -1241,13 +1452,13 @@ struct TextBox : Widget {
             switch (vk) {
             case 'A': anchor = 0; caret = text.size(); return true;
             // **The whole text**, which is what Home and End used to be before a field could have more
-            // than one line of them; the plain keys are the line's. See VK_HOME below.
-            case VK_HOME: caret = 0; if (!shift) anchor = caret; return true;
-            case VK_END:  caret = text.size(); if (!shift) anchor = caret; return true;
+            // than one line of them; the plain keys are the line's. See Key::Home below.
+            case Key::Home: caret = 0; if (!shift) anchor = caret; return true;
+            case Key::End:  caret = text.size(); if (!shift) anchor = caret; return true;
             // **The other way to finish a value**, and the one a field with more than one line
             // needs: Enter is a line break there, so leaving the field is what a commit would
-            // otherwise have to wait for. See VK_RETURN below.
-            case VK_RETURN: Commit(); return true;
+            // otherwise have to wait for. See Key::Enter below.
+            case Key::Enter: Commit(); return true;
             case 'C': if (HasSelection()) micula::SetClipboardText(hwnd, Selected());
                       return true;
             // **Cut and paste are the clipboard changing the text**, which a read-only field does not
@@ -1274,7 +1485,7 @@ struct TextBox : Widget {
         }
 
         switch (vk) {
-        case VK_RETURN: {
+        case Key::Enter: {
             // Consumed rather than left to the window, which would otherwise read it
             // as the default button while the person was still in the field. **One line and it is the
             // end of the value**; more than one and it is a line break, which is what a field the
@@ -1297,36 +1508,36 @@ struct TextBox : Widget {
             ScrollToCaret();
             return true;
         }
-        case VK_SPACE:
+        case Key::Space:
             // The space itself arrives as WM_CHAR. The key is consumed so the window does
             // not also read it as "operate the focused control" -- see OnClick.
             return true;
-        case VK_LEFT:
+        case Key::Left:
             caret = PrevIndex(caret);
             if (!shift) anchor = caret;
             break;
-        case VK_RIGHT:
+        case Key::Right:
             caret = NextIndex(caret);
             if (!shift) anchor = caret;
             break;
-        case VK_HOME:
-        case VK_END: {
+        case Key::Home:
+        case Key::End: {
             // **The line the caret is on**, as the layout drew it: wrapping means the end of a line is the
             // end of a wrap rather than of a paragraph, and that is what somebody pressing End is looking
             // at. A field with one line has one of these, so this is what it has always done there.
             const std::vector<Line> rows = Lines();
-            if (rows.empty()) caret = vk == VK_HOME ? 0 : text.size();
+            if (rows.empty()) caret = vk == Key::Home ? 0 : text.size();
             else {
                 const size_t at = LineAt(rows, caret);
-                caret = vk == VK_HOME ? rows[at].first : rows[at].end;
+                caret = vk == Key::Home ? rows[at].first : rows[at].end;
             }
             if (!shift) anchor = caret;
             break;
         }
-        case VK_UP:
-        case VK_DOWN:
-        case VK_PRIOR:
-        case VK_NEXT: {
+        case Key::Up:
+        case Key::Down:
+        case Key::PageUp:
+        case Key::PageDown: {
             // **A field with one line has nothing for these to do**, and a long line whose caret jumps to
             // its end because somebody brushed the key is an annoyance with no reason behind it: the key
             // goes on to whoever else wants it. (The window moves the focus on Tab and on nothing else, so
@@ -1335,15 +1546,15 @@ struct TextBox : Widget {
             // **The column comes along**, which is the whole of what the x remembered below is for: a
             // short line in the middle clamps the caret while it is there and gives the column back on the
             // far side, instead of the caret sliding leftwards for every line it passes.
-            const bool up = (vk == VK_UP || vk == VK_PRIOR);
-            const int  by = (vk == VK_PRIOR || vk == VK_NEXT) ? PageLines() : 1;
+            const bool up = (vk == Key::Up || vk == Key::PageUp);
+            const int  by = (vk == Key::PageUp || vk == Key::PageDown) ? PageLines() : 1;
             // The line is clamped to the ones that exist and a target on the line the caret is already on
             // is not a move: that is what leaves the caret alone at both ends. See `MoveLines`.
             MoveLines(up ? -by : by);
             if (!shift) anchor = caret;
             break;
         }
-        case VK_BACK:
+        case Key::Backspace:
             if (readOnly) return true;
             if (HasSelection()) DeleteSelection();
             else if (caret > 0) {
@@ -1356,7 +1567,7 @@ struct TextBox : Widget {
             else return true;
             Changed();
             break;
-        case VK_DELETE:
+        case Key::Delete:
             if (readOnly) return true;
             if (HasSelection()) DeleteSelection();
             else if (caret < text.size()) {
@@ -1386,10 +1597,11 @@ struct TextBox : Widget {
         // window belongs under the character being worked on rather than under the insertion point in front
         // of it. See `DrawnCaret`.
         const D2D1_POINT_2F at = DrawnCaret();
-        // The bottom of the caret's own line, which for one line is the bottom of the field -- where
-        // the candidate window has always opened.
-        const float y = Wraps() ? (FirstLineTop(RowHere()) - scrollY + at.y + LineH()) : rect.bottom;
-        if (out) *out = D2D1::Point2F(InnerLeft() + at.x - scroll, y);
+        // A framed single-line field opens its candidate window at the bottom of the frame.
+        const float row = LineH();
+        const auto origin = TextOrigin(row);
+        const float y = (Wraps() || plainText) ? origin.y + at.y + row : rect.bottom;
+        if (out) *out = D2D1::Point2F(origin.x + at.x, y);
         return true;
     }
 
@@ -1412,9 +1624,9 @@ struct TextBox : Widget {
         // box's inner height. The numbers that used to be here -- the six-DIP inset and the inner box --
         // agreed with that to within a DIP at the body font, which is why they looked right, and are out
         // by several once the field is given a larger one.
-        if (Wraps()) {
+        if (Wraps() || plainText) {
             const D2D1_POINT_2F at = DrawnCaret();
-            out->top = FirstLineTop(RowHere()) - scrollY + at.y;
+            out->top = TextOrigin(LineH()).y + at.y;
         } else {
             out->top = rect.top + ((rect.bottom - rect.top) - LineH()) * 0.5f;
         }
@@ -1498,9 +1710,10 @@ struct TextBox : Widget {
 
         Ensure();
 
-        const D2D1_RECT_F inner = { InnerLeft(), rect.top + 1, InnerLeft() + InnerWidth(),
-                                    rect.bottom - 1 };
-        p.rt->PushAxisAlignedClip(inner, D2D1_ANTIALIAS_MODE_ALIASED);
+        const D2D1_RECT_F inner = { InnerLeft(), InnerTop(), InnerLeft() + InnerWidth(),
+                                    InnerTop() + InnerHeight() };
+        if (Width(inner) <= 0.0f || Height(inner) <= 0.0f) return;
+        p.PushClip(inner);
 
         // **Where the layout goes.** One line: where the text has always been centred, and the hit
         // test asks about the column alone. More than one: the first line where that same text would
@@ -1508,9 +1721,7 @@ struct TextBox : Widget {
         // caret has needed to stay in view. `TextOrigin` is the same expression, so a click lands
         // where the glyphs are.
         const float row = LineH();
-        const float originY = Wraps() ? (FirstLineTop(row) - scrollY)
-                                      : (rect.top + (Height(rect) - TextHeight()) / 2);
-        const float originX = inner.left - scroll;
+        const auto [originX, originY] = TextOrigin(row);
 
         // **The composition is content, so the layout it is drawn from is the one it is in.** `Drawn` is the
         // text's own layout when there is nothing composing and `EnsureComposed`'s when there is -- and a
@@ -1519,8 +1730,8 @@ struct TextBox : Widget {
         IDWriteTextLayout *body = enabled ? Drawn() : layout;
         const bool composing = enabled && ComposedIsDrawn();
 
-        if (text.empty() && !placeholder.empty() && !composing) {
-            p.Text(placeholder, inner, TextFont(*p.font), c.textDisabled);
+        if (text.empty() && !GetPlaceholder().empty() && !composing) {
+            p.Text(GetPlaceholder(), inner, TextFont(*p.font), c.textDisabled);
         } else if (body) {
             // **The selection is the field's; the highlight is the focus's.** A selection survives a
             // blur -- clicking elsewhere must not throw away what was picked, and neither Windows' own
@@ -1557,10 +1768,12 @@ struct TextBox : Widget {
                     const float a = XOf(SelLo()) - scroll, b = XOf(SelHi()) - scroll;
                     // The accent at a third, which is what Fluent's selection highlight
                     // is: the text stays its own colour and reads through it.
-                    p.Fill({ inner.left + a, rect.top + 5, inner.left + b, rect.bottom - 5 }, wash);
+                    const float top = plainText ? originY : rect.top + 5;
+                    const float bottom = plainText ? originY + TextHeight() : rect.bottom - 5;
+                    p.Fill({ inner.left + a, top, inner.left + b, bottom }, wash);
                 }
             }
-            ID2D1Brush *ink = p.Brush(enabled ? c.textPrimary : c.textDisabled);
+            const auto ink = enabled ? c.textPrimary : c.textDisabled;
             // Vertically centred by hand for one line: the layout is drawn from its origin and its own
             // height is the line height, not the box's. More than one and the origin above is what has
             // already worked that out.
@@ -1571,7 +1784,7 @@ struct TextBox : Widget {
             // carried down whole -- and out of the box in one that does not, where the scroll has followed
             // it. The pre-edit is in the field's own font and on the field's own line because it is in the
             // field's own layout; see `EnsureComposed`.
-            p.rt->DrawTextLayout(D2D1::Point2F(originX, originY), body, ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            TextLayout(body).Paint(p, Point(originX, originY), ink);
         }
 
         // **The dotted line under the composition**, which is what Windows has always put under one. This is
@@ -1612,7 +1825,19 @@ struct TextBox : Widget {
             }
         }
 
-        if (hasKeyboard && enabled) {
+        auto dropIndex = textDragDrop == TextDragDrop::Ole ? oleDropIndex_ : std::nullopt;
+        if (auto *w = surface(); textDragDrop == TextDragDrop::Local && w && w->DragTarget() == this) {
+            const auto *drag = w->DragState();
+            if (drag && drag->target && drag->target->accepted) {
+                const auto point = w->LocalPoint(this, drag->pointer.x, drag->pointer.y);
+                dropIndex = IndexAtPoint(point.x, point.y);
+            }
+        }
+        if (dropIndex && CanDropText()) {
+            const auto at = CaretAt((std::min)(*dropIndex, text.size()));
+            const float x = originX + at.x;
+            p.Line(x, originY + at.y, x, originY + at.y + row, c.accent, 2.0f);
+        } else if (showCaret && hasKeyboard && enabled) {
             Surface *w = surface();
             if (w && w->caretOn) {
                 // **The caret is the drawn one**, which is inside the composition while one is up. What the
@@ -1623,12 +1848,13 @@ struct TextBox : Widget {
                 const float x = inner.left + at.x - scroll;
                 // A caret is as tall as the line it is in, which a field with one line never had to
                 // say: there, it is the box.
-                const float y = Wraps() ? (originY + at.y) : (rect.top + 6);
-                const float h = Wraps() ? LineH() : (rect.bottom - 6 - (rect.top + 6));
+                const bool useLine = Wraps() || plainText;
+                const float y = useLine ? originY + at.y : rect.top + 6;
+                const float h = useLine ? row : Height(rect) - 12.0f;
                 p.Line(x, y, x, y + h, c.textPrimary, 1.0f);
             }
         }
-        p.rt->PopAxisAlignedClip();
+        p.PopClip();
     }
 };
 
@@ -1646,7 +1872,7 @@ struct ClearButton : Widget {
     bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
     const wchar_t *AccessibleName() const override {
-        return field && !field->clearLabel.empty() ? field->clearLabel.c_str() : L"Clear";
+        return field && !field->GetClearLabel().empty() ? field->GetClearLabel().c_str() : L"Clear";
     }
     // **A glyph is not text and the pointer over it is over a button**: WinUI sets an arrow over its
     // own delete button rather than leaving the field's I-beam, and this is that.
@@ -1728,4 +1954,5 @@ inline TextBox::TextBox() {
 }
 
 }  // namespace micula
+
 #endif // __ANDROID__

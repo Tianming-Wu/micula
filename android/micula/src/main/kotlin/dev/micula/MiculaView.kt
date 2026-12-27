@@ -102,7 +102,17 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         setBackgroundColor(if (enabled) 0xff202020.toInt() else 0xfff3f3f3.toInt())
         fields.values.forEach { styleField(it) }; invalidate()
     }
+    private fun syncLocale(config: Configuration) {
+        if (surface == 0L) return
+        val locale = config.locales[0] ?: return
+        val simplified = locale.language == "zh" && (locale.script == "Hans" ||
+            (locale.script.isEmpty() && locale.country !in listOf("TW", "HK", "MO")))
+        Native.locale(surface, locale.toLanguageTag(), simplified)
+    }
+    init { syncLocale(resources.configuration) }
+
     override fun onConfigurationChanged(config: Configuration) {
+        syncLocale(config)
         super.onConfigurationChanged(config)
         if (surface != 0L && followsSystemTheme) applyTheme(config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
     }
@@ -343,8 +353,20 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         val key = when (keyCode) { KeyEvent.KEYCODE_DPAD_LEFT -> 37; KeyEvent.KEYCODE_DPAD_UP -> 38
             KeyEvent.KEYCODE_DPAD_RIGHT -> 39; KeyEvent.KEYCODE_DPAD_DOWN -> 40
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> 13; KeyEvent.KEYCODE_SPACE -> 32
+            KeyEvent.KEYCODE_TAB -> 9
+            KeyEvent.KEYCODE_DEL -> 8
+            KeyEvent.KEYCODE_FORWARD_DEL -> 46
+            KeyEvent.KEYCODE_PAGE_UP -> 33
+            KeyEvent.KEYCODE_PAGE_DOWN -> 34
+            KeyEvent.KEYCODE_MOVE_END -> 35
+            KeyEvent.KEYCODE_MOVE_HOME -> 36
+            KeyEvent.KEYCODE_INSERT -> 45
+            KeyEvent.KEYCODE_MENU -> 93
+            KeyEvent.KEYCODE_F10 -> 121
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 'A'.code + keyCode - KeyEvent.KEYCODE_A
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> '0'.code + keyCode - KeyEvent.KEYCODE_0
             KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK -> 27; else -> 0 }
-        if (surface != 0L && key != 0 && Native.key(surface, key)) { deliverEvents(); invalidate(); return true }
+        if (surface != 0L && key != 0 && Native.key(surface, key, event.isShiftPressed, event.isCtrlPressed, event.isAltPressed)) { deliverEvents(); invalidate(); return true }
         return super.onKeyDown(keyCode, event)
     }
     override fun onDetachedFromWindow() {

@@ -8,7 +8,7 @@
 
 using namespace micula;
 static void Check(bool ok,const char *message){if(!ok){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}}
-int main(){
+int main(int argc, char **argv){
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM initialization");
     wchar_t directory[MAX_PATH],name[MAX_PATH];
     Check(GetTempPathW(MAX_PATH,directory)&&GetTempFileNameW(directory,L"mic",0,name),"temporary image path");
@@ -26,6 +26,79 @@ int main(){
             Check(bool(stream),"write image fixture");}
     };
     writeImage(64, 32);
+    {
+        std::ifstream stream(std::filesystem::path(path), std::ios::binary | std::ios::ate);
+        Check(bool(stream) && stream.tellg() > 0, "open memory decode fixture");
+        std::vector<std::byte> encoded(static_cast<std::size_t>(stream.tellg()));
+        stream.seekg(0);
+        stream.read(reinterpret_cast<char *>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
+        Check(bool(stream), "read memory decode fixture");
+
+        const auto fromFile = DecodeImage(path, 24, 8);
+        const auto fromMemory = DecodeImageFromMemory(encoded.data(), encoded.size(), 24, 8);
+        Check(fromFile && fromMemory && fromMemory->width == 16 && fromMemory->height == 8 &&
+              fromMemory->bytes == fromFile->bytes, "decode std::byte buffer with size limits");
+        Check(!DecodeImageFromMemory(nullptr, encoded.size()) &&
+              !DecodeImageFromMemory(encoded.data(), 0) &&
+              !DecodeImageFromMemory(encoded.data(), 1), "reject invalid encoded data");
+    }
+    const auto embedded = DecodeImageResource(nullptr, 101);
+    Check(embedded && embedded->width == 1 && embedded->height == 1 &&
+          embedded->bytes == std::vector<BYTE>{0, 0, 128, 128},
+          "decode embedded PNG to premultiplied BGRA");
+    Check(!DecodeImageResource(nullptr, 102) && !DecodeImageResource(nullptr, 0x10065),
+          "reject missing and out-of-range resource IDs");
+    {
+        struct TestWindow : Window {
+            const wchar_t *Title() const override { return L"Image preload test"; }
+            const wchar_t *ClassName() const override { return L"MiculaImagePreloadTest"; }
+        } window;
+        Check(!window.PrepareImage(path) && window.LastImageResult()==E_PENDING,
+              "prepare requires a window");
+        window.showCommand = SW_HIDE;
+        Check(window.Create(100,100,false,nullptr),"create preload window");
+        Check(!IsWindowVisible(window.hwnd),"preload stays offscreen");
+        if (!window.dc)
+            Check(!window.Image(path,0) && window.LastImageResult()==E_PENDING,
+                  "normal lookup before context creation");
+        auto *prepared=window.PrepareImage(path);
+        Check(prepared && window.Image(path,0)==prepared,"preload warms the normal lookup");
+        Check(window.LastImageResult()==S_OK,"successful image result");
+
+        Check(window.Image(embedded) != nullptr, "upload decoded resource pixels");
+
+        auto invalid=std::make_shared<ImagePixels>();
+        const auto cached=window.images.size();
+        Check(!window.Image(invalid) && window.LastImageResult()==E_INVALIDARG &&
+              window.images.size()==cached,"invalid pixels do not poison the cache");
+
+        if (argc > 1) {
+            window.SetImageCacheLimit(1024);
+            auto loadBatch = [&](bool inFrame) {
+                unsigned loaded=0, failed=0;
+                for (const auto &file : std::filesystem::directory_iterator(argv[1])) {
+                    if (file.path().extension()!=L".png") continue;
+                    if (auto *bitmap=window.PrepareImage(file.path().wstring(),80,80)) {
+                        ++loaded;
+                        if (inFrame) window.dc->DrawBitmap(bitmap);
+                    }
+                    else {
+                        ++failed;
+                        std::fwprintf(stderr,L"%ls: 0x%08lx\n",file.path().c_str(),
+                                      static_cast<unsigned long>(window.LastImageResult()));
+                    }
+                }
+                std::printf("%s: %u succeeded, %u failed\n",inFrame ? "In-frame PNG loads" : "PNG preloads",loaded,failed);
+                Check(loaded && !failed,"bulk PNG preloads");
+            };
+            loadBatch(false);
+            window.ReleaseImages();
+            window.dc->BeginDraw();
+            loadBatch(true);
+            Check(SUCCEEDED(window.dc->EndDraw()),"draw all PNGs in one frame");
+        }
+        DestroyWindow(window.hwnd);
+    }
     {
         Surface owner;
         Check(!owner.Image(path,0),"image without a drawing context must not load");

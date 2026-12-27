@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.micula.*
@@ -55,6 +56,21 @@ class SemanticsInstrumentation : Instrumentation() {
                     nodes().singleOrNull { it.viewIdResourceName==id }?.takeIf(ready)?.let { return it }
                 }
                 error("Missing or duplicate node $id: "+nodes().joinToString { "${it.className}:${it.viewIdResourceName}:${it.text}" })
+            }
+            waitForIdleSync()
+            runOnMainSync {
+                fun press(code: Int, meta: Int = 0) {
+                    val key = KeyEvent(0,0,KeyEvent.ACTION_DOWN,code,0,meta)
+                    check(view!!.onKeyDown(code,key))
+                }
+                press(KeyEvent.KEYCODE_TAB)
+                press(KeyEvent.KEYCODE_TAB)
+                press(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON)
+                press(KeyEvent.KEYCODE_SPACE)
+                check(toggle.checked && changes==1)
+                press(KeyEvent.KEYCODE_SPACE)
+                check(!toggle.checked && changes==2)
+                changes=0
             }
             val power=find("power")
             check(nodes().count { it.className=="android.widget.EditText" }==1) { "Native editor count: "+nodes().map { it.className } }

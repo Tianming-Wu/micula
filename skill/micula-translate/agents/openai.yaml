@@ -1,0 +1,4 @@
+interface:
+  display_name: "Micula Translation"
+  short_description: "Translate and check Micula language catalogs"
+  default_prompt: "Use $micula-translate to update a Micula language catalog."

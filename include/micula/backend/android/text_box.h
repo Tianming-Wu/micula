@@ -1,6 +1,7 @@
 #pragma once
 #include "window.h"
 #include "field_frame.h"
+#include "../../text_run.h"
 #include "../text_indices.h"
 #include <functional>
 #include <vector>
@@ -10,7 +11,6 @@ namespace micula {
 enum class Validation { Acceptable,Intermediate,Invalid };
 enum class Refusal { Character,Length,Lines,Invalid };
 enum class TextMode { SingleLine,Multiline,RichText };
-struct Run {size_t at=0,len=0;Font font;bool hasColor=false;ColorF color{};bool underline=false;};
 
 // C++ owns text/runs/selection/scroll. Android supplies shaping, native selection,
 // clipboard and IME; no parallel set of app-side Kotlin controls is required.

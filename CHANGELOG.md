@@ -8,6 +8,11 @@ library can be: a minor version may break.
 
 ### Added
 
+- Android hosts share surface frames, page transitions and accessibility bounds with Windows.
+  Hardware keyboards support Tab navigation and scoped modifiers. Framework messages follow the
+  Android locale, including the built-in Simplified Chinese catalog.
+- Android paragraphs support styled ranges, alignment, line spacing, ellipsis, clipped painting,
+  line metrics, caret positions and per-line selection bounds.
 - Android virtual accessibility nodes expose control roles, automation IDs, labels, descriptions,
   slider ranges and scroll actions. Kotlin nodes accept accessibility metadata.
 - Android `TextLayout` uses StaticLayout for wrapped text, UTF-16 hit testing and selection drawing.
@@ -28,6 +33,75 @@ library can be: a minor version may break.
 - Android Kotlin NavigationView pages/footer and retained selection/pane state; the tablet
   demo now follows the original settings example with card-based controls. The host clears
   editing focus and requests IME dismissal when tapping outside a field or changing pages.
+
+- `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.
+- `TextLayout` accepts styled ranges, inline objects, wrapping, alignment, line spacing and ellipsis options.
+  It exposes line metrics, caret positions and range rectangles.
+- Painter supports scaling, signed arcs, open cubic paths, vertical fade masks and fitted images.
+- `AccessibilityTree` exposes widget and virtual item navigation, hit testing and clipped bounds.
+- `micula::Key` names keyboard codes for `OnKey` and `KeyDown`. Hosts can scope Shift, Ctrl and Alt
+  state to an input event. Controls share a monotonic clock for timeouts.
+- Local drag data uses `PixelRect` for desktop previews. OLE hooks are Windows-only.
+- Widgets and virtual items expose platform-independent accessibility roles and hierarchy navigation.
+  Widgets accept stable automation IDs and localized descriptions for Windows UI Automation.
+- `TextLayout` measures wrapped text, maps points to UTF-16 offsets and draws text and selections.
+  Painter exposes translation and bounded opacity groups for custom controls.
+
+- Added live localization with embedded catalogs, per-window and per-widget overrides,
+  deferred formatting, and an optional `micula-tr` tool for extracting and checking translations.
+  See the [migration table](docs/localization.md#migration) for text fields replaced by accessors.
+- TreeView labels, tips, prefix search and accessible names follow the active language.
+- Windows widgets can provide a native cursor by overriding `NativeCursor()`.
+
+- Added a Windows ListView with virtualized rows, external data sources, keyboard selection, touch reordering and UI Automation.
+- Added a Windows TreeView with keyboard navigation, accessible tree items, custom rows and touch reordering.
+- Added input source tracking and local drag edge scrolling for TreeView and SortableStack.
+- Windows surfaces can report rendering failures through `OnRenderFailure`, including swap-chain presentation and resize failures.
+
+### Fixed
+
+- Android form layers honor `blurOnBlankPress` when blank panel space is pressed.
+- Android debug icon-font generation declares its asset dependency for both packaging and Lint.
+- Flyout transitions keep the frame loop awake even when the reveal is still empty. Backdrop presses dismiss a layer only after it has fully appeared, and closing a layer schedules its removal.
+- Release incomplete rendering resources so a later paint can rebuild a missing target.
+
+## [0.14.0] - 2026-12-18
+
+### Added
+
+- Windows `TabStrip` supports fixed and editable tabs, pinned icons, flexible widths,
+  smooth horizontal scrolling, drag previews, reordering and opt-in tear-off callbacks.
+  `NavigationView` can show caption tabs on a single page, keep the sidebar steady
+  during caption height changes, or place the strip below the title.
+- A peeking sidebar can use the window backdrop. Its rounded page edge and optional
+  dimming follow the pane without moving the tabs or page contents.
+- Windows OLE drag and drop supports opt-in sources and targets across windows and
+  applications. See [Drag and drop](docs/drag-drop.md) for setup and data formats.
+- Windows `RichLabel` supports styled text runs. Labels support horizontal alignment,
+  and `TextBox` can hide its caret independently of selection and editing.
+
+- `PageHost` keeps pages in a shared viewport and switches between them using `PageTransition`.
+  Slides support horizontal, vertical, and custom directions. `NavigationView` can slide
+  along the sidebar's row order, and the `micula-nav` example offers a Slide option.
+
+- Windows Painter supports dashed and dotted lines and rounded rectangle borders.
+
+- Windows supports in-window drag and drop with sortable cards, target coordinates and drop feedback.
+  Drag sources can opt in to the middle, right, X1, and X2 mouse buttons. Only the initiating
+  button can release the drag.
+  An optional desktop overlay draws previews outside the source window with configurable opacity
+  and per-monitor DPI. Feedback arrows can draw on the desktop independently of preview opacity.
+  The demo includes card ordering, two inventory grids, and toggles for the desktop overlay,
+  translucency, and arrows.
+
+- Windows text boxes can display borderless selectable text and customize their clear button.
+- Vertical layouts can reveal entering children between retained siblings during glides.
+  They can retain a small gutter at the reveal edge.
+- Windows Painter exposes the shared ellipse drawing method.
+
+- Public geometry, color, text-format and key-code aliases match the Android branch,
+  with `Point`, `Size` and `Rgba` helpers and Painter transform-save/restore and clip methods.
+
 - Windows supports global shortcut registration and serializable key combinations.
   Shortcut controls display editable or read-only keycaps, with a recording dialog
   that supports reset, clear, configurable modifier requirements, and conflict warnings.
@@ -38,55 +112,44 @@ library can be: a minor version may break.
 - Dropdowns can show optional icons in the collapsed control and its option list.
 
 - Windows form layers can clear focus when the user presses blank space inside the layer.
+- Windows layers can set a window-deactivation dismissal policy independently of backdrop presses.
+  An editor flyout can stay open when switching windows while its temporary dropdowns close.
 
 - Windows ImageView supports width and height decode limits, worker-thread
   decoding with `DecodeImage`, and UI-thread upload of decoded `ImagePixels`.
 - Windows surfaces provide a bounded image cache and explicit path invalidation
   for refreshing replaced files or retrying failed loads.
+- Windows surfaces can preload file images before the first paint with
+  `PrepareImage` and inspect image load results with `LastImageResult`,
+  including the original HRESULT when Direct2D bitmap creation fails.
+- Windows images can be decoded from an in-memory buffer or an embedded RCDATA resource.
+
+- Windows title bar buttons can be reordered, hidden, or customized with glyphs
+  and click callbacks. Buttons can show an animated accent highlight for checked
+  state, and the row can animate between standard and compact square buttons.
+  Individual buttons support custom sizing and spacing. The `micula-caption-demo`
+  example demonstrates both transitions.
+
+- Windows `ProgressRing` supports a custom start angle and clockwise or
+  counterclockwise motion in both determinate and indeterminate modes.
 
 ### Fixed
 
-- Android form layers honor `blurOnBlankPress` when blank panel space is pressed.
-- Android debug icon-font generation declares its asset dependency for both packaging and Lint.
-- Flyout transitions keep the frame loop awake even when the reveal is still empty. Backdrop presses dismiss a layer only after it has fully appeared, and closing a layer schedules its removal.
+- Dialogs deliver their result only once. Buttons center icons and labels as a group.
+- Keyboard focus rings move inside the control when viewport clipping would cut their outer
+  stroke, including list rows flush with the viewport edge.
+
+- Drop-down lists stay below the custom title bar when the content root includes it.
+
+- Flyout entrance transitions advance even when their reveal is initially empty.
+  Backdrop presses wait for arrival, and closing schedules layer cleanup with animations disabled.
+
 - Context menus and their submenus follow the owner window while it moves.
 - Menu rows clear pointer hover over separators, padding, and outside the menu.
 - Desktop-owned menus also clear pointer hover when the owner receives the next pointer move.
 - Windows tooltips can describe disabled controls without making them interactive.
 
 - Disabled toggle switches retain a muted accent when switched on.
-
-- Android text indexing caches UTF-16 offsets per revision instead of rescanning
-  long logs for every styled range and selection callback. Native editors are
-  placed once per paint, hidden editors skip layout, and bounds reads during
-  painting reuse the host's node index.
-- Android animation frames follow vsync instead of adding a 16ms wait after
-  drawing; delayed non-animation timers retain their requested delay.
-- Android C++ TextBox adds independent `wordWrap` / `SetWordWrap`; disabling it
-  preserves explicit newlines and reuses text layout across viewport width changes.
-  Log samples use no wrap, resize continuously and accept live updates during
-  navigation animations. The temporary animation-time text/layout freeze is removed.
-  Read-only span sets are replaced together, and provisional height measurements
-  are cached; unwrapped height uses line counts without a wrapped-layout query.
-- Android multiline read-only text adds finger-drag inertia with touch-to-stop.
-  Console box-drawing glyphs keep monospace cells across font fallback, and CRLF
-  does not add a visible column; text, styles and selection indices are retained.
-- Android editors now draw their background, 1-DIP translucent outline and focused
-  bottom edge with Micula's Palette/Painter instead of an opaque native rectangle.
-  Native editing focus and pointer hover feed the shared visual states.
-- Android drop-down popup rows show their pressed fill while held without hover;
-  releasing/cancelling the press clears it. Windows drawing and wheel actions are unchanged.
-- Android forwards vertical pointer-wheel events to the widget under the pointer
-  and its scroll containers, including Shift state. Drop-down lists reuse the original
-  Windows wheel-to-select behavior, with Shift scrolling the list; no platform-specific
-  drop-down wheel behavior is introduced.
-- Android forwards pen/mouse hover to the shared pointer tree; SideNav press
-  feedback also works without prior hover on touch devices, including Windows.
-- Android icon text follows Painter's left alignment so pre-centered glyphs,
-  including the navigation toggle, are not shifted a second time.
-- Android uses the shared desktop design metrics again: 32-unit controls, 64-unit
-  minimum cards and 36-unit navigation rows. Native fields no longer add extra height.
-  An optional per-view icon font replaces the vector subset when supplied by the app.
 
 ## [0.13.0] - 2026-11-22
 

@@ -27,10 +27,10 @@ namespace micula {
 //                     { kIconCalendar, L"Schedule" } };
 struct NavItem {
     Icon glyph;
-    std::wstring label;
+    detail::ControlText label;
     bool header = false;
 
-    static NavItem Heading(std::wstring text) {
+    static NavItem Heading(micula::Text text) {
         NavItem h;
         h.label = std::move(text);
         h.header = true;
@@ -125,6 +125,9 @@ struct SideNav : Widget {
     bool ownToggle = true;
     // Darken the page while an overlay pane is open, so that the pane reads as being over it.
     bool scrim = false;
+    // For a pane directly over the window backdrop. Nested panes normally
+    // keep the flyout fill so they don't erase their parent's background.
+    bool useWindowBackdrop = false;
     // Whether Up and Down move the choice or only the focus ring. WinUI has the same switch
     // under the same name (NavigationView.SelectionFollowsFocus) and both answers have their
     // users: a pane whose pages are expensive to build does not want to build one on the way
@@ -294,14 +297,17 @@ struct SideNav : Widget {
     // a client has to be able to read the group it labels, and it is not a place a choice can be: the
     // difference is the index, which a heading does not have. See `Widget::AccessibleItems`.
     AccessibleRole DescribeRole() const override { return AccessibleRole::List; }
-    int AccessibleItems() const override {
-        // **Its own copy of the rows, never the frame's.** A screen reader asks from the thread
-        // UIAutomationCore made for it, and `Build` writes a member: a list shared with the frame would
-        // be one the frame cleared and refilled under it, which is a crash rather than a wrong answer.
-        // See `RowsInto`.
-        std::vector<Row> local;
-        RowsInto(local);
-        return (int)local.size();
+    int AccessibleItems() const override { return int(items.size() + footer.size()); }
+    std::vector<int> AccessibleSelection() const override {
+        // UIA includes headings in its row indices. Application selection skips them.
+        int key = 0, index = 0;
+        for (const auto *group : {&items, &footer}) {
+            for (const auto &item : *group) {
+                if (!item.header && index++ == selected) return {key};
+                ++key;
+            }
+        }
+        return {};
     }
     bool AccessibleItem(int i, Item &out) const override {
         std::vector<Row> local;
@@ -309,7 +315,7 @@ struct SideNav : Widget {
         if (i < 0 || i >= (int)local.size()) return false;
         const Row &r = local[i];
         if (!r.item) return false;
-        out.name = r.item->label.c_str();
+        out.name = r.item->label.Get(LanguageContext()).c_str();
         out.SetRole(r.item->header ? AccessibleRole::Text : AccessibleRole::ListItem);
         out.index = r.item->header ? -1 : r.index;
         out.selected = !r.item->header && r.index == selected;
@@ -671,7 +677,7 @@ struct SideNav : Widget {
             // The right edge is the one the pane *draws* to rather than the one it was arranged in: a
             // rail is `Width()` wide whatever the page has made room for, and a tip hung off the room a
             // closed pane was given would be a tip out in the page, beside nothing.
-            return { r.item->label, { rect.left, r.top, rect.left + Width(), r.top + rowH }, true };
+            return { r.item->label.Get(LanguageContext()), { rect.left, r.top, rect.left + Width(), r.top + rowH }, true };
         }
         return {};
     }
@@ -695,7 +701,8 @@ struct SideNav : Widget {
     // both, until something else in the window happened to animate.
     bool Covers(float x, float y) const override {
         const float right = rect.left + (std::max)(Width(), ButtonRoom());
-        return x >= rect.left && x < right && y >= rect.top && y < rect.bottom;
+        const float top = OverlayWidth() > 0.f ? OverlayTop() : rect.top;
+        return x >= rect.left && x < right && y >= top && y < rect.bottom;
     }
 
     // --- what the page calls -------------------------------------------------------
@@ -746,8 +753,12 @@ struct SideNav : Widget {
         // turn is taken and nothing is done with it, which is the same rule the drop-down's open
         // list follows -- the page moves for neither.
         if (ScrollMax() <= 0.0f) return true;
-        float lines = SystemWheelLines();
-        if (lines == 0) lines = 6;
+        int lines = 3;
+#ifdef _WIN32
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        if (lines == WHEEL_PAGESCROLL) lines = 6;
+
+#endif
         ScrollBy(-notches * (float)lines * (rowH + kRowGap));
         Invalidate();
         return true;
@@ -798,10 +809,10 @@ struct SideNav : Widget {
     // this is what the arrow keys have arrived at; without it, this is what picks it up.
     void OnActivate() override { Select(followsFocus ? selected : ringRow); }
     bool OnKey(KeyCode vk) override {
-        if (vk != VK_UP && vk != VK_DOWN) return false;
+        if (vk != Key::Up && vk != Key::Down) return false;
         const int n = Selectable();
         if (n <= 0) return false;
-        const int dir = vk == VK_DOWN ? 1 : -1;
+        const int dir = vk == Key::Down ? 1 : -1;
         if (followsFocus) { Select(selected + dir); return true; }
         ringRow = (std::min)((std::max)(ringRow + dir, 0), n - 1);
         Invalidate();
@@ -855,7 +866,7 @@ struct SideNav : Widget {
 
         // Peek first, since it is the only thing here that can change the target.
         if (style == PaneStyle::Peek) {
-            const std::uint64_t now = TickMilliseconds();
+            const std::uint64_t now = ControlMilliseconds();
             if (!hover || peekHeld) {
                 peeking = false;
                 if (!hover) { peekHeld = false; wasHover = false; }
@@ -1033,7 +1044,7 @@ struct SideNav : Widget {
         const float w    = Width();
         const float frac = wide.value;
         const RectF band = Band();
-        const RectF box = { rect.left, rect.top, rect.left + w, rect.bottom };
+        const RectF box = { rect.left, OverlayTop(), rect.left + w, rect.bottom };
         // How far the pane has grown past the room the page left for it, which is exactly how
         // far it is over the page -- and *only a pane that covers the page is over it at all*:
         // one that pushes is part of the layout, and the page's room is the width it asked for.
@@ -1044,7 +1055,15 @@ struct SideNav : Widget {
         // half of the animation was painted with a flyout's fill and a shadow around it: a pane
         // that pushes appearing as an overlay for as long as it takes to leave. None of it is
         // drawn for one that pushes, so both directions are the same pane on the same backdrop.
-        const float overlap = Pushes() ? 0.0f : w - Reserved();
+        const float overlap = OverlayWidth();
+#ifdef _WIN32
+        const bool backdrop = useWindowBackdrop && surface() && surface()->AsWindow();
+#else
+        constexpr bool backdrop=false;
+#endif
+
+        const float corner = backdrop ? overlayRadius_ : 0.f;
+        const float pageTop = backdrop ? (std::max)(box.top,overlayPageTop_) : box.top;
         // The page behind the pane goes down, which is what makes the pane read as being over it rather
         // than beside it. Drawn from the pane's edge to the page's own, and outside this control's
         // rectangle on purpose: a click on it lands on the page, which is one of the things that
@@ -1061,11 +1080,14 @@ struct SideNav : Widget {
         // The fade itself is the pane's state and its own clock -- see Tick.
         if (dim.value > 0.0f) {
             const float edge = VisibleArea().right;
-            if (edge > box.right)
-                p.Fill({ box.right, rect.top, edge, rect.bottom },
-                       Fade(Rgb(0x000000, 0.14f), dim.value));
+            if (edge > box.right && pageTop < box.bottom) {
+                const RectF area{box.right,pageTop,edge,box.bottom};
+                const auto shade = Fade(Rgb(0x000000, 0.14f), dim.value);
+                if (corner > 0) p.Panel(area,Corners(corner,0,0,0),shade);
+                else p.Fill(area,shade);
+            }
         }
-        if (overlap > 0.5f) {
+        if (overlap > 0.f) {
             const float solid = (std::min)(1.0f, overlap / 24.0f);
             // A pane is a straight edge over the page, and what makes it read as a panel rather
             // than as a stripe of paint is the falloff beside it: the same stacked-rectangles
@@ -1074,10 +1096,25 @@ struct SideNav : Widget {
             constexpr float kShadowReach = 12.0f;
             for (int i = kShadowLayers; i >= 1; i--) {
                 const float e = kShadowReach * (float)i / (float)kShadowLayers;
-                p.Fill({ box.left - e, box.top, box.right + e, box.bottom },
-                       Fade(Rgb(0x000000, 0.012f), solid));
+                const float top = pageTop + (backdrop ? corner + e : 0.f);
+                if (top < box.bottom)
+                    p.Fill({ box.right, top, box.right + e, box.bottom },
+                           Fade(Rgb(0x000000, 0.012f), solid));
             }
-            p.Fill(box, Fade(c.flyoutBg, solid));
+#ifdef _WIN32
+            if (backdrop) {
+                // Replace page pixels even during the first few DIPs of travel.
+                // Blending transparent paint over them would leave them visible.
+                p.PushClip(box);
+                p.Clear(surface()->Backdrop());
+                p.PopClip();
+            } else {
+
+#else
+            {
+#endif
+                p.Fill(box, Fade(c.flyoutBg, solid));
+            }
         }
         // The button is outside the clip below: it is the one thing that is always whole.
         if (ShowsToggle()) PaintToggle(p);
@@ -1109,7 +1146,7 @@ struct SideNav : Widget {
                 // The heading's own rectangle collapses with the pane, the way its place in the
                 // layout does: a label left at full height would be lying across the rows that
                 // have moved up into the room it gave back.
-                p.Text(r.item->label, { rect.left + 12, top, box.right - 8, top + rowH * frac },
+                p.Text(r.item->label.Get(LanguageContext()), { rect.left + 12, top, box.right - 8, top + rowH * frac },
                        p.font->bodyStrong, label);
                 continue;
             }
@@ -1147,7 +1184,7 @@ struct SideNav : Widget {
                     p, { iconX + (20.0f - gw) / 2, top, iconX + (20.0f + gw) / 2, top + rowH },
                     label, p.font->icon);
             }
-            p.Text(r.item->label,
+            p.Text(r.item->label.Get(LanguageContext()),
                    { labelX, top - metric::kTextLift, box.right - 8,
                      top + rowH - metric::kTextLift },
                    p.font->body, Fade(label, frac));
@@ -1212,6 +1249,19 @@ struct SideNav : Widget {
     }
 
 private:
+    friend struct NavigationView;
+    // A dynamic caption reserves space above the rail. Only the overlay
+    // extends into that space, leaving the toggle and rows in place.
+    float overlayInset_ = 0.f;
+    float overlayRadius_ = 0.f;
+    float overlayPageTop_ = 0.f;
+    float BackdropOverlap() const { return useWindowBackdrop ? OverlayWidth() : 0.f; }
+    float OverlayTop() const { return rect.top - overlayInset_; }
+    float OverlayWidth() const {
+        const float overlap = Pushes() ? 0.f : Width() - Reserved();
+        return overlap > 0.5f ? overlap : 0.f;
+    }
+
     // Where the mark belongs: the top of the row that is chosen, where that row is drawn this
     // frame. The rows move under it, so this is a question for every frame and not a fact to keep.
     float MarkY() const { return TopOf((float)selected); }

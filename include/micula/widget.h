@@ -9,6 +9,8 @@
 // tree is what moves things, with transforms, and the window is what runs the arrangement.
 
 #include "layout.h"
+#include "translation.h"
+#include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
 #include "accessibility.h"
@@ -57,8 +59,27 @@ inline bool Inside(const RectF &r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
+#ifdef _WIN32
+struct OleDrag;
+struct DropHandler;
+struct DropEvent;
+enum class DropAction : DWORD;
+#endif
+
 struct Widget {
     Widget() = default;
+    void SetLanguage(Language language);
+    void InheritLanguage();
+    const detail::LanguageRef &LanguageContext() const;
+    // Override to discard custom language-dependent caches. The framework visits
+    // descendants itself, including hidden pages, stopping at explicit overrides.
+    virtual void OnLanguageChanged() {}
+private:
+    friend struct Surface;
+    detail::LanguageRef language_;
+    void ChangeLanguage(detail::LanguageRef next);
+    void NotifyLanguage(detail::LanguageRef current);
+public:
     virtual ~Widget() {}
 
     // ---- the tree ----------------------------------------------------------------------------
@@ -79,6 +100,21 @@ struct Widget {
     // it after the message being handled has finished, so a control may remove itself from its own
     // callback -- which is a thing controls do.
     void Remove(Widget *w);
+    // A direct child to draw above its siblings. Layout and navigation keep their tree order.
+    virtual Widget *FrontChild() const { return nullptr; }
+
+    // Call during OnPress to offer an in-process drag for this press.
+    bool ArmDrag(LocalDrag drag);
+#ifdef _WIN32
+    // From a left-mouse OnPress, claim this gesture for Windows OLE drag and drop.
+    bool ArmOleDrag(OleDrag drag);
+    void SetDropHandler(DropHandler handler);
+    virtual bool AcceptsDrops() const;
+    virtual DropAction OnDropOver(const DropEvent &event);
+    virtual void OnDropHoverChanged(bool inside);
+    virtual bool OnDrop(const DropEvent &event, DropAction action);
+#endif
+    virtual std::optional<LocalDrop> QueryDrop(const LocalDrag &, const DragPosition &) { return {}; }
 
     // What arranges the children of this node. Null, and they keep the rectangles they were given,
     // which is what a page with one control in it wants.
@@ -98,6 +134,7 @@ struct Widget {
     // `NavigationView::transition` -- and a widget at 1, which is every widget for all but a few
     // frames, costs nothing.
     float opacity = 1.0f;
+    virtual float PaintOpacity() const { return opacity; }
     bool enabled = true;
     bool hover = false;
     bool pressed = false;
@@ -110,9 +147,18 @@ struct Widget {
 
     // ---- where it is -------------------------------------------------------------------------
     RectF rect = {};      // what the parent's layout arranged, in the parent's space
-    RectF drawn = {};     // where it is drawn and hit-tested: `rect`, gliding toward it
+    RectF drawn = {};     // the layout box gliding toward `rect`
     bool placed = false;        // false until the first arrangement, and the first one never glides
     Space space = Space::Parent;
+
+    // A container may translate a child for presentation without changing its layout glide.
+    virtual PointF ChildVisualOffset(const Widget &) const { return {}; }
+    RectF VisualBounds() const {
+        const auto &box = placed ? drawn : rect;
+        const PointF offset = parent ? parent->ChildVisualOffset(*this) : PointF{};
+        return { box.left + offset.x, box.top + offset.y,
+                 box.right + offset.x, box.bottom + offset.y };
+    }
 
     // ---- what it wants -----------------------------------------------------------------------
     // A container answers with what its layout measured; a control answers from its own content; one
@@ -134,6 +180,9 @@ struct Widget {
     // queued and this running, and a control that reads the cursor can disagree with the hit test
     // that chose it.
     virtual void OnPress(float /*x*/, float /*y*/) {}
+    // Opt in to additional mouse buttons on this widget.
+    virtual bool AcceptsMouseButton(MouseButton button) const { return button == MouseButton::Left; }
+    virtual void OnPress(float x, float y, MouseButton) { OnPress(x, y); }
     // The mouse moved while this widget holds capture, in the same space as OnPress. This and
     // OnPress are the whole of a drag; a control must not update itself out of Paint instead.
     virtual void OnDrag(float /*x*/, float /*y*/) {}
@@ -147,6 +196,7 @@ struct Widget {
     // A wheel turned over this widget, in its own space; `notches` is positive away from the user.
     // Return true to keep it from the container, which would otherwise scroll.
     virtual bool OnWheel(float /*x*/, float /*y*/, float /*notches*/) { return false; }
+    virtual bool OnHorizontalWheel(float, float, float) { return false; }
     // The keyboard's way of working this widget: Space, and Enter on one that has a job. Distinct
     // from OnClick, which is the pointer doing something: a drop-down chooses the row the pointer is
     // over, and there is no pointer to read when the choice came from the keyboard.
@@ -154,6 +204,8 @@ struct Widget {
     // Something happened that should put away anything transient this widget is showing: a press
     // somewhere else, the window being deactivated.
     virtual void Dismiss() {}
+    // The host window lost activation. Transient controls dismiss by default.
+    virtual void OnWindowDeactivated() { Dismiss(); }
     virtual bool OnKey(KeyCode /*vk*/) { return false; }
     virtual bool OnChar(wchar_t /*c*/) { return false; }
     // **What an input method is composing, before any of it is committed.** An application that draws its
@@ -168,6 +220,12 @@ struct Widget {
     // the same event and cannot stand in for it: it fires only when the release lands back inside
     // the widget, which is exactly what a drag does not do.
     virtual void OnRelease() {}
+    virtual void OnRelease(MouseButton) { OnRelease(); }
+    virtual void OnClick(MouseButton button) {
+        if (button == MouseButton::Left || button == MouseButton::None) OnClick();
+    }
+    virtual void OnPressCanceled() {}
+    virtual void OnDoubleClick() { OnClick(); }
     // **Where an input method should put what it puts up itself**, in this widget's own space: its
     // candidate list, and, for the ones that still draw a window of their own, that window as well. The
     // composition is drawn by the widget now -- see `OnComposition` -- so this is no longer about the
@@ -191,6 +249,10 @@ struct Widget {
     // The type is the *line* rather than the style because a member type and a member function cannot
     // share a name, and the question this asks is what the IME wants: the line under the caret.
     virtual bool CaretStyle(CaretLine * /*out*/) const { return false; }
+    // Borrowed native handle. Null leaves the standard cursor rules in effect.
+#ifdef _WIN32
+    virtual HCURSOR NativeCursor() const { return nullptr; }
+#endif
     virtual bool HandCursor() const { return false; }
     virtual bool TextCursor() const { return false; }
     // This widget draws something that follows the pointer *inside* itself: an open flyout's hovered
@@ -218,6 +280,7 @@ struct Widget {
     // to follow it rather than glide toward it: under a finger, the content is the finger's. `PanRelease`
     // ends the gesture with the speed the hand had, in DIPs per second, which is what a fling is worth.
     // See `ScrollView` and `SideNav`, the two containers that answer this today.
+    virtual bool DragScroll(float /*dy*/) { return false; }
     virtual bool Pans() const { return false; }
     virtual void PanMove(float /*dx*/, float /*dy*/) {}
     virtual void PanRelease(float /*vx*/, float /*vy*/) {}
@@ -260,6 +323,8 @@ struct Widget {
     // Whether to draw the ring around `rect`. The window's decision and not the control's -- Windows
     // only shows one once the keyboard has been used -- and a control in no window shows none.
     bool ShowFocusRing() const;
+    // Use an inset ring when there is no room for the requested outer stroke.
+    RectF FocusRingBox(const RectF &bounds, float outsetX = 2.0f, float outsetY = 2.0f) const;
     // The layer this widget is, when it is one. Asked by the window, which routes Esc, Enter and the
     // Tab ring through the top layer before the page sees them.
     virtual Layer *AsLayer() { return nullptr; }
@@ -320,6 +385,8 @@ struct Widget {
     //
     // The walk down is a big OR and is written as one: a layout that is gliding has already answered
     // for everything under it, so there is nothing to find by descending.
+    // A continuous animation confined to this widget's drawn box.
+    bool ContinuousAnimation(float width, float height) const;
     virtual bool Animating() const {
         if (hoverT != Want(hover) || pressT != Want(PressedVisual()) || focusT != Want(focus))
             return true;
@@ -330,8 +397,7 @@ struct Widget {
             // scrolled out of its view being the one that does it for ever. It costs nothing to be
             // wrong the other way: scrolling back brings it in and this answers yes again, so the
             // animation carries on from where it was rather than jumping. See `Seen`.
-            // A layer can start with a zero-height reveal. Its own transition must
-            // run before the clip can expose any of its children.
+            // A layer's entrance must advance before its reveal exposes children.
             if (!c->visible || !c->Seen(!c->AsLayer())) continue;
             if (c->Animating()) return true;
         }
@@ -374,7 +440,15 @@ struct Widget {
     // Four questions and one string. `tips` is the tooltip text as well, and one string is the
     // point: what a control says in a tooltip and what it says to somebody who cannot see it are
     // the same thought.
-    std::wstring tips;
+private:
+    detail::ControlText tips_;
+public:
+    const std::wstring &GetTips() const { return tips_.Get(LanguageContext()); }
+    void SetTips(micula::Text value) {
+        tips_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     // **What a right-click asks for**: a menu, filled by this function when it is opened. Null for a
     // widget that has no menu of its own, and then the right-click goes up to the widget that holds
     // one -- a click on a card's label is a click on the card. See `Menu` and `Menus` in menu.h, and
@@ -390,18 +464,24 @@ struct Widget {
     }
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
-    std::wstring accessibleName;
-    const std::wstring &GetAccessibleName() const { return accessibleName; }
-    void SetAccessibleName(std::wstring value) { accessibleName = std::move(value); }
+private:
+    detail::ControlText accessiblename_, accessibleDescription_;
+    std::wstring automationId_;
+public:
+    const std::wstring &GetAccessibleName() const { return accessiblename_.Get(LanguageContext()); }
+    void SetAccessibleName(micula::Text value) {
+        accessiblename_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     const std::wstring &GetAutomationId() const { return automationId_; }
     void SetAutomationId(std::wstring id) { automationId_ = std::move(id); }
     const std::wstring &GetAccessibleDescription() const {
-        return accessibleDescription_.empty() ? tips : accessibleDescription_;
+        const auto &description = accessibleDescription_.Get(LanguageContext());
+        return description.empty() ? GetTips() : description;
     }
-    void SetAccessibleDescription(std::wstring value) { accessibleDescription_ = std::move(value); }
-private:
-    std::wstring accessibleDescription_, automationId_;
-public:
+    void SetAccessibleDescription(micula::Text value) { accessibleDescription_.Set(std::move(value)); }
+    bool useParentName = false;
     // A subtree may still be painting its closing animation after it has logically collapsed.
     // Its elements leave the automation tree immediately, without destroying the widgets.
     virtual bool AccessibleVisible() const { return visible; }
@@ -409,7 +489,9 @@ public:
     virtual bool AccessibleControlElement() const { return true; }
     virtual const wchar_t *AccessibleName() const { return nullptr; }
     const wchar_t *AccessibleLabel() const {
-        return accessibleName.empty() ? AccessibleName() : accessibleName.c_str();
+        if (!GetAccessibleName().empty()) return GetAccessibleName().c_str();
+        const auto *own = AccessibleName();
+        return (!own || !*own) && useParentName && parent ? parent->AccessibleLabel() : own;
     }
     // Custom rather than Pane: a widget that has not said what it is has not said it is a container
     // either, and a client guessing from Custom guesses less wrong.
@@ -459,10 +541,79 @@ public:
         // a widget that got that wrong reports a row somewhere the row is not.
         RectF box = {};
         bool onscreen = false;
+        int level = 0, position = 0, siblings = 0;
+        int expanded = -1, toggle = -1;
+        bool invokable = false;
+        bool enabled = true;
         AccessibleRole semanticRole = AccessibleRole::ListItem;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
     // then a client's children of it are its child widgets, which is the tree the page built.
+    // Hierarchical items have stable keys independent of their display positions.
+    virtual bool AccessibleHierarchy() const { return false; }
+    // A virtual source reports structural revisions without materializing every item name.
+    virtual bool AccessibleVirtualSource() const { return false; }
+    virtual std::vector<std::pair<int,bool>> TakeAccessibleToggles() { return {}; }
+    virtual int AccessibleStructureVersion() const { return 0; }
+    // Geometry is queried on demand. Store notification data in two contiguous buffers.
+    struct HierarchySnapshot {
+        struct Entry {
+            int key, parent, expanded, toggle;
+            size_t name;
+        };
+        std::vector<Entry> entries;
+        std::wstring names;
+        size_t retired = 0;
+        void Add(int key, int parent, int expanded, int toggle, const wchar_t *name) {
+            entries.push_back({key, parent, expanded, toggle, names.size()});
+            if (name) names.append(name);
+            names.push_back(L'\0');
+        }
+    };
+    virtual void AccessibleSnapshot(HierarchySnapshot &out) const {
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            const int key = AccessibleKey(i);
+            Item it;
+            if (AccessibleItem(key, it))
+                out.Add(key, AccessibleNeighbor(key, AccessibleDirection::Parent), it.expanded, it.toggle, it.name);
+        }
+    }
+    // Indices whose names or toggle values changed without changing the hierarchy.
+    virtual std::vector<int> TakeAccessibleChanges() { return {}; }
+    virtual std::vector<int> AccessibleSelection() const {
+        std::vector<int> keys;
+        const int count = AccessibleItems();
+        for (int i = 0; i < count; ++i) {
+            Item it;
+            const int key = AccessibleKey(i);
+            if (AccessibleItem(key, it) && it.selected) keys.push_back(key);
+        }
+        return keys;
+    }
+    static std::vector<int> SelectedIndex(int index, int count) {
+        if (index >= 0 && index < count) return {index};
+        return {};
+    }
+    virtual bool AccessibleMultiple() const { return false; }
+    virtual bool AccessibleChangeSelection(int, bool) { return false; }
+    virtual Widget *AccessibleItemContent(int) const { return nullptr; }
+    virtual int AccessibleContentKey(const Widget *) const { return -1; }
+    virtual bool AccessibleScrollKey(int) { return false; }
+    virtual bool AccessibleInvokeKey(int) { return false; }
+    virtual bool AccessibleToggleKey(int) { return false; }
+    virtual int AccessibleKey(int i) const { return i; }
+    virtual int NavigateAccessible(int, AccessibleDirection) const { return -1; }
+    virtual int AccessibleRelative(int key, int direction) const {
+        return NavigateAccessible(key, static_cast<AccessibleDirection>(direction));
+    }
+    int AccessibleNeighbor(int key, AccessibleDirection direction) const {
+        return AccessibleRelative(key, static_cast<int>(direction));
+    }
+    virtual int AccessibleFocusedKey() const { return -1; }
+    virtual int AccessibleKeyAt(float, float) const { return -1; }
+    virtual bool AccessibleFocusKey(int) { return false; }
+    virtual bool AccessibleExpandKey(int, bool) { return false; }
     virtual int AccessibleItems() const { return 0; }
     // What item `i` is. False for a widget that has no such item, which is the honest answer for an
     // element a client held on to while the list under it changed.
@@ -486,7 +637,7 @@ public:
         // about. WinUI's own compact navigation pane asks for its tooltips on the right.
         bool beside = false;
     };
-    virtual Tip TipAt(float /*x*/, float /*y*/) const { return { tips, rect, false }; }
+    virtual Tip TipAt(float /*x*/, float /*y*/) const { return { GetTips(), rect, false }; }
     // A number a client can compare two values of, for a control whose value is one: a slider, a
     // progress bar. False for a control that has no range, which is not the same as one whose value is
     // zero. See `IValueProvider` and `IRangeValueProvider` in the UIA section of window.h: the first is
@@ -532,6 +683,9 @@ public:
     int uid = 0;
 
 private:
+#ifdef _WIN32
+    std::shared_ptr<DropHandler> dropHandler_;
+#endif
     static int NextUid() {
         static int next = 0;
         return ++next;
@@ -558,6 +712,31 @@ inline void Layout::Invalidate() {
     if (host_) host_->InvalidateLayout();
 }
 
+inline void Layout::TrackOccludingChildren() {
+    if (!occludeMovingChildren || !host_) return;
+    std::vector<const Widget *> next;
+    for (const auto &child : host_->children) {
+        if (!child->visible || child->AsLayer()) continue;
+        next.push_back(child.get());
+        if (hasOcclusionFrame_ &&
+            std::find(visibleForOcclusion_.begin(), visibleForOcclusion_.end(), child.get()) == visibleForOcclusion_.end()) {
+            enteringForOcclusion_.push_back(child.get());
+            child->placed = false;
+        }
+    }
+    const auto retired = std::remove_if(enteringForOcclusion_.begin(), enteringForOcclusion_.end(), [&](const Widget *row) {
+        return std::find(next.begin(), next.end(), row) == next.end();
+    });
+    enteringForOcclusion_.erase(retired, enteringForOcclusion_.end());
+    visibleForOcclusion_ = std::move(next);
+    hasOcclusionFrame_ = true;
+}
+
+inline bool Layout::IsEnteringChild(const Widget &child) const {
+    return occludeMovingChildren &&
+        std::find(enteringForOcclusion_.begin(), enteringForOcclusion_.end(), &child) != enteringForOcclusion_.end();
+}
+
 inline bool Layout::Glide(float dt) {
     if (!host_) return false;
     bool moving = false;
@@ -573,6 +752,7 @@ inline bool Layout::Glide(float dt) {
             w->OnGeometryChanged();
             continue;
         }
+        if (dt > 0 && SameRect(w->drawn, w->rect)) continue;
         if (!Animations()) {
             w->drawn = w->rect;
             w->OnGeometryChanged();
@@ -587,7 +767,24 @@ inline bool Layout::Glide(float dt) {
         moving = moving || m;
         w->OnGeometryChanged();
     }
+    if (!moving) enteringForOcclusion_.clear();
     return moving;
+}
+
+// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
+// goes rather than gliding it there.
+//
+// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
+// so it is still laid out for the room it had last time -- and the room it has now is usually not that
+// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
+// move is the whole card sliding, leaving the room it should have filled empty behind it until it
+// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
+//
+// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
+// it is shown it wants to be born again too.
+inline void UnplaceSubtree(Widget *w) {
+    w->placed = false;
+    for (auto &child : w->children) UnplaceSubtree(child.get());
 }
 
 // One node and everything under it, placed: a widget's box is what its parent's layout made it, and
@@ -620,9 +817,16 @@ inline void ArrangeSubtree(Widget *w, const Fonts &fonts) {
         if (!child->visible) continue;
         if (child->AsLayer()) child->rect = child->Cover(room, *w);
     }
-    if (w->layout) w->layout->Glide(0.0f);
-    for (const auto &child : w->children)
+    if (w->layout) {
+        w->layout->TrackOccludingChildren();
+        w->layout->Glide(0.0f);
+    }
+    for (const auto &child : w->children) {
         if (child->visible) ArrangeSubtree(child.get(), fonts);
+        // Hidden children skip arrangement. Retire their last frame once, so a
+        // later reveal cannot glide from coordinates in an obsolete viewport.
+        else if (child->placed) UnplaceSubtree(child.get());
+    }
 }
 
 // Everything under `w`, placed where it was arranged rather than left to glide there.
@@ -639,22 +843,6 @@ inline void PlaceSubtree(Widget *w) {
     for (auto &child : w->children)
         if (child->visible) PlaceSubtree(child.get());
     w->OnGeometryChanged();
-}
-
-// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
-// goes rather than gliding it there.
-//
-// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
-// so it is still laid out for the room it had last time -- and the room it has now is usually not that
-// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
-// move is the whole card sliding, leaving the room it should have filled empty behind it until it
-// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
-//
-// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
-// it is shown it wants to be born again too.
-inline void UnplaceSubtree(Widget *w) {
-    w->placed = false;
-    for (auto &child : w->children) UnplaceSubtree(child.get());
 }
 
 // ---- the fling, in Android's numbers ---------------------------------------------------------------

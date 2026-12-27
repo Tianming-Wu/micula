@@ -8,6 +8,7 @@ inline TextServices &TextBackend() { static TextServices s; return s; }
 }
 
 struct Fonts {
+    unsigned formatGeneration=0;
     TextFormat formats[10];
     TextFormat *title = &formats[0], *subtitle = &formats[1], *bodyStrong = &formats[2],
         *body = &formats[3], *caption = &formats[4], *mono = &formats[5],

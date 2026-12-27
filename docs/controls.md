@@ -1,5 +1,9 @@
 # Controls
 
+See [ListView](list-view.md) for virtualized lists, reusable rows and multi-item reordering.
+
+See [TreeView](tree-view.md) for hierarchical selection, custom rows and touch reordering.
+
 In `micula/widgets.h`, which includes one header per control -- `button.h`, `text_box.h` and so
 on -- so a page that draws two of them can include those two and nothing else. Every control
 derives from [`Widget`](widget.md), so each also
@@ -14,24 +18,293 @@ Callbacks may call `Layout()`, except `Slider::onChange` during a drag (see
 | [CheckBox](#checkbox) | 32, or 44 with `detail` | `checked` | `onChange(bool)` |
 | [ToggleSwitch](#toggleswitch) | 32, or 44 with `detail` | `on` | `onChange(bool)` |
 | [Segmented](#segmented) | 32 | `selected` | `onChange(int)` |
+| [TabStrip](#tabstrip) (Windows) | 32 | `Selected()` | `onSelectionChanged(int)` |
 | [Slider](#slider) | 32 | `value` | `onChange(float)`, `onCommit(float)` |
 | [DropDown](#dropdown) | 32 | `selected` | `onChange(int)` |
 | [TextBox](#textbox) | 32, or `lines` of them | `text` | `onChange(text)`, `onCommit(text)` |
+| [RichLabel](#richlabel) (Windows) | Fits formatted text | `text` | |
+| [MarkdownView](#markdownview) (Windows) | Fits document | Markdown source | |
+| [CodeBlock](#markdownview) (Windows) | Fits code and optional scrollbar | Literal text | |
 | [ProgressBar](#progressbar) | any | `value` | |
 | [ProgressRing](#progressring) | any, square | `value` | |
 | [ScrollBar](#scrollbar) | 12 wide | `value` | `onScroll(to, glide)` |
+| [ImageView](image-view.md) (Windows) | Set by the caller | Image source | |
 
 Heights are DIPs. The control height is `metric::kControlH`.
+
+See [Localization](localization.md) for translatable text, list options and migration from public fields.
+
+## Label alignment
+
+`Label` and `RichLabel` support `TextAlign::Left` (the default),
+`TextAlign::Center`, and `TextAlign::Right`. Call `SetAlign` to align the text
+within the widget's assigned rectangle. Give a single-line label extra width
+in the layout to make the alignment visible. For a wrapped label, each line
+is aligned within the rectangle.
+
+## RichLabel
+
+Include `micula/rich_label.h`. A `RichLabel` has the same text, role, wrapping,
+secondary color, and pointer behavior as a `Label`. Call `SetRuns` to set a font,
+color, or underline on any range, and pass an empty vector to clear the formatting.
+The runs use the same UTF-16 offsets as [TextBox](#textbox). When replacing the text
+with `SetText`, update its runs if the ranges have moved.
+
+```cpp
+auto *label = Add(new micula::RichLabel(L"Status: Ready"));
+label->SetRuns({{8, 5, micula::Font::Make(L"Segoe UI", 14.0f, DWRITE_FONT_WEIGHT_BOLD),
+                 true, D2D1::ColorF(0x168553)}});
+```
+
+## MarkdownView
+
+Include `micula/markdown.h` or the usual `micula/micula.h`. A read-only
+`MarkdownView` sizes itself to the column. Put it inside a `ScrollView` to
+scroll it with other controls. Calling `SetMarkdown` replaces all its children.
+
+```cpp
+auto *page = Add(new micula::ScrollView());
+auto *doc = page->Add(new micula::MarkdownView(
+    L"## Build\n\nRun **CMake** in the `build` directory.\n\n"
+    L"```sh\ncmake --build .\n```"));
+doc->SetMarkdown(L"## Done\n\n- **Tests** passed\n- See `build.log`");
+```
+
+The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
+`**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
+(backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
+become spaces. Two trailing spaces force a line break. The
+optional fence info string is a caption. Syntax highlighting is outside this subset.
+
+Use the pieces independently when only part of a page needs formatting.
+
+```cpp
+auto *hint = page->Add(new micula::RichLabel(L""));
+hint->wrap = true;
+micula::SetMarkdownInline(*hint, L"Press **Enter** to run `build`.");
+
+// Literal input, with UTF-16 offsets and no Markdown parsing.
+auto *path = page->Add(new micula::RichLabel(L"Open build.log"));
+path->SetRuns({micula::Run::Code(5, 9)});
+auto *block = page->Add(new micula::CodeBlock(L"auto x = 42;", L"cpp"));
+block->SetCopyButtonVisible(true);
+doc->SetCodeCopyButtonsVisible(true);
+```
+
+Copy buttons are off by default. The document setting applies to existing
+fences and survives `SetMarkdown`. Pass `false` to either setter to hide the
+button again. Copy uses the literal code, including indentation and line
+breaks, without the caption, fence markers or visual wrapping. The header
+shows the language on one line, with an ellipsis for long names. An untagged
+block shows `text` when copying is enabled and omits the header otherwise.
+
+`SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
+label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+
+### Selection and copy
+
+Drag across text, table cells, alerts and fenced code. Shift-click extends the
+selection. Ctrl+A selects the document and Escape clears the selection.
+Ctrl+C supplies Unicode text, an HTML fragment and UTF-8 `text/markdown`.
+The receiving application chooses a format. Tables use tabs in plain text.
+Images are represented by their descriptions and formulas by LaTeX.
+
+Ctrl+Shift+C places Markdown in the plain-text slot. Selecting the whole
+document returns the original source. Partial selections reconstruct common
+inline styles, headings and code fences from rendered text. They can lose
+source details such as image destinations, table alignment and alert markers.
+
+`SelectAll()`, `ClearSelection()`, `SelectedText()`, `SelectedMarkdown()` and
+`CopySelection(bool asMarkdown = false)` are also available on MarkdownView.
+A standalone CodeBlock supports dragging, Ctrl+A and Ctrl+C. Its toolbar
+button always copies the whole literal code, independent of selection.
+
+### Links and navigation
+
+Inside a `MarkdownView`, `[Install](#install)` and `<a href="#install">Install</a>`
+scroll the nearest enclosing `ScrollView`. Dragging across a link selects text.
+Heading IDs use the visible text, lowercase ASCII letters, spaces converted to
+hyphens, and letters, digits, hyphens and underscores retained. Repeated IDs
+get `-1`, `-2` and so on. Put `<a id="install"></a>` on its own line before a
+block for a stable target across translations. An inline ID points to the
+containing block. A table or alert counts as one block.
+
+`FindAnchor(id)` returns a borrowed block pointer or null. Look it up again
+after replacing the document. `ScrollToAnchor(id, glide = true)` accepts an
+optional leading `#` and returns false for unknown IDs or a missing scroll
+view. An empty ID targets the top of the document. The last accepted request
+runs at the next layout, so it can follow `SetMarkdown` immediately. Replacing
+the document cancels pending jumps. Scrolling respects Micula's animation
+setting. Pass `false` for an immediate move at layout.
+
+Other destinations such as `[Install](guide.md#install)` are inert unless
+the application sets `onLink`. It receives the complete destination, including
+the fragment. The application decides which targets to accept, how to load
+the document and whether to change pages. No file or URL is opened by Micula.
+
+```cpp
+// guide is a MarkdownView inside a ScrollView on the guide page.
+auto showInstall = [nav, guidePage, guide] {
+    nav->Select(guidePage);
+    guide->ScrollToAnchor(L"install");
+};
+button->onClick = showInstall;
+indexDoc->onLink = [showInstall](std::wstring target) {
+    if (target == L"guide.md#install") showInstall();
+};
+```
+
+When loading asynchronously, call `SetMarkdown` and then `ScrollToAnchor`
+on the UI thread once the destination document is ready.
+
+### HTML subset
+
+Lowercase inline tags `<b>`, `<strong>`, `<i>`, `<em>`, `<s>`, `<del>`,
+`<u>`, `<br>`, `<code>` and `<kbd>` map to native text runs and breaks.
+Decimal and hexadecimal entities and `amp`, `lt`, `gt`, `quot`, `apos` and
+`nbsp` are decoded. Backtick spans and fenced blocks stay literal.
+Attributes must be quoted. No scripting, CSS or browser navigation is provided.
+
+An `<img>` uses its `src` as an image key and `alt` as its description.
+Standalone images also accept a numeric width in DIPs. A standalone
+`<picture>` can supply one dark variant. Both use the same image map and
+loader as Markdown images. Match their aspect ratios for a consistent layout.
+
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img src="docs/screenshot-light.png" width="862" alt="Settings">
+</picture>
+```
+
+### Code layout and line height
+
+Code blocks preserve the source lines by default. A horizontal scrollbar
+appears only when needed. Drag the thumb, click the track, use horizontal
+wheel input or Shift + wheel, or focus the block and press Left, Right,
+Home or End. Vertical scrolling stays with the page. The header stays
+fixed while code scrolls. Resizing, changing text or enabling wrapping
+clamps the offset to the current range.
+
+```cpp
+doc->SetCodeWrap(true);        // All current and future blocks, including alerts
+doc->SetCodeLineHeight(1.6f);  // Multiple of the mono font size
+block->SetWrap(false);         // An independent CodeBlock
+block->SetLineHeight(1.5f);
+```
+
+MarkdownView uses a default line height of 1.5 times the font size in
+prose and code. Paragraphs of the same size share a nominal baseline
+across Latin and CJK font fallback. Tall glyphs and inline objects such
+as fractions can enlarge the uniform spacing of their paragraph. Plain
+labels keep their native spacing. To opt in on a standalone RichLabel,
+call `SetLineHeight(1.5f)`. Zero restores native line metrics.
+
+### Tables
+
+```markdown
+| Control | Input | Width |
+| :--- | :---: | ---: |
+| `Slider` | Drag | 240 |
+| **Button** | Click | 100 |
+```
+
+The separator row must have one entry per heading. Outer pipes are optional.
+Colons choose left, center or right alignment. Short columns keep their
+natural width when possible. Longer cells wrap to fit the column and the
+tallest cell sets the row height. A missing trailing cell stays blank and
+extra cells are ignored. Write `\|` for a literal pipe in prose. Pipes in
+backtick spans are preserved. Cells accept inline formatting, images and
+formulas. Each source row occupies one line.
+
+### Alerts
+
+A quoted marker on its own line starts a GitHub-style alert. The space
+after `>` is optional. Prefix every body line with `>`, including blank lines
+between paragraphs. The next unquoted line or adjacent alert ends the block.
+
+```markdown
+>[!NOTE]
+>This is a notice.
+
+> [!TIP]
+> Press **Enter** to run `build`.
+```
+
+The five markers are `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and
+`[!CAUTION]`. Alert bodies can contain images, formulas and fenced code.
+Nesting alerts is unsupported. Use `MarkdownAlert(AlertKind::Warning)` as
+a standalone stack to add other widgets below its title.
+
+### Images
+
+Use `![description](key)`. Bind exact, case-sensitive destinations to decoded
+pixels. The keys can be names or the relative paths already in a document.
+Micula never opens a Markdown destination on its own.
+
+```cpp
+// The application resource script contains 101 RCDATA "settings.png".
+micula::MarkdownImages images{
+    {L"settings", micula::DecodeImageResource(nullptr, 101)}
+};
+auto *help = page->Add(new micula::MarkdownView(
+    L"![Settings](settings)\n\nClick ![gear](settings) to continue.", micula::MarkdownMath{}, images));
+micula::SetMarkdownInline(*hint, L"Open ![gear](settings)", {}, images);
+```
+
+An image alone on a line is centered and shrinks to fit the column.
+Inline images fit the surrounding font size. Unresolved references show
+their description, or the destination if the description is empty.
+See [ImageView](image-view.md) for resource, memory and file decoding.
+
+For dynamic images, install a loader on the document. This reparses its
+current source. Each document revision requests each unmapped key once.
+A mapped entry takes precedence even if decoding failed.
+
+```cpp
+help->SetImageLoader([](std::wstring key, micula::MarkdownImageReady ready) {
+    if (key == L"gear") ready(micula::DecodeImageResource(nullptr, 102));
+    else ready(nullptr);
+});
+```
+
+The loader runs on the UI thread. For asynchronous work, move the key and
+callback into your job, decode on a COM-initialized worker, then post the
+callback with the pixels back to the UI thread. Choose which paths or URLs
+your application accepts. Pending or failed requests keep their fallback
+text. Late callbacks after replacement or destruction are ignored. Updating a
+slot reflows the document without rebuilding unrelated controls.
+
+### Optional formulas
+
+By default, `MarkdownView` and `SetMarkdownInline` treat dollar signs as ordinary
+text. Passing a `MarkdownMath` callback enables inline and display formulas.
+The callback receives the source without its delimiters and a display flag.
+It returns a `RichLabel::InlineFactory`. Return an empty factory to preserve
+the original formula as text. A renderer can wrap a detached widget with
+`micula::MakeInlineWidget`, supplying its width, height and baseline in DIPs.
+Keep any borrowed renderer resources alive while the document uses them.
+
+```cpp
+micula::MarkdownMath render = [](std::wstring source, bool display) {
+    return MakeFormulaFactory(std::move(source), display); // Application code
+};
+page->Add(new micula::MarkdownView(L"Inline $x^2$ and display math.\n\n$$x^2$$", render));
+micula::SetMarkdownInline(*hint, L"Ratio $a/b$", render);
+```
+
+A display formula may also use separate opening and closing `$$` lines.
+Micula provides no formula renderer or fonts.
 
 ## Button
 
 ```cpp
-Button(std::wstring label, ButtonStyle style, std::function<void()> onClick);
+Button(Text label, ButtonStyle style, std::function<void()> onClick);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text. |
+| `GetLabel()`, `SetLabel(Text)` | Text. |
 | `ButtonStyle style` | `Accent` (the page's main action), `Standard`, `Subtle` (no box until hovered), `Link` (accent-colored text, hand cursor). |
 | `Icon glyph` | Optional icon, `glyph::kFolder` or an `Icon` of the page's own, drawn at the left -- or centred on the button when there is no label, so that an icon-only button is as wide as it looks. |
 | `bool leftAlign` | Left-align the label instead of centering it. For navigation lists. |
@@ -72,8 +345,8 @@ if (asking) {
 
 | Member | Description |
 |---|---|
-| `Dialog(std::wstring title, std::wstring body = {})` | The heading, and the text under it. Either may be empty. |
-| `Dialog &AddButton(std::wstring label, int result, ButtonStyle style = ButtonStyle::Standard)` | Adds a button to the footer, left to right: **the one that means "yes" is added last**, because Windows puts the primary at the right-hand end with the cancel to its left. `result` is the number this button answers with, and it is the page's own. |
+| `Dialog(Text title, Text body = {})` | The heading, and the text under it. Either may be empty. |
+| `Dialog &AddButton(Text label, int result, ButtonStyle style = ButtonStyle::Standard)` | Adds a button to the footer, left to right: **the one that means "yes" is added last**, because Windows puts the primary at the right-hand end with the cancel to its left. `result` is the number this button answers with, and it is the page's own. |
 | `std::function<void(int)> onResult` | The answer, with that number. It runs *after* the dialog has started leaving, so laying the page out in it cannot take the panel off the screen in the middle of its fade. |
 | `int cancelResult` | What Esc and the window deactivating report. Default 0 -- give it the number of the button that means cancel. |
 | `bool enterTakesPrimary` | Whether Enter presses the accent button. True by default, and **turn it off for a dialog whose primary destroys something**: Enter arriving from nowhere is how people lose files, which is why Windows leaves a `ContentDialog` with no default button unless a page names one. |
@@ -100,13 +373,13 @@ Worth knowing:
 ## CheckBox
 
 ```cpp
-CheckBox(std::wstring label, bool checked, std::function<void(bool)> onChange);
+CheckBox(Text label, bool checked, std::function<void(bool)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text beside the box. |
-| `std::wstring detail` | Optional second line in the secondary text color. Needs a 44-DIP `rect`. |
+| `GetLabel()`, `SetLabel(Text)` | Text beside the box. |
+| `GetDetail()`, `SetDetail(Text)` | Optional second line in the secondary text color. Needs a 44-DIP `rect`. |
 | `bool checked` | Current value. |
 | `bool readOnly` | Shows the state rather than taking one: a click, Space and Enter do nothing, and a client asking to toggle it is refused. The box is drawn in the disabled accent colour while the label keeps its own -- which is the difference from `enabled = false`, where the label goes pale as well. |
 | `std::function<void(bool)> onChange` | Called with the new value on click, Space or Enter. |
@@ -118,13 +391,13 @@ owns: it takes no click and no key, and its label stays at full strength.
 ## ToggleSwitch
 
 ```cpp
-ToggleSwitch(std::wstring label, bool on, std::function<void(bool)> onChange);
+ToggleSwitch(Text label, bool on, std::function<void(bool)> onChange);
 ```
 
 | Member | Description |
 |---|---|
-| `std::wstring label` | Text at the left of `rect`. Empty draws only the switch. |
-| `std::wstring detail` | Optional wrapped second line under the label. |
+| `GetLabel()`, `SetLabel(Text)` | Text at the left of `rect`. Empty draws only the switch. |
+| `GetDetail()`, `SetDetail(Text)` | Optional wrapped second line under the label. |
 | `bool on` | Current value. |
 | `std::function<void(bool)> onChange` | Called with the new value on click, on Space or Enter, and while the knob is being dragged. |
 
@@ -143,15 +416,151 @@ value changes can be seen while the knob is still being dragged. Held, the knob 
 little larger and round: a click presses it, which Fluent draws as wider and shorter, and
 a drag carries it, which is not a press.
 
+## TabStrip
+
+Use a strip in a page layout or in the window caption. The strip owns its items.
+The application maps indices to pages and decides when a close request can proceed.
+See [the tabs demo](../examples/tabs/tabs.cpp) for both placements in one window.
+
+```cpp
+auto *tabs = new TabStrip;
+tabs->AddTab(L"Pending");
+tabs->AddTab(L"Reviewed");
+window.SetCaptionHeight(38);
+window.SetCaptionContent(tabs);
+tabs->onSelectionChanged = [host](int i) {
+    host->Show(i < 0 ? nullptr : host->children[i].get(), PageTransition::None);
+};
+tabs->onSelectionChanged(tabs->Selected());
+```
+
+This assumes a populated PageHost with matching children. The first item is selected
+silently. Select(i) reveals the item. Removing the active item selects its successor
+or the previous last item. The callback also runs when removal shifts the selected
+index, and receives -1 when the last tab goes away. Update the page mapping first.
+
+* AddTab(title, icon, true) allows closing. Set onCloseRequested to handle the close
+  button, middle click and Delete. Call RemoveTab(i) to accept. Set onAddRequested
+  to expose the plus button and Insert. Arrow keys, Home and End move selection.
+* tabWidth defaults to 180 DIP. shrinkToFit lets cells contract to minTabWidth
+  (92 DIP by default). Arrows and wheel input animate the horizontal offset,
+  including fractional wheel deltas. Touch follows the finger and coasts on
+  release. Press again to stop. The add button stays outside the scrolling area.
+* Set onReordered(from, to) to enable same-strip reordering. A mouse drag or
+  a 400 ms touch hold starts a preview. Drag near either edge to scroll.
+  Escape cancels. Releasing outside the tab viewport cancels by default. On drop, the strip
+  moves the item and preserves the selected page. Mirror the move in your page
+  list by removing at from and inserting at to. The callback sees the new
+  Selected() index. Reordering alone does not fire onSelectionChanged.
+* fixedPrefix and fixedSuffix lock consecutive items at the two ends, independently
+  of closability. Set the counts after building the initial list. AddTab inserts
+  before the suffix and returns the insertion index. Use that index in the page
+  list too. Removing a fixed tab decreases the corresponding count.
+* fixedTabWidth sets the width of fixed items (minimum 36 DIP). Zero follows
+  tabWidth, or uses 44 DIP with fixedIconOnly. Icon-only tabs retain their title
+  for tooltips and accessibility. A missing icon falls back to text. Compact
+  fixed tabs hide the close button below 64 DIP. keepFixedVisible reserves the
+  two ends while the middle scrolls. If the fixed groups leave less than 64 DIP
+  for the middle, all groups scroll together so pages remain reachable.
+* Assign onDetachRequested(index, screenPoint) to allow dragging an ordinary
+  tab out. Releasing more than 16 DIP outside the strip with no other drop target
+  requests a tear-off. The application creates the destination and removes the
+  source only after success. The demo's settings tab enables this for draft text.
+* Set titleAlign to TextAlign::Left (default), Center or Right to position the
+  icon and label together within each tab, excluding the close button.
+  Window::SetCaptionTitleAlign controls the ordinary window title independently.
+* Use zero vertical gap and the same layerBg fill on the page directly below.
+  flushLeft removes the first tab's left foot and inset. For an inset panel,
+  call strip.PaintPagePanel(p, rect, strip.rect.left) when both share a parent.
+  It leaves the top border open under the selected tab.
+* SetCaptionContent(widget, left, dragSpace) takes ownership and replaces the
+  caption title and icon. Defaults are 0 and 32 DIP. The widget sits against
+  the bottom of the caption. Uncovered space remains draggable. Pass nullptr
+  to restore the title. SetCaptionHeight defaults to 32 DIP and accepts larger
+  heights, including 38 or 48 DIP. Visible windows animate height changes with
+  the same timing as compact caption buttons. CaptionHeight() returns the current
+  displayed height. Window buttons retain their 32 DIP height.
+* `window.CaptionPadding()` returns the current left inset for the icon or
+  text-only title. It tracks the space above the centered 16 DIP icon, with
+  8 DIP between icon and title. Use `window.SetCaptionPadding(12)` for the
+  previous fixed inset or `window.SetCaptionPadding()` to restore automatic spacing.
+* Call `window.SetCaptionTitleVisible(true)` to keep the window icon and title
+  beside caption content. The strip starts after the measured title or the
+  navigation pane, whichever extends farther. Title space remains draggable.
+  On narrow windows the title yields room to the strip. The default is off.
+* `window.SetBackButton(callback)` adds a subtle arrow before the icon and title.
+  Include `micula/button.h` or `micula/micula.h`. The returned button belongs
+  to the window. Use `SetTips` and `SetAccessibleName` to localize “Back”.
+  `SetBackButtonEnabled(false)` keeps the space. `SetBackButtonVisible(false)`
+  gives it back to the title or tabs. The application owns navigation history.
+* `window.SetCaptionLeading(widget, width, height)` replaces the same slot with
+  a custom control, for example a button with a history menu. The default
+  36 × 28 DIP control is centered in a 48 DIP column, aligned with the compact
+  navigation pane. The slot leaves 6 DIP on each side and follows caption height.
+  The visibility and enabled setters work on the custom control too.
+  Pass `nullptr` to remove it. Neither setter replaces `SetCaptionContent`.
+  A strip below the caption keeps its full width.
+* For a custom caption with a back button, `window.CaptionTitleEnd(textLeft)`
+  returns the end of the measured title plus padding. If the strip is nested
+  in that caption, call `PaintPageSurface(painter, activeStrip)` from the
+  navigation view's paint override. Pass null when no strip is visible.
+
+### Caption tabs with NavigationView
+
+Attach the navigation view at the top of the window body and bind the window's
+current caption strip. The window owns the strip. Replacing the caption ends
+the binding. A pushing pane moves the tabs with the page on every frame.
+A hover peek covers the page without moving its tabs.
+
+```cpp
+auto *column = new StackLayout;
+column->padX = 0;
+window.SetLayout(column);
+auto *nav = window.Add(new NavigationView);
+auto *home = nav->AddPage({glyph::kHome, L"Home"}, new PageHost);
+nav->AddPage({glyph::kEdit, L"Edit"}, new View);
+auto *tabs = new TabStrip;
+window.SetCaptionContent(tabs);
+nav->BindCaptionTabs(*tabs, home);
+nav->SetTabLayout(CaptionTabLayout::Fixed, 38);
+```
+
+Passing a direct navigation page scopes the strip to that page. Other pages
+show the ordinary window title. The strip stays alive with its selection and
+order intact. Omit the page to share tabs across all rows.
+
+Use SetTabLayout to change placement at runtime without replacing the strip.
+The height argument is in DIPs. If SetTabLayout is never called, the window
+keeps control of its own caption height.
+
+| Layout | Default height | When switching between navigation pages |
+|---|---:|---|
+| `CaptionTabLayout::Fixed` | 32 | Tabs and title use the same height. The pane and page stay in place. |
+| `CaptionTabLayout::Dynamic` | 48 | Pages without tabs return to 32. The pane stays below the taller height throughout the animation. |
+| `CaptionTabLayout::Page` | 32 | The ordinary title stays visible. The strip occupies a separate row above the active page, beside the pane. |
+
+For example, `nav->SetTabLayout(CaptionTabLayout::Dynamic, 38)` animates
+between 38 and 32 while the pane stays at 38. Page mode uses the strip's
+measured height in addition to the title and spans the page width.
+
+Binding defaults to flushLeft. The first selected tab at the edge continues
+its left border into the page. Pass false as the third argument for an inset
+strip, or change flushLeft and call InvalidateLayout(). Standalone strips
+still default to an inset.
+
 ## Segmented
 
 ```cpp
-Segmented(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
+Segmented(TextOptions options, int selected, std::function<void(int)> onChange);
 ```
+
+`SetOptions(items)` keeps the selected index. Pass `SetOptions(items, index)` to choose
+a new one. The index is clamped to the new range, or set to -1 for an empty list.
+Replacing options does not call `onChange`. The indicator moves into place immediately.
 
 | Member | Description |
 |---|---|
-| `std::vector<std::wstring> options` | A few short labels. `rect` is divided equally between them. |
+| `Options()` | A few short labels. `rect` is divided equally between them. |
 | `int selected` | Index of the selected option. |
 | `std::function<void(int)> onChange` | Called whenever the selection changes: on a press, on each option the pointer crosses while the button is held, and on Left and Right (which wrap around). |
 
@@ -197,12 +606,16 @@ activation, which ends it there rather than leaving it hanging.
 ## DropDown
 
 ```cpp
-DropDown(std::vector<std::wstring> options, int selected, std::function<void(int)> onChange);
+DropDown(TextOptions options, int selected, std::function<void(int)> onChange);
 ```
+
+`SetOptions(items)` keeps the selected index. Pass `SetOptions(items, index)` to choose
+a new one. The index is clamped to the new range, or set to -1 for an empty list.
+Replacing options does not call `onChange`. An open list closes. Icons stay indexed by position.
 
 | Member | Description |
 |---|---|
-| `std::vector<std::wstring> options` | The list. |
+| `Options()` | The list. |
 | `std::vector<Icon> optionIcons` | Optional icons indexed by option. A nonempty vector reserves an icon column for every option. |
 | `int selected` | Index of the selected option. |
 | `std::function<void(int)> onChange` | Called with the new index when a different row is clicked, or on Up and Down (which step through the list while it is closed). |
@@ -418,6 +831,51 @@ Not here: a pane title, a back button, hierarchical rows, and a pane that scroll
 list when the rows do not fit -- that last one is a `ClipRect()` and a `ScrollBar` away if a
 window ever needs it.
 
+## PageHost
+
+Use `PageHost` as the content area of a window or inside an existing page. The host
+fills the space its parent gives it. Add each page once with `AddPage`, then show it by
+passing the returned pointer to `Show`.
+The first page appears immediately. Pages retain their widgets and state between visits.
+
+```cpp
+auto *pages = root->Add(new micula::PageHost());
+auto *settings = pages->AddPage(new micula::ScrollView());
+auto *advanced = pages->AddPage(new micula::ScrollView());
+pages->Show(settings);
+
+// Bind these to the corresponding navigation buttons.
+auto openAdvanced = [=] { pages->Show(advanced); };
+auto goBack = [=] {
+    pages->Show(settings, micula::PageTransition::Slide,
+                micula::PageHost::FromLeft);
+};
+```
+
+| `PageTransition` | Behavior |
+| --- | --- |
+| `None` | Switch immediately. |
+| `Fade` | Fade in the new page. |
+| `Entrance` | Fade in the new page as it rises 24 DIPs. |
+| `Slide` | Fade out the old page as it accelerates away. Bring in the new page from the opposite side and decelerate it into place. |
+
+`Show` defaults to `Slide` from the right. A forward or back action can explicitly pass
+`FromLeft`, `FromRight`, `FromTop`, or `FromBottom`. A custom `PointF` gives the entering
+side and angle, with positive X to the right and positive Y down. The vector is scaled until
+the page starts outside the viewport. For example, `{1.0f, -1.0f}` enters diagonally from the
+upper right. A zero or non-finite direction switches immediately.
+
+Page content is clipped to the viewport while stationary and during transitions.
+Slides last 300 ms. The outgoing page is drawn during its exit and
+cannot receive input. An interrupted slide starts a new transition from the most recently
+selected page. `Show(nullptr)` clears the host immediately. Selecting the current page again
+leaves its transition in progress. With animations disabled, all switches are immediate.
+
+For a `NavigationView`, set `nav->transition = micula::PageTransition::Slide`
+to use its pane order. Selecting a later row brings the page in from below. Selecting an
+earlier row brings it in from above. Footer rows follow the main rows. The default
+`NavigationView` effect is `Entrance`. Try the slide in `micula-nav transition=3`.
+
 ## TextBox
 
 ```cpp
@@ -429,10 +887,12 @@ TextBox();
 | `std::wstring text` | The text. Read it; set it with `SetText`. |
 | `size_t caret` | Where the caret is, as an index into `text`. |
 | `size_t anchor` | The other end of the selection, equal to `caret` when nothing is selected. |
-| `std::wstring placeholder` | Shown in the disabled text color while the field is empty. |
+| `GetPlaceholder()`, `SetPlaceholder(Text)` | Shown in the disabled text color while the field is empty. |
+| `bool plainText` / `SetPlainText(bool)` | Removes the background, border, accent underline and text padding. The parent still controls the field's bounds. Use the setter to change the mode after adding the field. |
+| `bool showCaret` / `SetShowCaret(bool)` | True by default. Set false to hide the insertion caret while keeping the insertion position, selection, editing and IME behavior. |
 | `bool pathField` | For file system paths: pasting also removes surrounding quotes, as added by Explorer's Copy as path, and trailing spaces. |
 | `bool showAccentUnderline` | True by default. False leaves the field the bottom edge it has at rest when it takes the focus, instead of the accent line a focused field draws there. For a field that shows a log or a value rather than being worked in. |
-| `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `clearLabel` is the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
+| `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `GetClearLabel()` supplies the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
 | `bool readOnly` | Typing, Backspace, Delete, a line break, cut and paste are refused -- and only those: the caret, the selection, Ctrl+A, Ctrl+C and the wheel are kept, the clear button is not shown, and no composition is opened over it. `SetText`, `SetTextRaw`, `Clear` and `SetRuns` still take a value, because a field showing a log is a field the page is still filling. Not the same as `enabled = false`, which greys the field out and answers none of it. |
 | `void SetReadOnly(bool on)` | Sets `readOnly`. |
 | `TextMode mode` | `SingleLine` -- the default -- `Multiline`, or `RichText`. See below. |
@@ -519,7 +979,7 @@ being typed on. A page does nothing for any of this; `preedit` and `preeditCaret
 that wants to know a composition is in progress.
 
 **To a screen reader** a field is an edit control whose value is its text. Name it with
-`accessibleName` -- the words beside it -- rather than leaving `placeholder` to be read out: a
+`SetAccessibleName` -- the words beside it -- rather than leaving the placeholder to be read out: a
 placeholder is a hint about the format and not a label. A `readOnly` field is published as
 read-only, and a client that sets a value is refused what the field refuses rather than answered
 and left alone.
@@ -535,7 +995,12 @@ t->rect = micula::Rect(24, y, 320, micula::metric::kControlH);
 Supported: caret and selection with mouse and keyboard, double-click to select a word, Shift+click,
 the keys above, cut, copy, paste, and input methods.
 
-Not built: undo, a context menu, drag and drop, right-to-left text, and `RichText`.
+Text drag and drop is disabled by default. Set `field->textDragDrop = micula::TextDragDrop::Ole`
+on each field that should participate. For incoming drops, also call
+`window.EnableDropTarget()` once after creating the window. A writable source prefers Move.
+Hold Ctrl to copy.
+[Text drag and drop with the cross-window demo](drag-drop.md#textbox-text-drag-and-drop)
+Undo, a context menu, right-to-left text, and `RichText` remain future work.
 
 ## ProgressBar
 
@@ -567,6 +1032,8 @@ ProgressRing();
 | `float value` | Progress from 0 to 1, when it is not indeterminate. |
 | `bool indeterminate` | The waiting ring, instead of `value`. Keeps the frame loop running while visible. |
 | `RingStyle style` | `Accent` (the default) or `Subtle`, which is grey -- for a ring that is a detail of somebody else's panel rather than a control of its own. |
+| `RingDirection direction` | `Clockwise` (the default) or `Counterclockwise`. Applies to the fill direction and to the indeterminate animation. |
+| `std::optional<float> startAngle` | Degrees clockwise from the top. `0` is top, `90` is right, and `-90` is left. For an indeterminate ring this is the position at phase zero. Leave it empty for the original start of each mode, or call `reset()` to restore it. |
 
 Square, and as large as the smaller side of `rect` allows. The stroke and the ring's radius
 are the source's own ratios of an 80 DIP box -- 7.5 and 35 -- so it is the same ring at any size.
@@ -584,7 +1051,12 @@ a trimmed path's end never has to move; what an eye sees is one arc with one mov
 Like `ProgressBar`, the phase is read from `MonotonicSeconds()` rather than counted per frame,
 so a control the page has rebuilt does not restart the animation.
 
-The determinate ring draws a track and fills it from the top clockwise. The track is drawn
+By default, a determinate ring draws a track and fills it clockwise from the top.
+The indeterminate cycle starts at three o'clock. To fill counterclockwise from the
+right, set `direction = RingDirection::Counterclockwise` and `startAngle = 90.0f`.
+Call the ring's `Invalidate()` after changing these fields on an idle window.
+
+The determinate track is drawn
 whatever `value` is, nought included: an empty track is what a ring at the start of its value
 looks like, and the alternative is a control that has gone missing.
 

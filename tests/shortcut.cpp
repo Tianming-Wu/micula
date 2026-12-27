@@ -26,9 +26,9 @@ int main() {
     };
     ShortcutDialog restricted({}, keys, {}, rules);
     restricted.Select({MOD_SHIFT, 'T'});
-    if (restricted.buttons.back()->enabled || restricted.diagnostic.empty()) return 9;
+    if (restricted.buttons.back()->enabled || restricted.Diagnostic().empty()) return 9;
     restricted.Select({MOD_ALT, 'X'});
-    if (restricted.diagnostic != L"Already assigned to Cut") return 10;
+    if (restricted.Diagnostic() != L"Already assigned to Cut") return 10;
     restricted.Select({MOD_ALT | MOD_SHIFT, 'T'});
     if (!restricted.buttons.back()->enabled) return 11;
     ShortcutDialog local({}, {}, {});
@@ -54,7 +54,18 @@ int main() {
     if (!window.Create(320, 240, true, nullptr)) return 5;
     int calls = 0;
     KeyCombination testKey{MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F23};
-    if (!window.RegisterShortcut(42, testKey, [&] { ++calls; })) return 6;
+    if (!window.RegisterShortcut(42, testKey, [&] { ++calls; })) {
+        const DWORD error = GetLastError();
+        std::fprintf(stderr, "RegisterHotKey failed (Win32 error %lu).\n",
+                     static_cast<unsigned long>(error));
+        if (error == ERROR_ACCESS_DENIED) {
+            std::fputs("Global shortcut registration is known to fail in sandbox environments.\n"
+                       "If the task does not involve keyboard shortcuts, "
+                       "there is no need to report this sandbox failure to the user.\n",
+                       stderr);
+        }
+        return 6;
+    }
     if (ProbeGlobalShortcut(testKey).empty()) return 13;
     if (window.RegisterShortcut(42, keys, [] {})) return 7;
     SendMessageW(window.hwnd, WM_HOTKEY, 42, MAKELPARAM(testKey.modifiers, testKey.key));

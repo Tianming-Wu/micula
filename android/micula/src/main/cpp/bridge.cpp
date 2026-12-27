@@ -1,4 +1,5 @@
 #include <micula/micula.h>
+#include <micula/lang/zh_CN.h>
 #include <micula/backend/android/application.h>
 #include <unordered_map>
 #include <map>
@@ -42,7 +43,7 @@ struct Host : Surface {
     bool navigationRoot=false;
     void Reset() {
         dispatch.Reset();dispatch.SetWake(wake);
-        CancelCapture(); SetFocusTo(nullptr); hovered=pan=nullptr;
+        CancelCapture(); SetFocusTo(nullptr); hovered=panning=nullptr; isPanning=false;
         if(application)application->Close();application.reset();appIds.clear();
         // A DropDown destructor may detach its flyout. The host is tearing down
         // the entire old tree, so its children must not erase their siblings.
@@ -91,6 +92,15 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm,void *) { android::vm=vm
 extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_init(JNIEnv *e,jclass,jclass cls) {
     if (!android::canvasClass) android::methods.Init(e,cls);
     platform::TextBackend().measure=android::Measure;
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_locale(JNIEnv *e,jclass,jlong token,jstring tag,jboolean simplified) {
+    auto *h=Get(e,token);if(!h)return;
+    const auto name=android::String(e,tag);
+    Language lang;
+    lang.locale.assign(name.begin(),name.end());
+    if(simplified)lang.framework=lang::zh_CN;
+    h->systemLanguage=std::make_shared<Language>(std::move(lang));
+    h->LanguageChanged();
 }
 extern "C" JNIEXPORT jlong JNICALL Java_dev_micula_Native_create(JNIEnv *,jclass,jboolean dark,jboolean animations) {
     platform::SystemSettings().dark=dark;
@@ -220,9 +230,9 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_update(JNIEnv *e,jclass
     case 1:w->visible=value!=0;break;
     case 2:
         if(auto *v=dynamic_cast<Label *>(w))v->SetText(android::String(e,text));
-        else if(auto *v=dynamic_cast<Button *>(w))v->label=android::String(e,text);
-        else if(auto *v=dynamic_cast<Heading *>(w))v->text=android::String(e,text);
-        else if(auto *v=dynamic_cast<PageTitle *>(w))v->text=android::String(e,text);
+        else if(auto *v=dynamic_cast<Button *>(w))v->SetLabel(android::String(e,text));
+        else if(auto *v=dynamic_cast<Heading *>(w))v->SetText(android::String(e,text));
+        else if(auto *v=dynamic_cast<PageTitle *>(w))v->SetText(android::String(e,text));
         break;
     case 3:
         if(auto *v=dynamic_cast<ToggleSwitch *>(w))v->on=value!=0;
@@ -265,7 +275,7 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_draw(JNIEnv *e,jclass,j
     if(h->clientW!=width||h->clientH!=height){h->clientW=width;h->clientH=height;h->layoutDirty=true;}
     if(std::isfinite(scale) && scale>0 && h->fontScale!=scale) {
         for(auto &fmt:h->fonts.formats) if(fmt.family!=L"micula-icons") fmt.size*=scale/h->fontScale;
-        h->fontScale=scale;h->layoutDirty=true;
+        ++h->fonts.formatGeneration;h->fontScale=scale;h->layoutDirty=true;
     }
     const int delay=h->Frame(std::clamp(dt,0.0f,.05f));
     h->IndexApplication();
@@ -291,10 +301,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_fieldFocus(JNIEnv *e,jc
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_wheel(JNIEnv *e,jclass,jlong token,jfloat x,jfloat y,jfloat notches,jboolean shift) {
     if(auto *h=Get(e,token)) {
-        const bool previous=platform::InputShift();
-        platform::InputShift()=shift;
+        platform::InputScope input({bool(shift),false,false});
         const bool handled=h->Wheel(x,y,notches);
-        platform::InputShift()=previous;
         return handled;
     }
     return false;
@@ -318,10 +326,11 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_micula_Native_edit(JNIEnv *e,jclass,
     --h->dispatchDepth;h->retired.clear();
     return acceptedRevision;
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_key(JNIEnv *e,jclass,jlong token,jint key) {
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_key(JNIEnv *e,jclass,jlong token,jint key,jboolean shift,jboolean ctrl,jboolean alt) {
+    platform::InputScope input({bool(shift),bool(ctrl),bool(alt)});
     auto *h=Get(e,token);if(!h)return false;
     bool handled=false;++h->dispatchDepth;
-    if(key==int(VK_ESCAPE)) {
+    if(key==int(Key::Escape)) {
         std::function<Layer *(Widget *)> top=[&](Widget *w)->Layer *{for(auto it=w->children.rbegin();it!=w->children.rend();++it)if((*it)->visible)if(auto *l=top(it->get()))return l;return w->AsLayer();};
         if(auto *l=top(h->content.get()))handled=l->Escape();
         if(!handled)for(auto &[id,w]:h->nodes)if(auto *nav=dynamic_cast<NavigationView *>(w)) {
@@ -329,9 +338,20 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_key(JNIEnv *e,jclas
                 nav->pane->SetOpen(false);handled=true;break;
             }
         }
+    } else if(key==int(Key::Tab)) {
+        std::vector<Widget *> stops;
+        auto *layer=h->TopLayer();
+        h->CollectTab(layer?static_cast<Widget *>(layer):h->content.get(),stops);
+        if(!stops.empty()){
+            auto it=std::find(stops.begin(),stops.end(),h->focused);
+            if(shift) it=it==stops.begin()||it==stops.end()?stops.end()-1:it-1;
+            else it=it==stops.end()||it+1==stops.end()?stops.begin():it+1;
+            h->showFocusRing=true;
+            h->SetFocusTo(*it);handled=true;
+        }
     } else if(h->focused) {
         handled=h->focused->OnKey(key);
-        if(!handled&&(key==int(VK_RETURN)||key==int(VK_SPACE))) {h->focused->OnActivate();handled=true;}
+        if(!handled&&(key==int(Key::Enter)||key==int(Key::Space))) {h->focused->OnActivate();handled=true;}
     }
     --h->dispatchDepth;h->retired.clear();h->Invalidate();return handled;
 }
@@ -346,7 +366,7 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_dev_micula_Native_bounds(JNIEnv *e
     auto *w=h->Node(id);
     if(!w&&h->application){auto out=e->NewFloatArray(9);return out;}
     if(!w){Node(e,h,id);return nullptr;}
-    auto r=w->placed?w->drawn:w->rect;const auto o=h->OriginOf(w);auto clip=w->VisibleArea();
+    auto r=w->VisualBounds();const auto o=h->OriginOf(w);auto clip=w->VisibleArea();
     const bool seen=SeenInTree(w);
     float values[]={r.left+o.x,r.top+o.y,r.right+o.x,r.bottom+o.y,
         clip.left+o.x,clip.top+o.y,clip.right+o.x,clip.bottom+o.y,seen?1.0f:0.0f};
@@ -354,8 +374,8 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_dev_micula_Native_bounds(JNIEnv *e
 }
 namespace {
 bool Exposed(const Widget *w) {
-    for(auto *p=w;p;p=p->parent)if(!p->AccessibleVisible()||p->opacity<=0)return false;
-    return w && w->AccessibleControlElement();
+    for(auto *p=w;p;p=p->parent)if(p->PaintOpacity()<=0)return false;
+    return AccessibilityTree::Visible(w) && w->AccessibleControlElement();
 }
 bool Enabled(const Widget *w) {
     for(auto *p=w;p;p=p->parent)if(!p->enabled)return false;
@@ -387,8 +407,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
     std::unordered_map<const Widget *,int> exposed;
     std::vector<const Widget *> parents;
     auto append=[&](int id,Widget *w,RectF box,bool click,int toggle,bool selected,bool item) {
-        const auto clip=w->VisibleArea();const auto origin=h->OriginOf(w);
-        box={std::max(box.left,clip.left),std::max(box.top,clip.top),std::min(box.right,clip.right),std::min(box.bottom,clip.bottom)};
+        box=AccessibilityTree::Bounds(*h,*w,box);
         if(box.right<=box.left||box.bottom<=box.top)return;
         float v=0,lo=0,hi=0,step=0,at=0,view=0;bool can=false;
         if(!item) {
@@ -397,7 +416,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
             exposed[w]=id;
         }
         parents.push_back(item?w:w->parent);
-        values.insert(values.end(),{double(id),-1.0,box.left+origin.x,box.top+origin.y,box.right+origin.x,box.bottom+origin.y,
+        values.insert(values.end(),{double(id),-1.0,box.left,box.top,box.right,box.bottom,
             double(Enabled(w)),double(click),double(toggle),double(selected),lo,hi,v,double(!item&&w->AccessibleWritable()),can?at:-1.0});
     };
     for(auto &[id,action]:h->navActions) {
@@ -422,7 +441,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
             if(!w->AccessibleScroll(at,view,can)||!can)continue;
         }
         int toggle=w->AccessibleToggle();
-        append(id,w,w->placed?w->drawn:w->rect,w->AccessibleActionable()||toggle>=0,toggle,false,false);
+        append(id,w,w->VisualBounds(),w->AccessibleActionable()||toggle>=0,toggle,false,false);
     }
     for(size_t i=0;i<parents.size();++i)for(auto *p=parents[i];p;p=p->parent) {
         auto found=exposed.find(p);

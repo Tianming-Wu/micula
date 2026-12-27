@@ -3,6 +3,7 @@ package dev.micula;
 final class Native {
     static { System.loadLibrary("micula_android"); }
     static native void init(Class<?> backend);
+    static native void locale(long surface, String tag, boolean simplified);
     static native long create(boolean dark, boolean animations);
     static native void bind(long surface, MiculaView view);
     static native void mount(long surface, String name, String[] environment);
@@ -17,7 +18,7 @@ final class Native {
     static native void hover(long surface, boolean active, float x, float y);
     static native void fieldFocus(long surface,int node,boolean focused);
     static native boolean wheel(long surface, float x, float y, float notches, boolean shift);
-    static native boolean key(long surface, int key);
+    static native boolean key(long surface, int key, boolean shift, boolean ctrl, boolean alt);
     static native double[] events(long surface);
     static native float[] bounds(long surface, int node);
     static native double[] semantics(long surface);

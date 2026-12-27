@@ -135,7 +135,7 @@ void GeneralPage(ScrollView *sheet) {
         // The field is the state's to write and not the other way round, which is why the picker's
         // answer goes through it rather than around it.
         path->SetText(picked);
-    }))->tips = L"Pick the folder with the shell's own dialog";
+    }))->SetTips(L"Pick the folder with the shell's own dialog");
     where->Set(line);
 
     sheet->Add(new Heading(L"Appearance"));
@@ -153,9 +153,8 @@ void GeneralPage(ScrollView *sheet) {
     auto *actions = new View();
     actions->SetLayout(new RowLayout());
     actions->Add(new Button(L"Clean up now", ButtonStyle::Accent, [] {}))
-        ->tips = L"Move everything the rules above match, and say so afterwards";
-    actions->Add(new Button(L"View log", ButtonStyle::Standard, [] {}))->tips =
-        L"What the last cleanup did, file by file";
+        ->SetTips(L"Move everything the rules above match, and say so afterwards");
+    actions->Add(new Button(L"View log", ButtonStyle::Standard, [] {}))->SetTips(L"What the last cleanup did, file by file");
     sheet->Add(actions);
 }
 
@@ -218,7 +217,7 @@ NavigationView *BuildTree(Widget *root) {
         nav->AddPage(kNav[2], new ScrollView()),
         nav->AddPage(kNav[3], new ScrollView()),
     };
-    for (int i = 0; i < 4; i++) sheets[i]->Add(new PageTitle(kNav[i].label));
+    for (int i = 0; i < 4; i++) sheets[i]->Add(new PageTitle(kNav[i].label.Source()));
 
     GeneralPage(sheets[0]);
     SchedulePage(sheets[1]);

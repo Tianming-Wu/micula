@@ -1,0 +1,5 @@
+{ "demo.title", L"Language and shortcuts" },
+{ "demo.hint", L"Switch languages without losing your draft." },
+{ "demo.length", L"Draft length: {0}" },
+{ "demo.shortcut", L"Keyboard shortcut" },
+{ "demo.placeholder", L"Type a draft here" },

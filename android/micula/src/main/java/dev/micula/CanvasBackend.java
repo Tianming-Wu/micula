@@ -2,6 +2,8 @@ package dev.micula;
 
 import android.graphics.*;
 import android.text.Layout;
+import android.text.SpannableString;
+import android.text.style.*;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import java.util.LinkedHashMap;
@@ -53,12 +55,79 @@ final class CanvasBackend {
     void boundedOpacity(float l,float t,float r,float b,float alpha) {
         canvas.saveLayerAlpha(l,t,r,b,Math.round(Math.max(0,Math.min(1,alpha))*255));
     }
-    static StaticLayout paragraph(String s,float size,int weight,boolean italic,String family,String file,float width) {
-        return layout(s,font(new TextPaint(),size,weight,italic,family,file),width,false);
+    static SpannableString styled(String text) { return new SpannableString(text); }
+
+    static void applyRun(SpannableString s,int start,int end,int flags,int color,
+                         float size,int weight,boolean italic,String family,String file) {
+        int span=SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE;
+        if (family!=null) {
+            Typeface face=typeface(family,file,weight,italic);
+            s.setSpan(new MetricAffectingSpan() {
+                public void updateMeasureState(TextPaint paint) {
+                    paint.setTypeface(face);
+                    if(size>0) paint.setTextSize(size);
+                }
+                public void updateDrawState(TextPaint paint) { updateMeasureState(paint); }
+            },start,end,span);
+        }
+        if((flags&3)!=0)s.setSpan(new StyleSpan(flags&3),start,end,span);
+        if((flags&4)!=0)s.setSpan(new UnderlineSpan(),start,end,span);
+        if((flags&8)!=0)s.setSpan(new StrikethroughSpan(),start,end,span);
+        if((flags&16)!=0)s.setSpan(new ForegroundColorSpan(color),start,end,span);
     }
-    static float[] extent(StaticLayout layout) {
+    static int[] lines(StaticLayout l) {
+        int[] out=new int[l.getLineCount()*5];
+        for(int i=0;i<l.getLineCount();i++){
+            int a=l.getLineStart(i),b=l.getLineEnd(i),k=i*5;
+            out[k]=a; out[k+1]=b-a;
+            if(b>a && l.getText().charAt(b-1)=='\n')
+                out[k+2]=b>a+1 && l.getText().charAt(b-2)=='\r'?2:1;
+            out[k+3]=l.getLineBottom(i)-l.getLineTop(i);
+            out[k+4]=l.getLineBaseline(i)-l.getLineTop(i);
+        }
+        return out;
+    }
+    static float[] caret(StaticLayout l,int offset,boolean trailing) {
+        if(offset>l.getText().length())return null;
+        if(trailing) offset=android.text.TextUtils.getOffsetAfter(l.getText(),offset);
+        return new float[]{l.getPrimaryHorizontal(offset),l.getLineTop(l.getLineForOffset(offset))};
+    }
+    static float[] boxes(StaticLayout l,int start,int end) {
+        end=Math.min(end,l.getText().length());
+        if(start>=end)return null;
+        int first=l.getLineForOffset(start),last=l.getLineForOffset(end-1);
+        float[] out=new float[(last-first+1)*4];
+        Path path=new Path();
+        RectF bounds=new RectF();
+        for(int i=first;i<=last;i++){
+            l.getSelectionPath(Math.max(start,l.getLineStart(i)),Math.min(end,l.getLineEnd(i)),path);
+            path.computeBounds(bounds,true);
+            int k=(i-first)*4;
+            out[k]=bounds.left; out[k+1]=l.getLineTop(i);
+            out[k+2]=bounds.right; out[k+3]=l.getLineBottom(i);
+        }
+        return out;
+    }
+    static StaticLayout paragraph(CharSequence s,float size,int weight,boolean italic,String family,String file,float width,
+                                  float height,int align,boolean wrap,boolean ellipsis,float lineHeight) {
+        TextPaint p=font(new TextPaint(),size,weight,italic,family,file);
+        int w=Math.max(1,(int)Math.ceil(width));
+        if(!wrap && !ellipsis) w=Math.max(w,(int)Math.ceil(Layout.getDesiredWidth(s,p)));
+        StaticLayout.Builder b=StaticLayout.Builder.obtain(s,0,s.length(),p,w)
+            .setAlignment(align==1?Layout.Alignment.ALIGN_CENTER:
+                          align==2?Layout.Alignment.ALIGN_OPPOSITE:Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(false);
+        if (!wrap && ellipsis) b.setMaxLines(1);
+        if (ellipsis) {
+            if(wrap) b.setMaxLines(Math.max(1,(int)(height/(lineHeight>0?size*lineHeight:p.getFontSpacing()))));
+            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        }
+        if(lineHeight>0) b.setLineSpacing(size*lineHeight-p.getFontSpacing(),1);
+        return b.build();
+    }
+    static float[] extent(StaticLayout layout,boolean trailing) {
         float width=0;
-        for(int i=0;i<layout.getLineCount();++i) width=Math.max(width,layout.getLineMax(i));
+        for(int i=0;i<layout.getLineCount();++i) width=Math.max(width,trailing?layout.getLineWidth(i):layout.getLineMax(i));
         return new float[]{width,layout.getHeight()};
     }
     static int[] hit(StaticLayout layout,float x,float y) {
@@ -86,6 +155,7 @@ final class CanvasBackend {
         path.offset(x,y);
         canvas.drawPath(path,ink(color,0));
     }
+    boolean intersects(float l,float t,float r,float b) { return !canvas.quickReject(l,t,r,b,Canvas.EdgeType.AA); }
     int save() { return canvas.save(); }
     void restore(int state) { canvas.restoreToCount(state); }
     void origin(float x, float y) { canvas.setMatrix(base); canvas.translate(x, y); }

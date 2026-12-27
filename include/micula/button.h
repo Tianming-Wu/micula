@@ -21,8 +21,27 @@ enum class ButtonStyle {
     Link,       // accent-coloured text, no box at all
 };
 
+namespace detail {
+inline constexpr float kButtonIconGap = 6.0f;
+
+// Centre the pair in the actual button, even when a stack stretches it past its preferred size.
+inline RectF ButtonIconBox(RectF box, float iconWidth, float labelWidth) {
+    const float groupWidth = iconWidth + kButtonIconGap + labelWidth;
+    const float left = box.left + (std::max)(0.0f, (Width(box) - groupWidth) * 0.5f);
+    return {left, box.top, (std::min)(left + iconWidth, box.right), box.bottom};
+}
+} // namespace detail
+
 struct Button : Widget {
-    std::wstring label;
+private:
+    detail::ControlText label_;
+public:
+    const std::wstring &GetLabel() const { return label_.Get(LanguageContext()); }
+    void SetLabel(micula::Text value) {
+        label_.Set(std::move(value));
+        InvalidateLayout();
+        Invalidate();
+    }
     Icon         glyph;              // optional, drawn left
     // Left-aligned rather than centred. For a navigation list, where the labels are
     // different lengths and centring each one in its own row makes the column look
@@ -31,8 +50,8 @@ struct Button : Widget {
     ButtonStyle  style = ButtonStyle::Standard;
     std::function<void()> onClick;
 
-    Button(std::wstring text, ButtonStyle s, std::function<void()> f)
-        : label(std::move(text)), style(s), onClick(std::move(f)) {}
+    Button(micula::Text text, ButtonStyle s, std::function<void()> f)
+        : label_(std::move(text)), style(s), onClick(std::move(f)) {}
 
     bool Focusable() const override { return true; }
     bool HandCursor() const override { return style == ButtonStyle::Link; }
@@ -56,7 +75,7 @@ struct Button : Widget {
     // gives it one by setting `accessibleName` -- Widget::AccessibleLabel already prefers that to
     // this. A second `accessibleName` field here would have shadowed the base one, and a name set
     // through a Widget* (or read through AccessibleLabel) would have gone missing.
-    const wchar_t *AccessibleName() const override { return label.empty() ? nullptr : label.c_str(); }
+    const wchar_t *AccessibleName() const override { return GetLabel().empty() ? nullptr : GetLabel().c_str(); }
     AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
 
@@ -115,14 +134,19 @@ struct Button : Widget {
             // whatever the button is filled with. One stroke in a single colour
             // disappears against the accent button, which is the button people tab
             // to first.
-            const RectF o = { rect.left - 2, rect.top - 2, rect.right + 2, rect.bottom + 2 };
-            p.StrokeRound(o, metric::kRadiusControl + 2, c.textPrimary, 2.0f);
-            p.StrokeRound(rect, metric::kRadiusControl, c.windowBg, 1.0f);
+            const RectF outer = FocusRingBox(rect);
+            const float radius = metric::kRadiusControl + rect.left - outer.left;
+            p.StrokeRound(outer, radius, c.textPrimary, 2.0f);
+            if (Width(outer) > 4.0f && Height(outer) > 4.0f) {
+                const RectF inner = { outer.left + 2, outer.top + 2,
+                                      outer.right - 2, outer.bottom - 2 };
+                p.StrokeRound(inner, radius - 2, c.windowBg, 1.0f);
+            }
         }
 
         RectF text = box;
         if (!glyph.empty()) {
-            if (label.empty()) {
+            if (GetLabel().empty()) {
                 // An icon with nothing beside it is centred, the way a label with no icon is and
                 // for the same reason: what has to land in the middle is the shape, not the box it
                 // is drawn in. Measured rather than counted, because the two are not the same
@@ -130,22 +154,23 @@ struct Button : Widget {
                 const float gw = glyph.Width(*p.font, p.font->icon);
                 const float gl = box.left + (Width(box) - gw) * 0.5f;
                 glyph.Paint(p, { gl, box.top, gl + gw, box.bottom }, fg, p.font->icon);
-            } else {
-                const RectF g = { box.left + 12, box.top, box.left + 32, box.bottom };
-                glyph.Paint(p, g, fg, p.font->icon);
+            } else if (leftAlign) {
+                glyph.Paint(p, {box.left + 12, box.top, box.left + 32, box.bottom}, fg, p.font->icon);
                 text.left += 32;
+            } else {
+                const auto g = detail::ButtonIconBox(box, glyph.Width(*p.font, p.font->icon),
+                                                     p.MeasureWidth(GetLabel(), p.font->body));
+                glyph.Paint(p, g, fg, p.font->icon);
+                text.left = g.right + detail::kButtonIconGap;
+                if (text.left >= text.right) return;
             }
-        }
-        // Centred by measuring, not by a centring text format: the glyph above eats
-        // into the box asymmetrically, and a format-centred label would sit off to
-        // the right of the space that is actually left for it.
-        if (leftAlign) {
-            text.left += glyph.empty() ? 12.0f : 0.0f;
+        } else if (leftAlign) {
+            text.left += 12.0f;
         } else {
-            const float w = p.MeasureWidth(label, p.font->body);
+            const float w = p.MeasureWidth(GetLabel(), p.font->body);
             text.left += (std::max)(0.0f, (Width(text) - w) / 2);
         }
-        p.Text(label, text, p.font->body, fg);
+        p.Text(GetLabel(), text, p.font->body, fg);
     }
 
     // **An icon-only button is a square**, and that is what `controlH` is here for: a button's height is
@@ -155,10 +180,26 @@ struct Button : Widget {
     // pill. The default is the height a page has unless it says otherwise -- what the dialog's own
     // arithmetic measures with, where there is no page to ask.
     float PreferredWidth(const Fonts *f, float controlH = metric::kControlH) const {
-        if (label.empty() && !glyph.empty()) return controlH;
-        return (std::max)(metric::kButtonMinW,
-                          f->Measure(f->body, label) + 24.0f + (glyph.empty() ? 0.0f : 32.0f));
+        if (GetLabel().empty() && !glyph.empty()) return controlH;
+        const float prefix = glyph.empty() ? 0.0f : leftAlign ? 32.0f
+            : glyph.Width(*f, f->icon) + detail::kButtonIconGap;
+        return (std::max)(metric::kButtonMinW, f->Measure(f->body, GetLabel()) + 24.0f + prefix);
     }
 };
 
+#ifdef _WIN32
+inline Button *Window::SetBackButton(std::function<void()> back) {
+    if (!back) {
+        SetCaptionLeading(nullptr);
+        return nullptr;
+    }
+    auto *button = new Button(L"", ButtonStyle::Subtle, std::move(back));
+    button->glyph = Glyph(L"\uE72B");
+    button->SetAccessibleName(L"Back");
+    button->SetTips(L"Back");
+    SetCaptionLeading(button);
+    return button;
+}
+
+#endif
 }  // namespace micula

@@ -9,9 +9,8 @@
 //     the pointer under it is the flyout's and the wheel offered to the flyout's subtree is never
 //     offered to the page's. Nothing had to be taught either one -- a layer that covers the page is a
 //     layer the page is not reached through.
-//   - **It light-dismisses**: a click that misses the panel, or the window losing activation, closes
-//     it. That is what `Layer` is for, and it needs the covering: the click that misses the panel has
-//     to land on the layer for the layer to hear about it.
+//   - **It light-dismisses**: a click that misses the panel closes it. It also closes when the window
+//     loses activation by default. Set `dismissOnDeactivate` to false to keep it open across switches.
 //   - **It is anchored**: the panel is placed under the control that opened it, or over it when the
 //     room below is not enough, and it points at that control with an edge that touches it.
 //
@@ -66,6 +65,7 @@ struct Flyout : Layer {
     // Windows 11's combo box does, and what makes a choice read as a swap rather than as a menu. Both
     // are y values, and the room has the last word either way.
     bool  linedUp = false;
+    float topInset = 0.0f;
     float panelLine = 0.0f;
     float anchorLine = 0.0f;
     // Where the **marker** goes, which is the panel's line until the list inside the panel is scrolled.
@@ -258,7 +258,8 @@ inline void FlyoutLayout::Arrange(const Room &room, const RectF &box) {
     const RectF above = f->RoomAbove(box);
     const float fitBelow = (std::max)(0.0f, Height(below) - 2.0f * gap);
     const float fitAbove = (std::max)(0.0f, Height(above) - 2.0f * gap);
-    const float fitAll = (std::max)(0.0f, Height(box) - 2.0f * gap);
+    const float usableTop = (std::min)(box.bottom, box.top + f->topInset + gap);
+    const float fitAll = (std::max)(0.0f, box.bottom - gap - usableTop);
 
     // **Measured in the room the panel will really be given.** One side of the anchor for a panel that
     // hangs off it, and the whole page for one that is lined up with it -- a combo box's list reaches
@@ -282,7 +283,7 @@ inline void FlyoutLayout::Arrange(const Room &room, const RectF &box) {
     if (f->linedUp && f->rowsAbove >= 0.0f) {
         // **Rows above and below, and the alignment under them**: the panel is as tall as the rows it was
         // told to show, with a stable slot on the anchor line -- see `Flyout::rowsAbove`.
-        height = 2.0f * f->rowPad + f->rowH * (f->rowsAbove + 1.0f + f->rowsBelow);
+        height = (std::min)(fitAll, 2.0f * f->rowPad + f->rowH * (f->rowsAbove + 1.0f + f->rowsBelow));
     } else if (f->rowH > 0.0f && height > 2.0f * f->rowPad) {
         const float rows = std::floor((height - 2.0f * f->rowPad) / f->rowH);
         height = 2.0f * f->rowPad + f->rowH * (std::max)(1.0f, rows);
@@ -295,8 +296,8 @@ inline void FlyoutLayout::Arrange(const Room &room, const RectF &box) {
 
     float top;
     if (f->linedUp) {
-        const float most = (std::max)(box.top + gap, box.bottom - gap - height);
-        top = std::clamp(f->anchorLine - f->panelLine, box.top + gap, most);
+        const float most = (std::max)(usableTop, box.bottom - gap - height);
+        top = std::clamp(f->anchorLine - f->panelLine, usableTop, most);
     } else {
         top = up ? f->anchor.top - gap - height : f->anchor.bottom + gap;
     }

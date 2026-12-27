@@ -237,7 +237,7 @@ void Check(Fonts &fonts) {
     Require(!w.UiaFind(uid), "closing content leaves UIA immediately");
     Settle(w);
     Require(!w.expander->items->visible, "closed body stops painting and ticking");
-    w.expander->header->OnKey(VK_RIGHT);
+    w.expander->header->OnKey(Key::Right);
     ArrangeSubtree(w.content.get(), fonts);
     Settle(w);
     Require(w.field->uid == uid && w.field->text == L"retained draft", "collapse preserves object and edit");

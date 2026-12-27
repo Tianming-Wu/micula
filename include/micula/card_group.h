@@ -334,7 +334,9 @@ struct CardExpander;
 
 struct CardExpanderHeader : Card {
     CardExpander *owner;
-    CardExpanderHeader(CardExpander *group, std::wstring title, std::wstring detail)
+    // Extra DIPs to the left for a trailing action. Reserve its space in the header layout.
+    float chevronInset{};
+    CardExpanderHeader(CardExpander *group, micula::Text title, micula::Text detail)
         : Card(std::move(title), std::move(detail)), owner(group) { trailingSpace = 32.0f; }
 
     bool Focusable() const override { return true; }
@@ -366,7 +368,7 @@ struct CardExpander : View {
     CardExpanderItems *items;
     std::function<void(bool)> onExpanded;
 
-    explicit CardExpander(std::wstring title, std::wstring detail = {}, bool expanded = false)
+    explicit CardExpander(micula::Text title, micula::Text detail = {}, bool expanded = false)
         : open_(expanded) {
         SetLayout(new CardExpanderLayout());
         header = Widget::Add(new CardExpanderHeader(this, std::move(title), std::move(detail)));
@@ -465,8 +467,8 @@ inline void CardExpanderLayout::Arrange(const Room &room, const RectF &box) {
 
 inline void CardExpanderHeader::OnClick() { if (enabled) owner->SetExpanded(!owner->Expanded()); }
 inline bool CardExpanderHeader::OnKey(KeyCode key) {
-    if (!enabled || (key != VK_LEFT && key != VK_RIGHT)) return false;
-    owner->SetExpanded(key == VK_RIGHT);
+    if (!enabled || (key != Key::Left && key != Key::Right)) return false;
+    owner->SetExpanded(key == Key::Right);
     return true;
 }
 inline int CardExpanderHeader::AccessibleExpanded() const { return owner->Expanded() ? 1 : 0; }
@@ -479,7 +481,7 @@ inline void CardExpanderHeader::Paint(const Painter &p) {
     const float radius = owner->items->GroupLayout().radius;
     const float amount = Height(owner->items->rect) > 0.0f
         ? std::clamp(owner->Reveal() / (Height(owner->items->rect) + owner->BodyGap()), 0.0f, 1.0f) : 0.0f;
-    const float x = rect.right - layout->spec.cardPad - 12.0f;
+    const float x = rect.right - layout->spec.cardPad - 12.0f - chevronInset;
     const float y = (rect.top + rect.bottom) * 0.5f;
     const auto before = p.Save();
     p.Rotate(180.0f * amount, x, y);

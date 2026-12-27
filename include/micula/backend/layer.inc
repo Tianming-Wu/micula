@@ -1,7 +1,9 @@
 struct Layer : Widget {
     bool modal = true;
     bool lightDismiss = false;
+    std::optional<bool> dismissOnDeactivate;
     bool smoke = false;
+    // Keep picker focus by default. Form layers can commit an edit on blank presses.
     bool blurOnBlankPress = false;
     // Esc closes it: the window offers Esc to the top layer before the page's cancel. A layer that
     // must not be closed this way -- a dialog with a job still running -- says so.
@@ -58,10 +60,17 @@ struct Layer : Widget {
         if (!Inside(Body(), x, y)) Close();
     }
 
-    // The click missed what the layer put on screen, or the window was deactivated: for a layer
-    // that light-dismisses, that is a dismissal.
+    // A dismissal request outside the layer follows its light-dismiss policy.
     void Dismiss() override {
         if (lightDismiss && onDismiss) Close();
+    }
+
+    void OnWindowDeactivated() override {
+        if (!dismissOnDeactivate.has_value()) {
+            Dismiss();
+        } else if (*dismissOnDeactivate && onDismiss) {
+            Close();
+        }
     }
 
     void Paint(const Painter &p) override {
@@ -76,12 +85,12 @@ struct Layer : Widget {
     // What Tab walks while this is open, in order. Empty leaves the page's own order alone, which
     // is right for a layer that is only a picture.
     virtual std::vector<Widget *> FocusRing() { return {}; }
-    // Enter, when nothing in the layer holds the focus. The page's `OnDefaultAction()` is what is
-    // left after this.
-    virtual Widget *DefaultButton() { return nullptr; }
 #ifdef _WIN32
     virtual bool ShortcutInput(UINT, WPARAM, LPARAM) { return false; }
 #endif
+    // Enter, when nothing in the layer holds the focus. The page's `OnDefaultAction()` is what is
+    // left after this.
+    virtual Widget *DefaultButton() { return nullptr; }
 
     // Esc, offered by the window to the top layer first. True means it was taken.
     bool Escape() {

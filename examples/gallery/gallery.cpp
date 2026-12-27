@@ -27,6 +27,7 @@
 
 #include <micula/micula.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <fcntl.h>
@@ -36,6 +37,98 @@
 using namespace micula;
 
 namespace {
+
+constexpr wchar_t kCapacityPrefix[] = L"≤";
+
+float SliderReadoutWidth(const Fonts &fonts) {
+    return fonts.Measure(fonts.body, L"≤888 GB") + 8.0f;
+}
+
+struct VolumeReadout : Label {
+    explicit VolumeReadout(float volume) : Label(Text(volume)) {
+        secondary = true;
+        align = TextAlign::Right;
+    }
+
+    static std::wstring Text(float volume) {
+        return std::to_wstring(static_cast<int>(volume * 100.0f + 0.5f)) + L"%";
+    }
+
+    micula::Want Measure(const Room &room) const override {
+        auto want = Label::Measure(room);
+        want.w = Axis::Fixed(SliderReadoutWidth(*room.fonts));
+        return want;
+    }
+};
+
+struct CapacityReadout : TextBox {
+    CapacityReadout() {
+        SetPlainText(true);
+        SetAccessibleName(L"缓存上限（GB）");
+        maxLength = 3;
+        filter = IsDigit;
+    }
+
+    static bool IsDigit(wchar_t ch) { return ch >= L'0' && ch <= L'9'; }
+
+    micula::Want Measure(const Room &room) const override {
+        auto want = TextBox::Measure(room);
+        const auto &fonts = *room.fonts;
+        want.w = Axis::Fixed(SliderReadoutWidth(fonts) - fonts.Measure(fonts.body, kCapacityPrefix));
+        return want;
+    }
+
+    bool Covers(float x, float y) const override {
+        // This field follows the prefix inside its own row. Clicks on either
+        // affix belong to the same field and hit the nearest end of the text.
+        auto bounds = rect;
+        bounds.left = 0.0f;
+        return Inside(bounds, x, y);
+    }
+
+    void Paint(const Painter &p) override {
+        TextBox::Paint(p);
+        auto unit = rect;
+        unit.left += p.font->Measure(TextFont(*p.font), text) + 4.0f;
+        if (unit.left < unit.right)
+            p.Text(L"GB", unit, TextFont(*p.font), p.pal->textSecondary);
+    }
+
+    bool OnKey(KeyCode key) override {
+        if (!enabled) return false;
+        if (key == Key::Escape) {
+            SetTextRaw(atFocus);
+            return true;
+        }
+        if (key == 'V' && KeyDown(Key::Control)) {
+            if (readOnly) return true;
+            PasteCapacity(ClipboardText(surface() ? surface()->hwnd : nullptr));
+            return true;
+        }
+        return TextBox::OnKey(key);
+    }
+
+    void PasteCapacity(std::wstring pasted) {
+        const auto trimEnd = [&] {
+            const auto last = pasted.find_last_not_of(L" \t\r\n");
+            pasted.erase(last == std::wstring::npos ? 0 : last + 1);
+        };
+        trimEnd();
+        pasted.erase(0, pasted.find_first_not_of(L" \t\r\n"));
+        if (pasted.size() >= 2 && pasted.compare(pasted.size() - 2, 2, L"GB") == 0) {
+            pasted.resize(pasted.size() - 2);
+            trimEnd();
+        }
+        if (pasted.empty() || !std::all_of(pasted.begin(), pasted.end(), IsDigit) ||
+            Base() + pasted.size() > maxLength)
+            return;
+        DeleteSelection();
+        text.insert(caret, pasted);
+        caret = anchor = caret + pasted.size();
+        Changed();
+        ScrollToCaret();
+    }
+};
 
 // The page: its state, and the tree built out of it.
 //
@@ -87,7 +180,7 @@ struct Page {
         named->icon = glyph::kCellPhone;
         auto *field = named->Set(new TextBox());
         field->text = device;
-        field->placeholder = L"Pixel";
+        field->SetPlaceholder(L"Pixel");
         field->onChange = [this](const std::wstring &s) { device = s; };
 
         auto *lang = page->Add(new Card(L"语言", L"只影响这一页显示的措辞，不影响输出文件。"));
@@ -100,14 +193,40 @@ struct Page {
         notified->icon = glyph::kInfo;
         notified->Set(new CheckBox(L"", notify, [this](bool v) { notify = v; }));
 
-        // A card whose control takes the width the text did not: the slider asked to fill, and the
-        // card gives it what is left. None of that arithmetic is in the page.
         auto *gain = page->Add(new Card(L"音量", L"只改这台电脑回放时的增益，不会改动设备自己的音量。"));
         gain->icon = glyph::kVolume;
-        gain->Set(new Slider(this->volume, 0.0f, 1.0f, 0.05f, [this](float v) { this->volume = v; }))
-            ->tips = L"Drag it, or use the arrow keys once it has the focus";
-        gain->value = [this] {
-            return std::to_wstring((int)(this->volume * 100.0f + 0.5f)) + L"%";
+        auto *gainRow = gain->Set(new View());
+        gainRow->SetLayout(new RowLayout());
+        auto *gainReadout = gainRow->Add(new VolumeReadout(volume));
+        auto *gainSlider = gainRow->Add(new Slider(volume, 0.0f, 1.0f, 0.05f, {}));
+        gainSlider->SetAccessibleName(L"音量");
+        gainSlider->SetTips(L"Drag it, or use the arrow keys once it has the focus");
+        gainSlider->onChange = [this, gainReadout](float v) {
+            volume = v;
+            gainReadout->SetText(VolumeReadout::Text(v));
+            gainReadout->Invalidate();
+        };
+
+        auto *cache = page->Add(new Card(L"缓存上限", L"拖动滑块或点击数字编辑（1–512 GB）。"));
+        auto *capacityRow = cache->Set(new View());
+        capacityRow->SetLayout(new RowLayout());
+        auto *readoutGroup = capacityRow->Add(new View());
+        auto *readoutLayout = new RowLayout();
+        readoutLayout->gaps = false;
+        readoutGroup->SetLayout(readoutLayout);
+        readoutGroup->Add(new Label(kCapacityPrefix))->secondary = true;
+        auto *readout = readoutGroup->Add(new CapacityReadout());
+        auto *capacity = capacityRow->Add(new Slider(3.0f, 1.0f, 512.0f, 1.0f, {}));
+        capacity->SetAccessibleName(L"缓存上限滑块（GB）");
+        const auto syncReadout = [readout](float value) {
+            const auto number = std::to_wstring(static_cast<int>(value));
+            if (readout->text != number) readout->SetTextRaw(number);
+        };
+        syncReadout(capacity->value);
+        capacity->onChange = syncReadout;
+        readout->onCommit = [capacity, syncReadout](const std::wstring &text) {
+            if (!text.empty()) capacity->AccessibleSetRange(static_cast<float>(_wtoi(text.c_str())));
+            syncReadout(capacity->value);
         };
 
         auto *sharp = page->Add(new Card(L"画质", L"流畅省电，清晰更接近原图，标准是两者的折中。"));
@@ -120,11 +239,11 @@ struct Page {
         auto *verbs = page->Add(new View());
         verbs->SetLayout(new RowLayout());
         verbs->Add(new Button(L"开始", ButtonStyle::Accent, [this] { notify = true; }))
-            ->tips = L"Show a notification, which is what this playground is for";
+            ->SetTips(L"Show a notification, which is what this playground is for");
         // A control reaches the window through the tree it is in, which is what lets this callback
         // close the window without the page holding a pointer to one.
         quit = verbs->Add(new Button(L"关闭", ButtonStyle::Standard, nullptr));
-        quit->tips = L"Close the window";
+        quit->SetTips(L"Close the window");
         quit->onClick = [this] { root->Add(AskClose()); };
 
         const KeyCombination defaults{MOD_CONTROL | MOD_SHIFT, 'T'};
@@ -133,9 +252,9 @@ struct Page {
         auto *edit = binding->Set(new ShortcutButton(reserved));
         ShortcutRules rules;
         rules.requireAnyModifier = MOD_WIN | MOD_CONTROL | MOD_ALT;
-        rules.validate = [reserved](KeyCombination keys) -> std::wstring {
+        rules.validate = [reserved](KeyCombination keys) -> micula::Text {
             if (keys.Encode() == reserved.Encode()) return L"已分配给「查看记录」。";
-            return ProbeGlobalShortcut(keys);
+            return ProbeGlobalShortcutText(keys);
         };
         edit->SetWarning(rules.validate(edit->value));
         edit->onClick = [this, edit, defaults, rules] {
@@ -148,6 +267,34 @@ struct Page {
 
         auto *fixed = page->Add(new Card(L"查看记录", L"此快捷键为只读。"));
         fixed->Set(new ShortcutButton(reserved));
+
+        auto *swatch = page->Add(new Card(L"颜色", L"点击色块选色，空格切换区域，方向键微调。"));
+        swatch->Set(new ColorPickerButton(Rgb(0x0078D4, 0.8f), true))->SetAccessibleName(L"颜色");
+        auto *exact = page->Add(new Card(L"精确选色", L"输入 HEX 或切换 RGB / HSV，按 Enter 应用。"));
+        auto *exactRow = exact->Set(new View());
+        exactRow->SetLayout(new RowLayout());
+        auto *separate = exactRow->Add(new CheckBox(L"独立弹窗", true, {}));
+        auto *exactButton = exactRow->Add(new ColorPickerButton(Rgb(0x9055D6, .75f), true,
+            ColorPickerVariant::WithInputs, ColorPickerLayout::HueSaturation, ColorPickerHost::Popup));
+        exactButton->SetAccessibleName(L"精确选色");
+        separate->onChange = [exactButton](bool on) {
+            exactButton->SetPresentation(on ? ColorPickerHost::Popup : ColorPickerHost::Layer);
+        };
+        auto addPicker = [page](const wchar_t *name, ColorPickerLayout kind) {
+            auto *row = page->Add(new Card(name));
+            row->Set(new ColorPickerButton(Rgb(0x2D91C4, .8f), true, ColorPickerVariant::WithInputs, kind))
+                ->SetAccessibleName(name);
+        };
+        addPicker(L"饱和度与明度色板", ColorPickerLayout::SaturationValue);
+        auto *triangleRow = page->Add(new Card(L"色相环 · 三角形"))->Set(new View());
+        triangleRow->SetLayout(new RowLayout());
+        auto *follow = triangleRow->Add(new CheckBox(L"跟随色相旋转", true, {}));
+        auto *triangle = triangleRow->Add(new ColorPickerButton(Rgb(0x2D91C4, .8f), true,
+            ColorPickerVariant::WithInputs, ColorPickerLayout::WheelTriangle));
+        triangle->SetAccessibleName(L"色相环 · 三角形");
+        triangle->SetTriangleFollowsHue(follow->checked);
+        follow->onChange = [triangle](bool on) { triangle->SetTriangleFollowsHue(on); };
+        addPicker(L"色相环 · 正方形", ColorPickerLayout::WheelSquare);
 
         page->Add(new Label(L"这一页没有一处坐标：控件报告它们想要什么，布局决定它们在哪里。",
                             TextRole::Caption))->secondary = true;
