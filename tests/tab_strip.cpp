@@ -60,7 +60,7 @@ static void CheckPeekBackdrop(Window &w, NavigationView &nav, TabStrip &bar) {
             nav.PaintPageSurface(p,nested);
         } else if (scene) {
             dc->Clear(w.Backdrop());
-            PaintTree(p,w.content.get(),0,0);
+            CHECK(PaintTreeWithSmoke(p,w.content.get(),0,0,nullptr) == 0.f); // Peek only dims the page.
         } else {
             dc->Clear(Rgb(0xFF0000));
             dc->SetTransform(D2D1::Matrix3x2F::Translation(0,32));

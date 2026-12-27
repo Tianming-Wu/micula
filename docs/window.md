@@ -640,10 +640,9 @@ is meant to let it show through, so the page's own text reads through the dialog
 has no blur to hide it behind. `pal.flyoutBg` and `pal.flyoutStroke` are the colours for a surface
 over the page, and `Painter::Shadow` is what puts it off the page: a dialog's numbers are wider and
 softer than a flyout's, `p.Shadow(panel, radius, 1.0f, 26.0f, 8.0f, 16, 0.011f)`.
-- **The caption bar stays live**, on purpose: the layer covers the page and not the title bar, so
-dragging the window, double-clicking the caption and the Windows 11 snap-layout flyout all keep
-working with a modal open. Windows' own modal dialogs keep their title bar too, and the smoke of a
-`ContentDialog` does not reach past the client area either.
+- **The caption bar stays live** while the layer's smoke fades over the page and caption together.
+  Dragging, double-clicking the caption and the Windows 11 snap-layout flyout keep working.
+  A peeking navigation pane still dims only its page.
 
 A drop-down's flyout is a raised control rather than a layer: it light-dismisses, but the page under
 it is still the page. A layer is what a page reaches for when the *page* should not be reachable.

@@ -458,6 +458,7 @@ struct Painter {
     // Ancestor clips in surface DIPs. A custom transform may rotate or scale the drawing.
     RectF clipBounds = D2D1::InfiniteRect();
     Surface *imageSurface = nullptr;
+    float captionSmoke = 0.f; // combined page dim for the final caption pass
     bool IntersectsClip(const RectF &r) const {
         if (clipBounds.top == D2D1::InfiniteRect().top && clipBounds.left == D2D1::InfiniteRect().left)
             return true;
@@ -859,9 +860,7 @@ struct Layer;
 //   - `smoke` dims what is behind it, and it arrives by fading in -- itself, its dim and the
 //     controls on it, as one group -- rather than appearing whole on the next frame.
 //
-// The rectangle stops at the caption bar, and that now needs no arithmetic: a layer is added to the
-// widget it covers, and that widget starts below the caption. Dragging the window, double-clicking
-// the caption and the Windows 11 snap-layout flyout therefore all keep working with a modal open.
+// Only the dim extends over the caption. The layer's layout and input stay in its host.
 #include "backend/layer.inc"
 
 // Tightly packed rows of premultiplied BGRA8 pixels.
@@ -2401,9 +2400,9 @@ inline ID2D1PathGeometry *ChildRegionMask(const Painter &p, const std::vector<Re
     return path;
 }
 
-inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
-                      bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
-    if ((!w->visible && !paintHiddenRoot) || w == skip) return;
+inline float PaintTreeWithSmoke(Painter p, Widget *w, float ox, float oy, const Widget *skip,
+                                bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
+    if ((!w->visible && !paintHiddenRoot) || w == skip) return 0.f;
     const D2D1_RECT_F where = w->VisualBounds();
     // A widget that is not where it was arranged is drawn where it is: the difference between the two
     // goes on as a translation for this widget alone.
@@ -2418,6 +2417,10 @@ inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *sk
     Layer *layer = w->AsLayer();
     const float op = rootOpacity * w->PaintOpacity() * (layer ? layer->Arrival() : 1.0f);
     const bool fading = op < 1.0f;
+    // Compose nested smoke in the same opacity groups as the page. The
+    // caption itself is painted last, after the page and the caption widgets.
+    float smoke = layer && layer->smoke && oy + where.top > 0
+        ? std::clamp(layer->smokeAlpha,0.f,1.f) : 0.f;
     if (fading) {
         p.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
                                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -2450,7 +2453,7 @@ inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *sk
         if (clip.right <= clip.left || clip.bottom <= clip.top) {
             if (fading) p.rt->PopLayer();
             p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
-            return;
+            return smoke * op;
         }
     }
     ID2D1PathGeometry *mask = nullptr;
@@ -2465,6 +2468,10 @@ inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *sk
             p.rt->PushAxisAlignedClip(w->ClipBox(), D2D1_ANTIALIAS_MODE_ALIASED);
     }
     const float cx = ox + where.left, cy = oy + where.top;
+    auto paintChild = [&](Widget *child) {
+        const float alpha = PaintTreeWithSmoke(p, child, cx, cy, skip);
+        if (alpha > 0) smoke += (1.f - smoke) * alpha;
+    };
     Widget *front = w->FrontChild();
     for (const auto &child : w->children) {
         if (child.get() == front || child.get() == skip) continue;
@@ -2481,7 +2488,7 @@ inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *sk
             if (!covered) { regions.push_back(bounds); covered = true; }
             SubtractChildRect(regions, sibling);
         });
-        if (!covered) { PaintTree(p, child.get(), cx, cy, skip); continue; }
+        if (!covered) { paintChild(child.get()); continue; }
         if (regions.empty()) continue;
 
         // The mask clips the whole child subtree, while the parent's background stays visible
@@ -2489,23 +2496,29 @@ inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *sk
         p.rt->SetTransform(D2D1::Matrix3x2F::Translation(cx, cy));
         if (regions.size() == 1) {
             p.PushClip(regions.front());
-            PaintTree(p, child.get(), cx, cy, skip);
+            paintChild(child.get());
             p.PopClip();
         } else if (auto *region = ChildRegionMask(p, regions)) {
             p.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), region,
                 D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix()), nullptr);
-            PaintTree(p, child.get(), cx, cy, skip);
+            paintChild(child.get());
             p.rt->PopLayer();
             region->Release();
-        } else PaintTree(p, child.get(), cx, cy, skip);
+        } else paintChild(child.get());
     }
-    if (front) PaintTree(p, front, cx, cy, skip);
+    if (front) paintChild(front);
     if (clips) {
         if (mask) { p.rt->PopLayer(); mask->Release(); }
         else p.rt->PopAxisAlignedClip();
     }
     if (fading) p.rt->PopLayer();
     p.rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    return smoke * op;
+}
+
+inline void PaintTree(Painter p, Widget *w, float ox, float oy, const Widget *skip = nullptr,
+                      bool paintHiddenRoot = false, float rootOpacity = 1.0f) {
+    PaintTreeWithSmoke(p, w, ox, oy, skip, paintHiddenRoot, rootOpacity);
 }
 
 namespace detail {
@@ -2676,7 +2689,7 @@ inline void Surface::Paint() {
     // What the flat-list passes here used to carry is now where it belongs -- furniture before the
     // page is child order, the page-wide clip is a container's own clip, and the arrival opacity is
     // what a `Layer` is drawn through. See docs/layout.md.
-    PaintTree(p, content.get(), 0.0f, 0.0f, lifted);
+    p.captionSmoke = PaintTreeWithSmoke(p, content.get(), 0.0f, 0.0f, lifted);
     if (drag) {
         if (!onDesktop && opacity > 0) {
             if (opacity < 1) dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
@@ -2728,6 +2741,8 @@ inline void Window::PaintFurniture(const Painter &p) {
     // caption -- which is now client area like any other, and has nothing but paint
     // order protecting it.
     PaintCaption(p);
+    if (p.captionSmoke > 0)
+        p.Fill(Rect(0,0,ClientW(),CaptionHeight()),Rgb(0x000000,p.captionSmoke));
 }
 
 // The app icon, as an **opacity mask** rather than as a picture. Converted once, kept.

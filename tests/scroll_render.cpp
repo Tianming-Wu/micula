@@ -332,6 +332,54 @@ static void Continuous(Host &window) {
     CHECK(!window.Partial() && SUCCEEDED(window.error));
 }
 
+static void CaptionSmoke(Host &window) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID2D1Bitmap1> read;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    CHECK(SUCCEEDED(window.dc->CreateBitmap(window.target->GetPixelSize(),nullptr,0,&props,&read)));
+    window.micaActive = true;
+    auto *layer = window.Add(new Layer);
+    layer->smoke = true;
+    layer->smokeAlpha = 0.4f;
+    layer->arrive.Set(0.5f);
+    int expected = 51;
+    window.inspect = [&](const Painter &p) {
+        window.Window::PaintFurniture(p);
+        CHECK(SUCCEEDED(p.rt->Flush()));
+        CHECK(SUCCEEDED(read->CopyFromBitmap(nullptr,window.target,nullptr)));
+        D2D1_MAPPED_RECT data{};
+        CHECK(SUCCEEDED(read->Map(D2D1_MAP_OPTIONS_READ,&data)));
+        for (int y : {12,40,80}) {
+            auto *pixel = data.bits + UINT(y*window.scale())*data.pitch + UINT(300*window.scale())*4;
+            CHECK(std::abs(int(pixel[3])-expected) <= 1);
+        }
+        read->Unmap();
+    };
+    auto frame = [&] {
+        window.ArrangeTree();
+        PlaceSubtree(window.content.get());
+        window.Invalidate();
+        window.Paint();
+        CHECK(SUCCEEDED(window.error));
+    };
+    frame();
+    window.SetCaptionHeight(48);
+    window.SetCaptionContent(new View);
+    frame();
+    auto *second = window.Add(new Layer);
+    second->smoke = true;
+    second->smokeAlpha = 0.5f;
+    second->arrive.Set(1);
+    expected = 153;
+    frame();
+    second->visible = false;
+    layer->smoke = false;
+    expected = 0;
+    frame();
+    window.inspect = {};
+}
+
 int main() {
     Host w;
     w.showCommand = SW_HIDE;
@@ -344,5 +392,6 @@ int main() {
     SegmentedGlide(w);
     Cache(w);
     Continuous(w);
+    CaptionSmoke(w);
     DestroyWindow(w.hwnd);
 }
