@@ -241,3 +241,8 @@ if(MICULA_BUILD_EXAMPLES AND MSVC)
         add_test(NAME micula-viewport3d COMMAND micula-viewport3d --render viewport-regression.png)
     endif()
 endif()
+
+option(MICULA_BUILD_GLB_PREVIEW "Build the experimental embedded GLB viewer (downloads cgltf and MikkTSpace)" OFF)
+if(MICULA_BUILD_GLB_PREVIEW AND MSVC)
+    add_subdirectory(examples/glb)
+endif()
