@@ -45,6 +45,7 @@ struct TreeNode {
     TreeCheck Checked() const;
     void SetChecked(bool checked);
     TreeNode *Add(Text text, Icon icon = {}, std::any data = {});
+    int SiblingIndex() const { return slot_; }
     TreeNode *Parent() const { return parent_; }
     bool Expanded() const { return open_; }
     bool Leaf() const { return children_.empty() && !unrealized_; }
@@ -133,6 +134,8 @@ struct TreeView : ScrollView {
     std::function<void(TreeNode &)> onInvoked, onExpanded, onCollapsed;
     std::function<void(TreeNode &, PointF)> onContextRequested;
     std::function<void(const Painter &, const TreeRowContext &)> onDrawContent;
+    // Source eligibility is independent of accepting children at a drop destination.
+    std::function<bool(const TreeNode &)> canDrag;
     std::function<bool(const TreeNode &, const TreeNode *, int)> canMove;
     std::function<void(TreeNode &)> onNodeMoved;
 
@@ -881,6 +884,9 @@ private:
         }
     }
     float ArrowX(const TreeNode *n) const { return rect.left + 8 + n->depth_ * indent; }
+    bool SourceAllowed(const TreeNode *n) const {
+        return reorderMode != TreeReorderMode::None && (!canDrag || canDrag(*n));
+    }
     bool Handle(const TreeNode *n) const {
         auto *hostWindow = surface();
         if (!hostWindow || reorderMode == TreeReorderMode::None ||
@@ -888,8 +894,8 @@ private:
                                           : hostWindow->UsingTouch()))
             return false;
         const auto mode = TouchMode();
-        return mode == TreeTouchReorder::AlwaysHandle ||
-               (mode == TreeTouchReorder::SelectedHandle && n == Selected());
+        return (mode == TreeTouchReorder::AlwaysHandle ||
+                (mode == TreeTouchReorder::SelectedHandle && n == Selected())) && SourceAllowed(n);
     }
     int down_ = 0;
     bool arrow_ = false, handle_ = false, checkHit_ = false;
@@ -935,12 +941,11 @@ private:
             for (auto &a : reveals_)
                 if (a.node == n)
                     t = a.value;
-            auto mid = D2D1::Point2F(x + 12, (r.top + r.bottom) * .5f);
-            D2D1::Matrix3x2F old;
-            p.rt->GetTransform(&old);
-            p.rt->SetTransform(D2D1::Matrix3x2F::Rotation(90 * t, mid) * old);
+            auto mid = Point(x + 12, (r.top + r.bottom) * .5f);
+            const auto old = p.Save();
+            p.Rotate(90 * t, mid.x, mid.y);
             p.Text(glyph::kChevronRight, Rect(mid.x - 6, mid.y - 9, 12, 18), p.font->iconSmall, fg);
-            p.rt->SetTransform(old);
+            p.Restore(old);
         }
         RectF area{x + 24, r.top, right, r.bottom};
         if (checkMode != TreeCheckMode::None) {
@@ -1014,10 +1019,10 @@ public:
         checkHit_ = checkMode != TreeCheckMode::None && !handle_ && x >= ArrowX(n) + 24 && x < ArrowX(n) + 48;
         if (arrow_ || checkHit_)
             return;
-        if (touch && onContextRequested && !handle_ &&
-            (TouchMode() != TreeTouchReorder::Hold || reorderMode == TreeReorderMode::None))
+        const bool arm = handle_ || ((!touch || TouchMode() == TreeTouchReorder::Hold) && SourceAllowed(n));
+        if (touch && onContextRequested && !arm)
             contextAt_ = MonotonicSeconds() + .5;
-        if (reorderMode != TreeReorderMode::None && (!touch || handle_ || TouchMode() == TreeTouchReorder::Hold))
+        if (arm)
             ArmRow(n, handle_);
     }
     void OnPressCanceled() override {
@@ -1042,7 +1047,7 @@ public:
                 focus_ = n->id;
                 Invalidate();
             } else
-                Select(n, TreeSelectionReason::Pointer, GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0);
+                Select(n, TreeSelectionReason::Pointer, KeyDown(Key::Shift), KeyDown(Key::Control));
         }
     }
     void OnDoubleClick() override {
@@ -1054,7 +1059,7 @@ public:
         else if (onInvoked)
             onInvoked(*n);
     }
-    void OnActivate() override { OnKey(VK_SPACE); }
+    void OnActivate() override { OnKey(Key::Space); }
     Tip TipAt(float x, float y) const override {
         auto *n = Hit(x, y);
         if (n) {
@@ -1064,7 +1069,7 @@ public:
         return Widget::TipAt(x, y);
     }
     bool OnChar(wchar_t c) override {
-        if (!prefixSearch || c <= 32 || GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0)
+        if (!prefixSearch || c <= 32 || KeyDown(Key::Control) || KeyDown(Key::Alt))
             return false;
         Rebuild();
         if (rows_.empty())
@@ -1087,7 +1092,7 @@ public:
         }
         return true;
     }
-    bool OnKey(WPARAM key) override {
+    bool OnKey(KeyCode key) override {
         Rebuild();
         auto *n = FocusedNode();
         int i = n ? n->row_ : -1;
@@ -1095,63 +1100,63 @@ public:
         auto navigate = [&](TreeNode *to) {
             if (!to || !to->enabled)
                 return;
-            if (!to->selectable || (multiple_ && key != VK_SPACE && GetKeyState(VK_CONTROL) < 0)) {
+            if (!to->selectable || (multiple_ && key != Key::Space && KeyDown(Key::Control))) {
                 focus_ = to->id;
                 EnsureVisible(to);
                 Invalidate();
             } else
-                Select(to, TreeSelectionReason::Keyboard, GetKeyState(VK_SHIFT) < 0,
-                       key == VK_SPACE && GetKeyState(VK_CONTROL) < 0);
+                Select(to, TreeSelectionReason::Keyboard, KeyDown(Key::Shift),
+                       key == Key::Space && KeyDown(Key::Control));
         };
         int dir = 1;
         switch (key) {
-        case VK_F10:
-            if (!(GetKeyState(VK_SHIFT) & 0x8000))
+        case Key::F10:
+            if (!KeyDown(Key::Shift))
                 return false;
             [[fallthrough]];
-        case VK_APPS:
+        case Key::ContextMenu:
             if (!n || !onContextRequested)
                 return false;
             onContextRequested(*n, {ArrowX(n) + 24, Top(n) + H(n)});
             return true;
-        case VK_UP:
+        case Key::Up:
             --i;
             dir = -1;
             break;
-        case VK_DOWN:
+        case Key::Down:
             ++i;
             break;
-        case VK_HOME:
+        case Key::Home:
             i = 0;
             break;
-        case VK_END:
+        case Key::End:
             i = int(rows_.size()) - 1;
             dir = -1;
             break;
-        case VK_PRIOR:
+        case Key::PageUp:
             i = (std::max)(0, offsets_.At((n ? offsets_.Top(i) : 0) - page));
             dir = -1;
             break;
-        case VK_NEXT:
+        case Key::PageDown:
             i = (std::min)(int(rows_.size()) - 1, offsets_.At((n ? offsets_.Top(i) : 0) + page));
             break;
-        case VK_LEFT:
+        case Key::Left:
             if (n && n->open_)
                 SetExpanded(n, false);
             else if (n && n->parent_)
                 navigate(n->parent_);
             return true;
-        case VK_RIGHT:
+        case Key::Right:
             if (n && !n->open_)
                 SetExpanded(n, true);
             else if (n && !n->Leaf())
                 navigate(n->children_.empty() ? nullptr : n->children_.front());
             return true;
-        case VK_RETURN:
+        case Key::Enter:
             if (n && n->enabled && onInvoked)
                 onInvoked(*n);
             return true;
-        case VK_SPACE:
+        case Key::Space:
             if (n && checkMode != TreeCheckMode::None && n->enabled) {
                 n->SetChecked(n->Checked() != TreeCheck::On);
                 return true;
@@ -1250,7 +1255,7 @@ public:
         p.PopClip();
     }
 
-    int AccessibleType() const override { return UIA_TreeControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Tree; }
     bool AccessibleHierarchy() const override { return true; }
     int AccessibleStructureVersion() const override {
         if (accessMode_ != checkMode) {
@@ -1354,23 +1359,23 @@ public:
         SetExpanded(n, open);
         return true;
     }
-    int AccessibleRelative(int key, int dir) const override {
+    int NavigateAccessible(int key, AccessibleDirection dir) const override {
         Rebuild();
         auto *n = Find(key);
         if (key >= 0 && !n)
             return -1;
-        if (dir == NavigateDirection_FirstChild || dir == NavigateDirection_LastChild) {
+        if (dir == AccessibleDirection::FirstChild || dir == AccessibleDirection::LastChild) {
             const auto &kids = n ? n->children_ : roots_;
             if (kids.empty() || (n && !n->open_))
                 return -1;
-            return (dir == NavigateDirection_FirstChild ? kids.front() : kids.back())->id;
+            return (dir == AccessibleDirection::FirstChild ? kids.front() : kids.back())->id;
         }
         if (!n)
             return -1;
-        if (dir == NavigateDirection_Parent)
+        if (dir == AccessibleDirection::Parent)
             return n->parent_ ? n->parent_->id : -1;
         auto &list = n->parent_ ? n->parent_->children_ : roots_;
-        int i = n->slot_ + (dir == NavigateDirection_NextSibling ? 1 : -1);
+        int i = n->slot_ + (dir == AccessibleDirection::NextSibling ? 1 : -1);
         return i >= 0 && i < int(list.size()) ? list[i]->id : -1;
     }
     bool AccessibleItem(int key, Item &it) const override {
@@ -1378,7 +1383,7 @@ public:
         auto *n = Find(key);
         if (!n)
             return false;
-        it.type = UIA_TreeItemControlTypeId;
+        it.SetRole(AccessibleRole::TreeItem);
         it.name = n->GetText().c_str();
         it.index = n->selectable ? key : -1;
         it.selected = IsSelected(n);
@@ -1405,8 +1410,7 @@ private:
         int gap, targetDepth;
         int inside = 0;
         bool initialized = false;
-        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> fade;
-        ID2D1DeviceContext *context = nullptr;
+        Painter::FadeMask fade;
     };
     Pickup *Sorting() const {
         auto *w = surface();
@@ -1434,7 +1438,7 @@ private:
         drag.origin = Rect(b.left, b.top + Top(n) - rect.top, Width(b), H(n));
         drag.valid = [this, state] {
             auto *n = Find(state->key);
-            if (!n || !n->enabled || reorderMode == TreeReorderMode::None)
+            if (!n || !n->enabled || !SourceAllowed(n))
                 return false;
             if (state->revision != revision_) {
                 Rebuild();
@@ -1548,27 +1552,7 @@ private:
         panel(r);
         DrawRow(p, n, r, false, true);
         if (shown) {
-            auto &fade = s->fade;
-            if (s->context != p.rt) {
-                fade.Reset();
-                s->context = p.rt;
-            }
-            if (!fade && shown < count) {
-                D2D1_GRADIENT_STOP stops[] = {{0, Rgb(0)}, {.55f, Rgb(0)}, {1, Rgb(0, 0)}};
-                Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
-                if (SUCCEEDED(p.rt->CreateGradientStopCollection(stops, 3, &colors)))
-                    p.rt->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties({body.left, body.top}, {body.left, body.bottom}),
-                        colors.Get(), &fade);
-            }
-            if (fade) {
-                fade->SetStartPoint({body.left, body.top});
-                fade->SetEndPoint({body.left, body.bottom});
-            }
-            if (fade)
-                p.rt->PushLayer(D2D1::LayerParameters(body, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                      D2D1::IdentityMatrix(), 1, fade.Get()),
-                                nullptr);
+            const bool fade = shown < count && p.PushFade(body, s->fade);
             bg.a = std::clamp(childOpacity, 0.f, 1.f);
             panel(body);
             for (int i = 0; i < shown; ++i)
@@ -1577,7 +1561,7 @@ private:
                              H(rows_[n->row_ + 1 + i])),
                         false, true);
             if (fade)
-                p.rt->PopLayer();
+                p.PopOpacity();
         }
         if (s->inside && Width(r) > 40) {
             // The elbow connects the parent to its first child at the new indent.

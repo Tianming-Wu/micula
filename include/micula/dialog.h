@@ -58,9 +58,9 @@ struct Dialog;
 // it stands, and the layout places the buttons in the very same footer -- one answer rather than
 // two, which is what stops a drawn panel and a hit-tested button from drifting apart.
 struct DialogFrame {
-    D2D1_RECT_F panel = {};    // the surface: its shadow, its fill and its contour
-    D2D1_RECT_F footer = {};   // the button band, a shade down from the body and under a separator
-    D2D1_RECT_F body = {};     // where the body text is drawn, and wrapped
+    RectF panel = {};    // the surface: its shadow, its fill and its contour
+    RectF footer = {};   // the button band, a shade down from the body and under a separator
+    RectF body = {};     // where the body text is drawn, and wrapped
 };
 
 // The dialog's own layout, and it arranges one thing: the row of buttons along the bottom. The rest
@@ -72,7 +72,7 @@ struct DialogFrame {
 // children one under another would be answering a question nobody asked.
 struct DialogLayout : Layout {
     Want Measure(const Room &room) const override;
-    void Arrange(const Room &room, const D2D1_RECT_F &box) override;
+    void Arrange(const Room &room, const RectF &box) override;
 };
 
 struct Dialog : Layer {
@@ -157,7 +157,7 @@ public:
     // body as it was written, and the row of buttons -- inside ContentDialog's limits, and as tall
     // as what is on it. Asked by the layout when a measurement of the dialog is needed, and by
     // `FrameOf` to place it in the box.
-    virtual D2D1_SIZE_F PanelSize(const Fonts &fonts, const Spec &spec) const {
+    virtual SizeF PanelSize(const Fonts &fonts, const Spec &spec) const {
         float natural = 0.0f;
         if (!GetTitle().empty()) natural = (std::max)(natural, fonts.Measure(fonts.subtitle, GetTitle()));
         for (size_t at = 0; at <= GetBody().size();) {
@@ -190,7 +190,7 @@ public:
     // clicked, so what was kept is what is on screen; `Paint` works it out again rather than trusting
     // it, which costs a few cached measurements and keeps the two from being able to disagree.
     DialogFrame FrameOf(const Fonts &fonts, const Spec &spec) {
-        const D2D1_SIZE_F size = PanelSize(fonts, spec);
+        const SizeF size = PanelSize(fonts, spec);
         const float cx = (rect.left + rect.right) / 2.0f;
         const float cy = (rect.top + rect.bottom) / 2.0f;
         frame.panel  = { cx - size.width / 2.0f, cy - size.height / 2.0f,
@@ -221,7 +221,7 @@ public:
 
     // The panel, so that a page that turns light-dismissing on gets a dismissable dialog: a click on
     // the dim is outside this, and a click on the question itself is inside it.
-    D2D1_RECT_F Body() const override { return frame.panel; }
+    RectF Body() const override { return frame.panel; }
 
     // Answered: `Close` first, so the layer is already on its way out when the page hears about it.
     // A page that lays itself out in `onResult` -- which is what every page does -- would otherwise
@@ -286,7 +286,7 @@ public:
 
     // A question is a group of things: what it asks, and how to answer it.
     const wchar_t *AccessibleName() const override { return GetTitle().empty() ? nullptr : GetTitle().c_str(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
 
 private:
     bool picked = false;
@@ -294,11 +294,11 @@ private:
 };
 
 inline Want DialogLayout::Measure(const Room &room) const {
-    const D2D1_SIZE_F size = static_cast<const Dialog *>(host_)->PanelSize(*room.fonts, spec);
+    const SizeF size = static_cast<const Dialog *>(host_)->PanelSize(*room.fonts, spec);
     return Want(Axis::Content(size.width), Axis::Content(size.height));
 }
 
-inline void DialogLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
+inline void DialogLayout::Arrange(const Room &room, const RectF &box) {
     Dialog *d = static_cast<Dialog *>(host_);
     const DialogFrame f = d->FrameOf(*room.fonts, spec);
     // The frame is in the dialog's own rectangle, which is the space it draws in; the buttons go in

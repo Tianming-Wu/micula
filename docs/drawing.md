@@ -14,6 +14,11 @@
 | `const Fonts *font` | The window's text formats. |
 | `ID2D1Brush *Brush(const D2D1_COLOR_F &c) const` | A solid brush set to `c`. One brush is reused, so use it before asking for another color. |
 | `void Fill(const D2D1_RECT_F &r, const D2D1_COLOR_F &c) const` | Fills a rectangle. |
+| `void StrokeEllipse(float x, float y, float rx, float ry, const ColorF &c, float width = 1) const` | Strokes an ellipse centred at (x, y) with the given radii. |
+| `void FillTriangle(PointF a, PointF b, PointF c, ColorF color) const` | Fills the triangle through three points. |
+| `FillLinearGradient(RectF r, PointF start, PointF end, stops)` | Fills a rectangle along the axis from start to end. Pass an array of `GradientStop{position, color}` in ascending order from 0 to 1. |
+| `DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels)` | Scales immutable premultiplied BGRA8 pixels into the destination. On Windows the owning surface reuses uploaded bitmaps. |
+| `void Rotate(float degrees, float x, float y) const` | Rotates clockwise around (x, y) in the current coordinate system. Use `Save` and `Restore` to scope the transform. |
 | `void FillRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c) const` | Fills a rounded rectangle. |
 | `void StrokeRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c, float width = 1) const` | Strokes a rounded rectangle inside `r`, so a 1-DIP border is sharp. The radius comes in with it -- an 8-DIP corner inset by 0.5 is a 7.5-DIP corner -- because outer radius minus the margin is the inner radius, and anything else leaves the corner not quite round where the stroke meets it. |
 | `void Panel(const D2D1_RECT_F &r, const Corners &c, const D2D1_COLOR_F &fill, const D2D1_COLOR_F &border = transparent, unsigned edges = edge::kAll, float width = 1) const` | Fills a panel whose four corners are chosen one by one, and strokes `border` inside its edge. `edges` is which edges the border runs along -- a corner needs both of the edges meeting there -- and a transparent border or `edges = 0` draws none. |
@@ -42,7 +47,93 @@ measure.font = &fonts;
 const float w = measure.MeasureWidth(L"Label", fonts.body);
 ```
 
-### Geometry
+### Transform and opacity
+
+`Painter::Translation()` returns the current translation in surface DIPs without
+changing the saved state. Treat the result of `Save()` as an opaque token and
+pass it back to `Restore()`. Pair `PushOpacity(bounds, alpha)` with `PopOpacity()`
+to composite a group of primitives at one opacity. Use local bounds and alpha in [0, 1].
+
+Use `Scale(sx, sy, cx, cy)` around a local pivot and restore the saved transform afterwards.
+`Arc(cx, cy, radius, start, sweep, color, width)` uses degrees from the positive X axis.
+Positive sweeps turn clockwise. `Translate(dx, dy)` adds a local translation. When fitting
+a path to a slot, call Translate first and then Scale so that the slot origin stays fixed.
+Pair a successful `PushFade(bounds, mask)` with `PopOpacity()`. A `Painter::FadeMask`
+can be reused for successive frames.
+
+### Reusable paths
+
+Build geometry once, finish it, then use `Painter::DrawPath` for each fill or stroke.
+Custom controls can use this API without including the icon parser.
+
+```cpp
+void DrawBadge(const micula::Painter &p, micula::ColorF ink) {
+    micula::Painter::Path path(p, {2, 12});
+    path.QuadraticTo({12, -4}, {22, 12});
+    path.ArcTo({2, 12}, 10, 10, 0, false, true);
+    path.Close();
+    if (!path.Finish()) return;
+
+    micula::PathStyle fill;
+    fill.fill = true;
+    fill.gradient = true;
+    fill.from = micula::Rgb(0x008ED6);
+    fill.to = micula::Rgb(0xAD48DF);
+    p.DrawPath(path, ink, fill, {2, 0}, {22, 0});
+    p.DrawPath(path, ink);
+}
+```
+
+- For a reusable member, default-construct `Painter::Path`. When `!path.Ready(p)`,
+  call `path.Begin(p)`, check its result, then `MoveTo(start)` and append segments.
+  Begin discards the previous geometry. Rebuild when the source geometry changes.
+- Use `LineTo(end)`, `QuadraticTo(control, end)`, `CubicTo(a, b, end)` and
+  `ArcTo(end, rx, ry, rotationDegrees, largeArc, clockwise)` in local coordinates.
+  MoveTo begins another contour. Close adds a closing edge. Finish leaves the last
+  open contour open for strokes. Fills bridge open endpoints and use even-odd winding.
+- DrawPath requires finished geometry. Change style, color or transform between draws.
+  The default style is a round 1.5 DIP stroke. Set `fill` for a fill. With `gradient`,
+  the two gradient colors replace ink and the last two arguments give local endpoints.
+  For a single contour, `start` is the offset in turns, `repeat` the number of periods,
+  and `duty` the visible fraction per period. Round caps extend past dash endpoints.
+- The former `path.Paint(p, fill, stroke, width)` call is replaced by Finish and two
+  DrawPath calls. For its original stroke set `round = false` and specify the width.
+
+### Paragraph layout
+
+Include `micula/text_layout.h` or the aggregate header. Create and use layouts
+on the UI thread. Recreate the layout when text, format or available width changes.
+
+```cpp
+micula::TextLayout paragraph(*p.font, p.font->body, text, micula::Width(rect));
+if (paragraph) {
+    const auto origin = micula::Point(rect.left, rect.top);
+    paragraph.PaintSelection(p, origin, first, last, p.pal->subtlePressed);
+    paragraph.Paint(p, origin, p.pal->textPrimary);
+}
+```
+
+`Extent()` measures the laid-out text in DIPs. `Hit(point)` takes a point relative
+to the paragraph origin. Use `caret` for a nearby insertion position and check
+`inside` before using `character` for a link. Offsets and half-open selection
+ranges count UTF-16 code units, even on hosts with 32-bit `wchar_t`.
+On Windows the constructor taking an existing DirectWrite layout retains it,
+including any styled runs and inline objects.
+
+Pass `TextLayoutOptions` after the width to set the height, line height multiplier,
+alignment, vertical centering, wrapping and ellipsis. To measure a single line with
+trailing spaces, disable wrapping and use `Extent(true)`. Explicit newlines still
+start a new line. `Lines()` returns UTF-16 start offsets, lengths including newline
+characters, newline lengths, heights and baselines. `Caret(offset)` returns a local
+position. `RangeBoxes(first, last, origin)` returns one rectangle per visual fragment.
+
+The remaining constructor arguments accept runs, inline factories, a painter and
+an owning surface. Use the same runs and inline factories for measurement and drawing.
+Supply the painter for colored ranges and inline rendering. Keep layouts with inline
+drawing callbacks local to the paint pass. `RichLabel::Inline` remains an alias for
+`TextLayout::Inline`. The Windows inline factory returns a DirectWrite object.
+
+### Geometry helpers
 
 `micula/platform.h` exposes `RectF`, `PointF`, `SizeF`, `ColorF`, `TextFormat`
 and `KeyCode`. On Windows these are exact aliases for the corresponding SDK types;
@@ -208,9 +299,9 @@ override on a copy without a word.
 
 ```cpp
 struct Badge : micula::IconShape {
-    void Paint(const micula::Painter &p, const D2D1_RECT_F &box, const D2D1_COLOR_F &colour,
-               IDWriteTextFormat *) const override { ... }
-    float Width(const micula::Fonts &, IDWriteTextFormat *) const override { return 16.0f; }
+    void Paint(const micula::Painter &p, const micula::RectF &box, const micula::ColorF &colour,
+               micula::TextFormat *) const override { ... }
+    float Width(const micula::Fonts &, micula::TextFormat *) const override { return 16.0f; }
 };
 card->icon = std::make_shared<Badge>();
 ```

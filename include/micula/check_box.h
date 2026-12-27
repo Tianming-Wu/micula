@@ -16,8 +16,8 @@ namespace micula {
 
 
 namespace detail {
-inline void PaintCheckMark(const Painter &p, RectF box, float k, bool enabled, D2D1_COLOR_F off,
-                           D2D1_COLOR_F on, D2D1_COLOR_F tick, float opacity = 1.0f) {
+inline void PaintCheckMark(const Painter &p, RectF box, float k, bool enabled, ColorF off,
+                           ColorF on, ColorF tick, float opacity = 1.0f) {
     const auto &c = *p.pal;
     p.FillRound(box, 3.0f, Fade(enabled ? Mix(off, on, k) : c.controlBg, opacity));
     // Fade the outline as the fill appears to avoid a second edge.
@@ -87,7 +87,7 @@ public:
     // rather than the animated fill, so a client is told what was decided and not what is still
     // crossing -- see the UIA section of window.h.
     const wchar_t *AccessibleName() const override { return GetLabel().c_str(); }
-    int AccessibleType() const override { return UIA_CheckBoxControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::CheckBox; }
     int AccessibleToggle() const override { return checked ? 1 : 0; }
     // Whether a client may press it, which is the one question the Toggle pattern asks before it
     // acts: a read-only box is refused rather than told yes, called, and left where it was.
@@ -105,7 +105,7 @@ public:
         const Palette &c = *p.pal;
         const float side = 20.0f;
         const float y = rect.top + (Height(rect) - side) / 2;
-        const D2D1_RECT_F box = { rect.left, y, rect.left + side, y + side };
+        const RectF box = { rect.left, y, rect.left + side, y + side };
 
         // **A read-only box answers nobody**, so the hover and press washes are mixed in for a box
         // that takes a press and for nothing else: what a read-only one draws is the state, and
@@ -113,17 +113,17 @@ public:
         // accent -- the fill a disabled accent button has, and the text that reads on it -- which
         // is a box showing a decision without offering to take one.
         const bool live = enabled && !readOnly;
-        const D2D1_COLOR_F off  = live ? Mix(c.controlBg, c.controlBgHover, hoverT) : c.controlBg;
-        const D2D1_COLOR_F on   = live
+        const ColorF off  = live ? Mix(c.controlBg, c.controlBgHover, hoverT) : c.controlBg;
+        const ColorF on   = live
             ? Mix(Mix(c.accent, c.accentHover, hoverT), c.accentPressed, pressT) : c.accentDisabled;
-        const D2D1_COLOR_F tick = !enabled ? c.textDisabled
+        const ColorF tick = !enabled ? c.textDisabled
                                            : (readOnly ? c.accentTextDisabled : c.accentText);
         detail::PaintCheckMark(p, box, checkT.value, enabled, off, on, tick);
         if (ShowFocusRing()) {
             p.StrokeRound(FocusRingBox(rect, 2.0f, 1.0f), 5.0f, c.textPrimary, 2.0f);
         }
 
-        const D2D1_COLOR_F fg = enabled ? c.textPrimary : c.textDisabled;
+        const ColorF fg = enabled ? c.textPrimary : c.textDisabled;
         const float tx = rect.left + side + 12;
         if (GetDetail().empty()) {
             p.Text(GetLabel(), { tx, rect.top, rect.right, rect.bottom }, p.font->body, fg);

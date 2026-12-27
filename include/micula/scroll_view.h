@@ -46,8 +46,8 @@ constexpr float kPanSpring   = 0.01f;
 // page's margin ends up applied twice.
 struct ScrollLayout : Layout {
     Want Measure(const Room &room) const override;
-    void Arrange(const Room &room, const D2D1_RECT_F &box) override;
-    D2D1_RECT_F ContentBox(const D2D1_RECT_F &box) const override { return box; }
+    void Arrange(const Room &room, const RectF &box) override;
+    RectF ContentBox(const RectF &box) const override { return box; }
 };
 
 struct ScrollView : View {
@@ -94,7 +94,7 @@ struct ScrollView : View {
     }
     // A region that holds things and scrolls them, which is the type UIA has for it: not a list, and
     // not the page -- the page is what a client walks into this to read.
-    int AccessibleType() const override { return UIA_PaneControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ScrollView; }
     bool AccessibleWritable() const override { return true; }
     // Where a client asks to be taken: a percentage of what there is to scroll, which is what the
     // scroll bar and a dragged thumb do too. Glided rather than snapped, for the same reason they are.
@@ -298,7 +298,7 @@ inline Want ScrollLayout::Measure(const Room &room) const {
     return Want(Axis::Fill(), Axis::Fill());
 }
 
-inline void ScrollLayout::Arrange(const Room &room, const D2D1_RECT_F &box) {
+inline void ScrollLayout::Arrange(const Room &room, const RectF &box) {
     ScrollView *view = static_cast<ScrollView *>(host_);
     Room inner = room;
     inner.width = (std::max)(0.0f, box.right - box.left);

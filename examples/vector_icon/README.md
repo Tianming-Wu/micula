@@ -22,6 +22,11 @@ to switch between all four pages in a hidden window and verify idle behavior.
 
 ## Path and time model
 
+The icon adapter emits [Painter path commands](../../docs/drawing.md#reusable-paths).
+`vector_icon::Frame` aliases `micula::PathStyle`. Direct2D resource ownership and
+stroke conversion live in the Windows backend. A custom control can call DrawPath
+directly without any path literal or icon headers.
+
 See [icons.h](icons.h) for a stepped polyline and two animated styles sharing one circle. In [demo.cpp](demo.cpp) the same icons are displayed at control size and enlarged.
 
 - Declare an inline constexpr path at namespace scope. Each absolute command M L H V Q C A Z must be written explicitly. Use ordinary decimal numbers, positive arc radii and separate arc flags. After Z start with M. Relative commands, implicit repetitions, exponents, XML and SVG document semantics are outside this subset. A malformed constant expression fails compilation.
@@ -40,12 +45,12 @@ The vector renderer clips strokes to the same square used in the probe. A custom
 
 [verify.cpp](verify.cpp) reads back 120 x 120 Direct2D pixels. It checks fill, lines, arc coverage over time, direction, round cap, gradient, periodicity, dash count, transform restoration, animation policy and distinct consecutive samples at 60, 144 and 240 Hz. Fixed-time sampling does not measure actual monitor presentation or sustainable throughput.
 
-[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 after integrating navigation motion on base 50c5be6.
+[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 after integrating Painter paths on base b6049f9.
 
 | Toolchain | baseline | unused | used |
 |---|---:|---:|---:|
-| MSVC 19.44 /Gy /Gw /OPT:REF /OPT:ICF | 60416 | 60416 | 69632 |
-| MinGW GCC 13.2 default Release | 595070 | 595070 | 616741 |
+| MSVC 19.44 /Gy /Gw /OPT:REF /OPT:ICF | 60928 | 60928 | 70144 |
+| MinGW GCC 13.2 default Release | 597269 | 596528 | 619276 |
 
 Both baselines already include the common icon scheduling code. Including unused vector headers adds no further file size in these builds. Executable sizes include linker metadata. These results cover this prototype only.
 

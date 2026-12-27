@@ -48,12 +48,12 @@ int main() {
     vi::Shape disk(vi::Source<icons::ring>{},24,120,fill,nullptr);
     vi::Shape steps(vi::Source<icons::steps>{},16,120,{},nullptr);
     std::vector<unsigned> pixels(120*120);
-    auto render=[&](const vi::Shape &shape,double time) {
+    auto draw=[&](auto paint) {
         dc->SetTarget(target.Get());
         dc->SetDpi(96,96);
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0,0,0,0));
-        shape.PaintAt(p,{0,0,120,120},Rgb(0xffffff),time);
+        paint();
         CHECK(p.Save().IsIdentity());
         CHECK(SUCCEEDED(dc->EndDraw()));
         dc->SetTarget(nullptr);
@@ -69,6 +69,54 @@ int main() {
         return area;
     };
     auto at=[&](int x,int y){ return pixels[y*120+x]; };
+    auto render=[&](const vi::Shape &shape,double time) {
+        return draw([&]{ shape.PaintAt(p,{0,0,120,120},Rgb(0xffffff),time); });
+    };
+
+    // A caller can build and reuse paths directly, without a path literal or icon.
+    Painter::Path path;
+    CHECK(!path.Ready(p) && path.Begin(p));
+    path.MoveTo(Point(0,0));
+    path.LineTo(Point(40,0));
+    path.QuadraticTo(Point(50,20),Point(40,40));
+    path.CubicTo(Point(30,45),Point(10,45),Point(0,40));
+    path.Close();
+    path.MoveTo(Point(10,20));
+    path.ArcTo(Point(30,20),10,10,0,false,true);
+    path.ArcTo(Point(10,20),10,10,0,false,true);
+    path.Close();
+    CHECK(path.Finish() && path.Ready(p));
+    PathStyle style;
+    style.fill=style.gradient=true;
+    style.from=Rgb(0xff0000);
+    style.to=Rgb(0x0000ff);
+    auto paint=[&] {
+        const auto state=p.Save();
+        p.Translate(10,12);
+        p.Scale(2,2,0,0);
+        p.DrawPath(path,Rgb(0),style,Point(0,0),Point(40,0));
+        p.Restore(state);
+    };
+    CHECK(draw(paint)>5000 && !at(50,52) && !at(8,12));
+    CHECK((at(15,20)&255)<(at(85,20)&255));
+    const auto reference=pixels;
+    draw(paint);
+    // Direct2D can round an antialiased gradient edge one channel level differently.
+    int maxDiff = 0;
+    for (size_t i=0;i<pixels.size();++i) {
+        for (int shift : {0,8,16,24}) {
+            int diff = std::abs(int((pixels[i]>>shift)&255)-int((reference[i]>>shift)&255));
+            maxDiff = (std::max)(maxDiff,diff);
+        }
+    }
+    CHECK(maxDiff <= 1);
+    CHECK(path.Begin(p) && !path.Ready(p));
+    path.MoveTo(Point(0,0));
+    path.LineTo(Point(10,0));
+    path.LineTo(Point(10,10));
+    path.Close();
+    CHECK(draw(paint)<210 && !at(85,20));
+
     CHECK(render(disk,0)>7700 && at(60,60)==0xffffffffu);
     CHECK(render(steps,0)>900 && at(18,97));
     double minArea=render(arc,0);

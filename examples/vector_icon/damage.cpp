@@ -23,21 +23,21 @@ struct Probe : Button {
 };
 struct Legacy : IconShape {
     bool AnimationWanted() const override { return true; }
-    float Width(const Fonts &, IDWriteTextFormat *) const override { return 16; }
-    void Paint(const Painter &,const RectF &,const ColorF &,IDWriteTextFormat *) const override {}
+    float Width(const Fonts &, TextFormat *) const override { return 16; }
+    void Paint(const Painter &,const RectF &,const ColorF &,TextFormat *) const override {}
 };
 struct RecordedIcon final : IconShape {
     mutable int paints = 0;
     mutable RectF last{};
     mutable D2D1_MATRIX_3X2_F matrix{};
     bool moving = false;
-    float Width(const Fonts &, IDWriteTextFormat *) const override { return 14; }
+    float Width(const Fonts &, TextFormat *) const override { return 14; }
     bool AnimationWanted() const override { return moving; }
     bool AnimationBounds(const RectF &slot,RectF &bounds) const override {
         bounds=Rect(slot.left,(slot.top+slot.bottom)/2-7,14,14);
         return true;
     }
-    void Paint(const Painter &p,const RectF &slot,const ColorF &fg,IDWriteTextFormat *) const override {
+    void Paint(const Painter &p,const RectF &slot,const ColorF &fg,TextFormat *) const override {
         ++paints;
         last=slot;
         matrix=p.Save();

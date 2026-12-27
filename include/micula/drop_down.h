@@ -176,8 +176,8 @@ public:
     // a way of pointing at one option, not a query that stays.
     detail::LanguageRef typedLanguage;
     std::wstring typed;
-    ULONGLONG typedAt = 0;
-    static constexpr ULONGLONG kTypeWindow = 1000;
+    std::uint64_t typedAt = 0;
+    static constexpr std::uint64_t kTypeWindow = 1000;
 
     // The panel's margin, which the list draws and this measures against.
     static constexpr float kPad = 4.0f;
@@ -213,7 +213,7 @@ public:
     }
 
     bool Focusable() const override { return true; }
-    int AccessibleType() const override { return UIA_ComboBoxControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ComboBox; }
     bool AccessibleActionable() const override { return true; }
     // **What is chosen is the control's value, not its name**: a combo box is named by the words beside
     // it -- which is the card it is on, and what `Card::Set` puts on it -- and read out as "Move files
@@ -266,7 +266,7 @@ public:
 
     float OptionIconSpace() const { return optionIcons.empty() ? 0.0f : 24.0f; }
 
-    void PaintOption(const Painter &p, int i, D2D1_RECT_F label, const D2D1_COLOR_F &color) const {
+    void PaintOption(const Painter &p, int i, RectF label, const ColorF &color) const {
         if (static_cast<std::size_t>(i) < optionIcons.size() && optionIcons[i])
             optionIcons[i].Paint(p, {label.left, label.top, label.left + 18, label.bottom}, color, p.font->icon);
         label.left += OptionIconSpace();
@@ -343,7 +343,7 @@ public:
     // scroll the page out from under the open list.
     bool Wheel(float notches) {
         if (Options().empty()) return true;
-        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+        if (KeyDown(Key::Shift)) {
             ScrollBy(notches);
             return true;
         }
@@ -405,7 +405,7 @@ public:
         // there while the rows slide up to it, which reads as the indicator having gone on ahead. The
         // column's own drawn rectangle is the same number once it has arrived, and the one the rows are
         // painted at while it has not.
-        const D2D1_RECT_F &column =
+        const RectF &column =
             scroll->content->placed ? scroll->content->drawn : scroll->content->rect;
         // Less the panel's own lag, for the same reason from the other end: the rows are painted from
         // where the panel is *drawn*, and `PlaceMarker` writes the mark from where it was arranged.
@@ -439,8 +439,8 @@ public:
     void Dismiss() override { SetOpen(false); }
     void OnBlur() override { if (open) SetOpen(false); }
 
-    bool OnKey(WPARAM vk) override {
-        if (vk == VK_ESCAPE && open) { SetOpen(false); return true; }
+    bool OnKey(KeyCode vk) override {
+        if (vk == Key::Escape && open) { SetOpen(false); return true; }
         // **A control that is off answers no key but Escape.** The arrows reach the same steps the wheel
         // does, and the wheel is the one place this was already right: a page turns the picker off while
         // it waits for what the choice it has just taken means, the list is a child of the flyout rather
@@ -448,9 +448,9 @@ public:
         // a picker that had been told not to take one. Escape stays: what is open is still the control's
         // to close, whatever it has been told about taking a choice.
         if (!enabled) return false;
-        if (vk != VK_UP && vk != VK_DOWN) return false;
+        if (vk != Key::Up && vk != Key::Down) return false;
         if (Options().empty()) return false;
-        const int dir = vk == VK_DOWN ? 1 : -1;
+        const int dir = vk == Key::Down ? 1 : -1;
         // Open, a step goes through the same path the wheel's does, so the rows travel under the mark
         // as the choice moves. Closed, the label is the only thing that moves and there is no mark on
         // screen to give way, so the ends are silent.
@@ -478,7 +478,7 @@ public:
         // Only while the list is open: a closed drop-down is a button with a label on it, and it has
         // nothing to search in.
         if (!open) return true;
-        const ULONGLONG now = GetTickCount64();
+        const std::uint64_t now = ControlMilliseconds();
         if (typedLanguage != LanguageContext()) {
             typedLanguage = LanguageContext();
             typed.clear();
@@ -528,8 +528,8 @@ public:
     // chain of parents is the difference, and the page is where a flyout's anchor has to be. The page's
     // own rectangle is left out -- it is the box the page's children are placed in, which is the space
     // the flyout is placed in too.
-    D2D1_RECT_F InPage() const {
-        D2D1_RECT_F r = rect;
+    RectF InPage() const {
+        RectF r = rect;
         for (const Widget *p = parent; p && p->parent; p = p->parent) {
             r.left += p->rect.left;
             r.top += p->rect.top;
@@ -571,7 +571,7 @@ struct DropDownList : Widget {
     // lights up under a finger.
     int Hot() const { return hover ? UnderHand() : -1; }
     int UnderHand() const {
-        const D2D1_POINT_2F at = Cursor();
+        const PointF at = Cursor();
         if (!Inside(rect, at.x, at.y)) return -1;
         return RowAt(at.y);
     }
@@ -648,7 +648,7 @@ struct DropDownList : Widget {
         const int lit = Hot();
         for (int i = 0; i < Count(); i++) {
             const float top = RowTop(i);
-            const D2D1_RECT_F row = { rect.left + DropDown::kPad, top,
+            const RectF row = { rect.left + DropDown::kPad, top,
                                       rect.right - DropDown::kPad, top + RowH() };
             // A row of a list is filled the way WinUI's combo box item is -- `SubtleFillColorSecondary`
             // under the pointer, `SubtleFillColorTertiary` while it is pressed. See `Palette::subtlePressed`.
@@ -661,7 +661,7 @@ struct DropDownList : Widget {
         }
     }
 
-    int AccessibleType() const override { return UIA_ListControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::List; }
 
     // **The rows, one element each.** A list of forty options is one widget and forty things a client
     // has to be able to read one at a time -- "Row 14, 15 of 40, selected" -- so the children of this
@@ -673,13 +673,13 @@ struct DropDownList : Widget {
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= Count()) return false;
         out.name = dd->Options()[i].c_str();
-        out.type = UIA_ListItemControlTypeId;
+        out.SetRole(AccessibleRole::ListItem);
         out.index = i;                        // the page's own number for the option
         out.selected = (i == dd->selected);
         const float top = RowTop(i);
         out.box = { rect.left + DropDown::kPad, top, rect.right - DropDown::kPad, top + RowH() };
         // A row the panel has scrolled past is one a client is told about and cannot reach.
-        const D2D1_RECT_F seen = VisibleArea();
+        const RectF seen = VisibleArea();
         out.onscreen = out.box.bottom > seen.top && out.box.top < seen.bottom;
         return true;
     }
@@ -741,7 +741,7 @@ inline void DropDown::Press(bool glide) {
     if (!scroll || !flyout) return;
     const float rowH = RowH();
     const int n = (int)Options().size();
-    const D2D1_RECT_F here = InPage();
+    const RectF here = InPage();
     const float anchor = (here.top + here.bottom) / 2.0f;
     // **The room, worked out the way the flyout will get it**: the page's own box, in the page's own
     // space, which is the box a layer is covered with -- the same rectangle `FlyoutLayout::Arrange` is

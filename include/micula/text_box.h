@@ -6,6 +6,7 @@
 #include "scroll_bar.h"
 #include "glyphs.h"   // the cross in the delete button
 #include "text_run.h"
+#include "text_layout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -91,7 +92,7 @@ struct TextBox : Widget {
     size_t anchor = 0;      // the other end of the selection; equal to caret when none
     // **Where the caret is trying to be, while the keys moving it are vertical ones.** Down through a line
     // shorter than the column somebody was on clamps the caret to that line's end, and the run of presses
-    // has to come back out to the column it started from rather than creep leftwards -- see `VK_UP`. In the
+    // has to come back out to the column it started from rather than creep leftwards -- see `Key::Up`. In the
     // layout's own x, and -1 when there is no such run. An editor does this and the platform's own edit
     // control does not: that one takes the column it finds on the line it is leaving, so a run of presses
     // through a short line walks a caret leftwards and leaves it there.
@@ -493,7 +494,7 @@ public:
     // about the format and not a label -- a client reading "C:\Path\to\folder" out as the name of
     // the field is worse than reading nothing -- so the page names the field with `accessibleName`,
     // which is what the words beside it are for. See the Accessibility section of docs/window.md.
-    int AccessibleType() const override { return UIA_EditControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Edit; }
     // **What typing into it is.** The text goes in through `onChange` and is committed, because a field
     // a client has just filled in is a field that has been filled in -- a page that only listens for a
     // commit would otherwise never hear about it -- and the caret goes to the end, as it does after a
@@ -1218,7 +1219,7 @@ public:
             return {};
         const auto point = w->LocalPoint(this, position.pointer.x, position.pointer.y);
         const auto index = IndexAtPoint(point.x, point.y);
-        const bool move = selection->source == this && !(GetKeyState(VK_CONTROL) & 0x8000);
+        const bool move = selection->source == this && !KeyDown(Key::Control);
         LocalDrop offer{static_cast<std::uint64_t>(uid), w->DrawnBox(this), position.pointer, {}};
         if (!move || (selection->original == text && (index < selection->first || index > selection->last))) {
             offer.commit = [this, index, move](const LocalDrag &source, const DragPosition &) {
@@ -1330,13 +1331,13 @@ public:
         size_t under = 0;
         bool insideText = false;
         const size_t at = IndexAtPoint(x, y, &under, &insideText);
-        const DWORD now = (DWORD)GetMessageTime();
+        const DWORD now = InputMessageTime();
         Surface *w = surface();
         const float slop = (float)GetSystemMetrics(SM_CXDOUBLECLK) / 2.0f /
                            (w ? w->scale() : 1.0f);
-        const bool twice = lastPressTime != 0 && now - lastPressTime <= GetDoubleClickTime() &&
+        const bool twice = lastPressTime != 0 && now - lastPressTime <= DoubleClickMilliseconds() &&
                            std::fabs(x - lastPressX) <= slop;
-        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool shift = KeyDown(Key::Shift);
         lastPressX = x;
         if (twice && !shift) {
             SelectPieceAt(under);
@@ -1422,7 +1423,7 @@ public:
         // Asked before anything moves: what fits depends on the length the text will stand at, and
         // the selection is on its way out. Answered either way -- a character this field will not
         // take is still this field's to answer for, and returning false here would hand it to the
-        // window as a mnemonic. See the note on VK_SPACE below.
+        // window as a mnemonic. See the note on Key::Space below.
         const std::wstring ok = Admitted(std::wstring(1, ch), Base(), false);
         if (ok.empty()) return true;
         DeleteSelection();
@@ -1433,14 +1434,14 @@ public:
         return true;
     }
 
-    bool OnKey(WPARAM vk) override {
+    bool OnKey(KeyCode vk) override {
         if (!enabled) return false;
-        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        const bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool shift = KeyDown(Key::Shift);
+        const bool ctrl  = KeyDown(Key::Control);
         // **The column is kept across a run of vertical moves and nothing else.** A letter, a click, the
         // clipboard move the caret somewhere somebody chose, and a column remembered from before that is
         // not the column they are on. See `preferredX`.
-        const bool vertical = (vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR || vk == VK_NEXT);
+        const bool vertical = (vk == Key::Up || vk == Key::Down || vk == Key::PageUp || vk == Key::PageDown);
         if (!vertical) preferredX = -1.0f;
 
         if (ctrl) {
@@ -1448,13 +1449,13 @@ public:
             switch (vk) {
             case 'A': anchor = 0; caret = text.size(); return true;
             // **The whole text**, which is what Home and End used to be before a field could have more
-            // than one line of them; the plain keys are the line's. See VK_HOME below.
-            case VK_HOME: caret = 0; if (!shift) anchor = caret; return true;
-            case VK_END:  caret = text.size(); if (!shift) anchor = caret; return true;
+            // than one line of them; the plain keys are the line's. See Key::Home below.
+            case Key::Home: caret = 0; if (!shift) anchor = caret; return true;
+            case Key::End:  caret = text.size(); if (!shift) anchor = caret; return true;
             // **The other way to finish a value**, and the one a field with more than one line
             // needs: Enter is a line break there, so leaving the field is what a commit would
-            // otherwise have to wait for. See VK_RETURN below.
-            case VK_RETURN: Commit(); return true;
+            // otherwise have to wait for. See Key::Enter below.
+            case Key::Enter: Commit(); return true;
             case 'C': if (HasSelection()) micula::SetClipboardText(hwnd, Selected());
                       return true;
             // **Cut and paste are the clipboard changing the text**, which a read-only field does not
@@ -1481,7 +1482,7 @@ public:
         }
 
         switch (vk) {
-        case VK_RETURN: {
+        case Key::Enter: {
             // Consumed rather than left to the window, which would otherwise read it
             // as the default button while the person was still in the field. **One line and it is the
             // end of the value**; more than one and it is a line break, which is what a field the
@@ -1504,36 +1505,36 @@ public:
             ScrollToCaret();
             return true;
         }
-        case VK_SPACE:
+        case Key::Space:
             // The space itself arrives as WM_CHAR. The key is consumed so the window does
             // not also read it as "operate the focused control" -- see OnClick.
             return true;
-        case VK_LEFT:
+        case Key::Left:
             caret = PrevIndex(caret);
             if (!shift) anchor = caret;
             break;
-        case VK_RIGHT:
+        case Key::Right:
             caret = NextIndex(caret);
             if (!shift) anchor = caret;
             break;
-        case VK_HOME:
-        case VK_END: {
+        case Key::Home:
+        case Key::End: {
             // **The line the caret is on**, as the layout drew it: wrapping means the end of a line is the
             // end of a wrap rather than of a paragraph, and that is what somebody pressing End is looking
             // at. A field with one line has one of these, so this is what it has always done there.
             const std::vector<Line> rows = Lines();
-            if (rows.empty()) caret = vk == VK_HOME ? 0 : text.size();
+            if (rows.empty()) caret = vk == Key::Home ? 0 : text.size();
             else {
                 const size_t at = LineAt(rows, caret);
-                caret = vk == VK_HOME ? rows[at].first : rows[at].end;
+                caret = vk == Key::Home ? rows[at].first : rows[at].end;
             }
             if (!shift) anchor = caret;
             break;
         }
-        case VK_UP:
-        case VK_DOWN:
-        case VK_PRIOR:
-        case VK_NEXT: {
+        case Key::Up:
+        case Key::Down:
+        case Key::PageUp:
+        case Key::PageDown: {
             // **A field with one line has nothing for these to do**, and a long line whose caret jumps to
             // its end because somebody brushed the key is an annoyance with no reason behind it: the key
             // goes on to whoever else wants it. (The window moves the focus on Tab and on nothing else, so
@@ -1542,15 +1543,15 @@ public:
             // **The column comes along**, which is the whole of what the x remembered below is for: a
             // short line in the middle clamps the caret while it is there and gives the column back on the
             // far side, instead of the caret sliding leftwards for every line it passes.
-            const bool up = (vk == VK_UP || vk == VK_PRIOR);
-            const int  by = (vk == VK_PRIOR || vk == VK_NEXT) ? PageLines() : 1;
+            const bool up = (vk == Key::Up || vk == Key::PageUp);
+            const int  by = (vk == Key::PageUp || vk == Key::PageDown) ? PageLines() : 1;
             // The line is clamped to the ones that exist and a target on the line the caret is already on
             // is not a move: that is what leaves the caret alone at both ends. See `MoveLines`.
             MoveLines(up ? -by : by);
             if (!shift) anchor = caret;
             break;
         }
-        case VK_BACK:
+        case Key::Backspace:
             if (readOnly) return true;
             if (HasSelection()) DeleteSelection();
             else if (caret > 0) {
@@ -1563,7 +1564,7 @@ public:
             else return true;
             Changed();
             break;
-        case VK_DELETE:
+        case Key::Delete:
             if (readOnly) return true;
             if (HasSelection()) DeleteSelection();
             else if (caret < text.size()) {
@@ -1709,7 +1710,7 @@ public:
         const D2D1_RECT_F inner = { InnerLeft(), InnerTop(), InnerLeft() + InnerWidth(),
                                     InnerTop() + InnerHeight() };
         if (Width(inner) <= 0.0f || Height(inner) <= 0.0f) return;
-        p.rt->PushAxisAlignedClip(inner, D2D1_ANTIALIAS_MODE_ALIASED);
+        p.PushClip(inner);
 
         // **Where the layout goes.** One line: where the text has always been centred, and the hit
         // test asks about the column alone. More than one: the first line where that same text would
@@ -1769,7 +1770,7 @@ public:
                     p.Fill({ inner.left + a, top, inner.left + b, bottom }, wash);
                 }
             }
-            ID2D1Brush *ink = p.Brush(enabled ? c.textPrimary : c.textDisabled);
+            const auto ink = enabled ? c.textPrimary : c.textDisabled;
             // Vertically centred by hand for one line: the layout is drawn from its origin and its own
             // height is the line height, not the box's. More than one and the origin above is what has
             // already worked that out.
@@ -1780,7 +1781,7 @@ public:
             // carried down whole -- and out of the box in one that does not, where the scroll has followed
             // it. The pre-edit is in the field's own font and on the field's own line because it is in the
             // field's own layout; see `EnsureComposed`.
-            p.rt->DrawTextLayout(D2D1::Point2F(originX, originY), body, ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            TextLayout(body).Paint(p, Point(originX, originY), ink);
         }
 
         // **The dotted line under the composition**, which is what Windows has always put under one. This is
@@ -1850,7 +1851,7 @@ public:
                 p.Line(x, y, x, y + h, c.textPrimary, 1.0f);
             }
         }
-        p.rt->PopAxisAlignedClip();
+        p.PopClip();
     }
 };
 
@@ -1871,7 +1872,7 @@ struct ClearButton : Widget {
         }));
     }
 
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
     const wchar_t *AccessibleName() const override {

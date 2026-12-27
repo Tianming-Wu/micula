@@ -99,7 +99,7 @@ struct ProgressRing : Widget {
     // A progress ring to a screen reader is a progress bar: the same fact, the same control type.
     // The percentage too, unless it is the indeterminate one, which has no number to report and 0%
     // is a value that was never there.
-    int AccessibleType() const override { return UIA_ProgressBarControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ProgressBar; }
     bool AccessibleValue(std::wstring &out) const override {
         if (indeterminate) return false;
         out = std::to_wstring((int)(std::clamp(value, 0.0f, 1.0f) * 100.0f + 0.5f)) + L"%";
@@ -124,7 +124,7 @@ struct ProgressRing : Widget {
         const float cy = (rect.top + rect.bottom) * 0.5f;
         const float r = d * kRadiusRatio;
         const float w = d * kStrokeRatio;
-        const D2D1_COLOR_F col = style == RingStyle::Accent ? c.accent : c.textSecondary;
+        const ColorF col = style == RingStyle::Accent ? c.accent : c.textSecondary;
 
         const bool clockwise = direction == RingDirection::Clockwise;
         const float sign = clockwise ? 1.0f : -1.0f;
@@ -144,68 +144,13 @@ struct ProgressRing : Widget {
             // whole", and a ring that has no whole has no part of it to be. Drawn whatever the value
             // is, nought included -- an empty track is what a ring at the start of its value looks
             // like, and the alternative is a control that has gone missing.
-            p.rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
-                              p.Brush(c.controlStroke), w);
+            p.StrokeEllipse(cx, cy, r, r, c.controlStroke, w);
         }
 
-        // A full circle is not an arc: its two end points are the same point, and Direct2D draws a
-        // figure from a point to itself as nothing at all. A determinate ring at 100% is a circle.
-        if (sweep >= 360.0f) {
-            p.rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), p.Brush(col), w, Stroke(p));
-            return;
-        }
-        if (sweep <= 0.0f) return;
-
-        ID2D1Factory *factory = nullptr;
-        p.rt->GetFactory(&factory);
-        if (!factory) return;
-        ID2D1PathGeometry *geo = nullptr;
-        if (FAILED(factory->CreatePathGeometry(&geo)) || !geo) return;
-
-        const auto point = [&](float degrees) {
-            const float a = degrees * 3.14159265f / 180.0f;
-            return D2D1::Point2F(cx + r * std::cos(a), cy + r * std::sin(a));
-        };
-
-        // Made per frame rather than kept: a geometry is immutable once its sink is closed, and this
-        // one is a different arc every frame. It is two points.
-        ID2D1GeometrySink *sink = nullptr;
-        if (SUCCEEDED(geo->Open(&sink)) && sink) {
-            sink->BeginFigure(point(start), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink->AddArc(D2D1::ArcSegment(point(start + sign * sweep), D2D1::SizeF(r, r), 0.0f,
-                                          clockwise ? D2D1_SWEEP_DIRECTION_CLOCKWISE
-                                                    : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                                          sweep > kHalfDeg ? D2D1_ARC_SIZE_LARGE
-                                                           : D2D1_ARC_SIZE_SMALL));
-            sink->EndFigure(D2D1_FIGURE_END_OPEN);
-            sink->Close();
-            sink->Release();
-            p.rt->DrawGeometry(geo, p.Brush(col), w, Stroke(p));
-        }
-        geo->Release();
+        if (sweep > 0) p.Arc(cx, cy, r, start, sign * sweep, col, w, &arcStyle_);
     }
-
-    // Round ends, made once: an arc without them has sawn-off ends and reads as a broken ring.
-    ~ProgressRing() override {
-        if (m_stroke) m_stroke->Release();
-    }
-
 private:
-    ID2D1StrokeStyle *Stroke(const Painter &p) const {
-        if (m_stroke) return m_stroke;
-        ID2D1Factory *factory = nullptr;
-        p.rt->GetFactory(&factory);
-        if (!factory) return nullptr;
-        const D2D1_STROKE_STYLE_PROPERTIES props = D2D1::StrokeStyleProperties(
-            D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-            D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
-        factory->CreateStrokeStyle(props, nullptr, 0, &m_stroke);
-        return m_stroke;
-    }
-
-    // Mutable because it is made on the first paint and read from then on, and a widget's paint is
-    // const.
-    mutable ID2D1StrokeStyle *m_stroke = nullptr;
+    Painter::ArcStyle arcStyle_;
 };
 
 }  // namespace micula

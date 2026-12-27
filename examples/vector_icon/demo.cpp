@@ -93,8 +93,7 @@ int main(int argc, char **argv) {
     for (int index : {1,2,3,0}) {
         if (!nav->Select(index) || !nav->pane->IconPlaying()) return 2;
         for (int frame=0; frame<120; ++frame) {
-            if (demo.layoutDirty) demo.ArrangeTree();
-            demo.Tick(1.f/60);
+            demo.AdvanceFrame(1.f/60);
             if (frame==8 || frame==119) demo.Paint();
         }
         if (nav->pane->IconPlaying() || demo.Animating() != (index==2)) return 3+index;

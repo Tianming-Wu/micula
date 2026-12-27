@@ -1,6 +1,8 @@
 // Micula / drag_drop.h
 #pragma once
 
+#ifdef _WIN32
+
 #include "theme.h"
 
 #include <ole2.h>
@@ -390,3 +392,5 @@ inline DragResult StartDrag(const DragData &data, DropAction allowed = DropActio
 }
 
 }  // namespace micula
+
+#endif // _WIN32

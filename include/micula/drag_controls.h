@@ -1,6 +1,8 @@
 // Micula / drag_controls.h
 #pragma once
 
+#ifdef _WIN32
+
 #include "window.h"
 
 namespace micula {
@@ -88,3 +90,5 @@ public:
 };
 
 }  // namespace micula
+
+#endif // _WIN32

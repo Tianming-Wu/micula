@@ -106,6 +106,11 @@ struct TabsDemo : Window {
         editor->lines = 10;
         editor->SetPlaceholder(L"在这里输入文字");
         nav->BindCaptionTabs(*tabs,pages);
+        auto *back = SetBackButton([this] { nav->Select(0); });
+        back->SetAccessibleName(L"返回主页");
+        back->SetTips(L"返回主页");
+        SetBackButtonEnabled(false);
+        nav->onSelect = [this](int page) { SetBackButtonEnabled(page != 0); };
         nav->SetTabLayout(CaptionTabLayout::Fixed,38);
         tabs->onSelectionChanged = [this](int i) {
             pages->Show(i < 0 ? nullptr : views[i].page, PageTransition::None);

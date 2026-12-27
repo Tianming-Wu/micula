@@ -101,7 +101,7 @@ struct MenuPanel : Widget {
     void OnRelease() override;
     // The rows are what this widget *is*, rather than widgets it has: see `Widget::Item`, which is the
     // same answer a list of countries gives. One element per row, and no widget per row.
-    int AccessibleType() const override { return UIA_MenuControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Menu; }
     int AccessibleItems() const override;
     std::vector<int> AccessibleSelection() const override;
     bool AccessibleItem(int i, Item &out) const override;
@@ -406,7 +406,7 @@ struct Menu : Popup {
         // origin goes back on here. Two spaces, one line apart: this is the arithmetic that was wrong in
         // `RowAt` before, and it is written out rather than folded into `ScreenBox` so that the space
         // `ScreenBox` wants stays the same one everything else uses.
-        const D2D1_RECT_F rowBox = { panel->rect.left + kPad, panel->rect.top + r.top,
+        const RectF rowBox = { panel->rect.left + kPad, panel->rect.top + r.top,
                                      panel->rect.left + RowRight(), panel->rect.top + r.top + r.h };
         const RECT box = ScreenBox(panel, rowBox);
         // **The row's own box is what a submenu hangs off**, and the child's left edge lands `kSubOverlap`
@@ -468,7 +468,7 @@ struct Menu : Popup {
     // half a second goes by with nothing opening, at which point the hand may have gone back to browsing and the
     // wait is owed again: which is what the shell's own menus do, and the cost of being wrong about it is only a
     // menu that waited when it did not have to.
-    DWORD subbedAt = 0;
+    std::uint64_t subbedAt = 0;
     // **And the menu this one came from**, which is what a chain is: a row that is picked is a menu that is
     // over, all of it, and the level that was picked does not know the levels above it without this. See
     // `Dismiss`.
@@ -550,30 +550,30 @@ struct Menu : Popup {
         switch (m) {
         case WM_KEYDOWN:
             switch (wp) {
-            case VK_DOWN:   MoveHighlight(NextPickable(hot < 0 ? -1 : hot, 1)); return true;
-            case VK_UP:     MoveHighlight(NextPickable(hot < 0 ? (int)rows.size() : hot, -1)); return true;
-            case VK_HOME:   MoveHighlight(NextPickable(-1, 1)); return true;
-            case VK_END:    MoveHighlight(NextPickable((int)rows.size(), -1)); return true;
+            case Key::Down:   MoveHighlight(NextPickable(hot < 0 ? -1 : hot, 1)); return true;
+            case Key::Up:     MoveHighlight(NextPickable(hot < 0 ? (int)rows.size() : hot, -1)); return true;
+            case Key::Home:   MoveHighlight(NextPickable(-1, 1)); return true;
+            case Key::End:    MoveHighlight(NextPickable((int)rows.size(), -1)); return true;
             // **Right is "into the row" and left is "back out of it"**, which is what the two arrows mean
             // inside a menu: a row that holds a submenu opens it, and one that does not has nothing to the
             // right of it. The keys do not wait for the dwell -- that delay is for a hand that is on its way
             // somewhere, and an arrow key is already a statement about where somebody wants to be.
-            case VK_RIGHT:
+            case Key::Right:
                 if (hot < 0 || hot >= (int)rows.size() || rows[hot].kind != Row::Kind::Sub) return false;
                 OpenSub(hot);
                 return true;
-            case VK_LEFT:
+            case Key::Left:
                 if (!SubShown()) return false;
                 CloseSub();
                 return true;
-            case VK_RETURN:
+            case Key::Enter:
                 if (hot >= 0 && hot < (int)rows.size() && rows[hot].kind == Row::Kind::Sub) {
                     OpenSub(hot, true);
                     return true;
                 }
                 Pick(hot);
                 return true;
-            case VK_ESCAPE:
+            case Key::Escape:
                 // One level at a time: the menu in front goes first, and the one it came from is still there
                 // for the next Esc. A menu with no submenu open closes itself, as it always did.
                 if (SubShown()) {
@@ -768,9 +768,9 @@ struct Menu : Popup {
             // the shell's cascading menus do, and waiting a second time for a hand that has already waited once
             // is the one thing about a submenu that reads as a fault. **For half a second**, though: a hand that
             // has been over ordinary rows for longer than that may be browsing again, and then the wait is owed.
-            const bool fresh = subbedAt != 0 && (DWORD)(GetTickCount() - subbedAt) < kSubGrace;
+            const bool fresh = subbedAt != 0 && ControlMilliseconds() - subbedAt < kSubGrace;
             if (hadSub || fresh) {
-                subbedAt = GetTickCount();
+                subbedAt = ControlMilliseconds();
                 OpenSub(to);
             } else {
                 open.Start(this, MenuDwell(), [this] {
@@ -780,7 +780,7 @@ struct Menu : Popup {
                     // every way in that reaches it -- this is the way that does not: a row that holds nothing, or one
                     // the hand had already left by the time it fired.
                     open.Stop();
-                    subbedAt = GetTickCount();
+                    subbedAt = ControlMilliseconds();
                     OpenSub(hot);
                 });
             }
@@ -1185,7 +1185,7 @@ inline void MenuPanel::Paint(const Painter &p) {
     // shadow's left and top would be cut off by the window's edge: the menu's own version of the wedge a tip
     // had. What the widget draws *around* itself is not clipped (see `PaintTree`), which is how the shadow
     // gets out into the margin the window keeps for it.
-    const D2D1_RECT_F box = rect;
+    const RectF box = rect;
     p.Shadow(box, Menu::kRadius, 1.0f, Menu::kShadowReach, Menu::kShadowDrop);
     p.FillRound(box, Menu::kRadius, p.pal->flyoutBg);
     p.StrokeRound(box, Menu::kRadius, p.pal->flyoutStroke);
@@ -1195,13 +1195,11 @@ inline void MenuPanel::Paint(const Painter &p) {
     // drawn over the padding. The shadow, the fill and the stroke are outside the clip: those are the panel
     // itself, and the shadow is drawn outside its own rectangle as well. A rectangular clip is all it takes --
     // the rows are inset from the panel by the padding, so no row's corner is near the rounded one.
-    p.rt->PushAxisAlignedClip(
-        { box.left, box.top + Menu::kPad, box.right, box.top + Menu::kPad + menu->viewH },
-        D2D1_ANTIALIAS_MODE_ALIASED);
+    p.PushClip({ box.left, box.top + Menu::kPad, box.right, box.top + Menu::kPad + menu->viewH });
     for (size_t i = 0; i < menu->rows.size(); i++) {
         const Menu::Row &r = menu->rows[i];
         // The rows are placed from the panel: `Row::top` is measured from the panel's own top edge.
-        const D2D1_RECT_F row = { box.left + Menu::kPad, box.top + r.top, box.left + menu->RowRight(),
+        const RectF row = { box.left + Menu::kPad, box.top + r.top, box.left + menu->RowRight(),
                                   box.top + r.top + r.h };
         if (r.kind == Menu::Row::Kind::Separator) {
             // The line is inset from the rows rather than drawn edge to edge: it divides the *rows*, and a
@@ -1213,7 +1211,7 @@ inline void MenuPanel::Paint(const Painter &p) {
         }
         if (((int)i == menu->hot || (menu->hot < 0 && (int)i == menu->subRow && menu->SubShown())) &&
             r.enabled) p.FillRound(row, Menu::kRowRadius, p.pal->subtleHover);
-        const D2D1_COLOR_F fg = r.enabled ? p.pal->textPrimary : p.pal->textDisabled;
+        const ColorF fg = r.enabled ? p.pal->textPrimary : p.pal->textDisabled;
         float left = row.left + Menu::kRowPad;
         float right = row.right - Menu::kRowPad;
         if (menu->iconColumn) {
@@ -1249,7 +1247,7 @@ inline void MenuPanel::Paint(const Painter &p) {
         // this loop and nothing else.
         p.Text(r.text.Get(menu->LanguageContext()), { left, row.top, right, row.bottom }, p.font->body, fg);
     }
-    p.rt->PopAxisAlignedClip();
+    p.PopClip();
 }
 
 inline bool MenuPanel::OnWheel(float /*x*/, float /*y*/, float notches) {
@@ -1333,7 +1331,7 @@ inline bool MenuPanel::AccessibleItem(int i, Item &out) const {
     if (!menu || i < 0 || i >= (int)menu->rows.size()) return false;
     const Menu::Row &r = menu->rows[i];
     out.name = r.text.Get(menu->LanguageContext()).c_str();
-    out.type = r.kind == Menu::Row::Kind::Separator ? UIA_SeparatorControlTypeId : UIA_MenuItemControlTypeId;
+    out.SetRole(r.kind == Menu::Row::Kind::Separator ? AccessibleRole::Separator : AccessibleRole::MenuItem);
     out.index = i;
     out.selected = r.checked;
     // The row's box in the space the panel's own `rect` is in, which is the space a widget's items are

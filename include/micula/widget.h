@@ -13,8 +13,7 @@
 #include "local_drag.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
-#include <uiautomationcore.h>
-#include <uiautomationclient.h>     // the UIA_* control type ids
+#include "accessibility.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,23 +46,25 @@ enum class Space {
 
 // An arranged rectangle, and where it is being drawn. A widget is only ever in one of these states,
 // which is what lets `Animating` answer with a comparison.
-inline bool SameRect(const D2D1_RECT_F &a, const D2D1_RECT_F &b) {
+inline bool SameRect(const RectF &a, const RectF &b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 
 // The four geometry helpers everything reaches for. They live here rather than beside the painter
 // because a widget is the thing that has a rectangle.
-inline D2D1_RECT_F Rect(float x, float y, float w, float h) { return { x, y, x + w, y + h }; }
-inline float Width(const D2D1_RECT_F &r)  { return r.right - r.left; }
-inline float Height(const D2D1_RECT_F &r) { return r.bottom - r.top; }
-inline bool Inside(const D2D1_RECT_F &r, float x, float y) {
+inline RectF Rect(float x, float y, float w, float h) { return { x, y, x + w, y + h }; }
+inline float Width(const RectF &r)  { return r.right - r.left; }
+inline float Height(const RectF &r) { return r.bottom - r.top; }
+inline bool Inside(const RectF &r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
+#ifdef _WIN32
 struct OleDrag;
 struct DropHandler;
 struct DropEvent;
 enum class DropAction : DWORD;
+#endif
 
 struct Widget {
     Widget() = default;
@@ -104,6 +105,7 @@ public:
 
     // Call during OnPress to offer an in-process drag for this press.
     bool ArmDrag(LocalDrag drag);
+#ifdef _WIN32
     // From a left-mouse OnPress, claim this gesture for Windows OLE drag and drop.
     bool ArmOleDrag(OleDrag drag);
     void SetDropHandler(DropHandler handler);
@@ -111,6 +113,7 @@ public:
     virtual DropAction OnDropOver(const DropEvent &event);
     virtual void OnDropHoverChanged(bool inside);
     virtual bool OnDrop(const DropEvent &event, DropAction action);
+#endif
     virtual std::optional<LocalDrop> QueryDrop(const LocalDrag &, const DragPosition &) { return {}; }
 
     // What arranges the children of this node. Null, and they keep the rectangles they were given,
@@ -143,8 +146,8 @@ public:
     float hoverT = 0.0f, pressT = 0.0f, focusT = 0.0f;
 
     // ---- where it is -------------------------------------------------------------------------
-    D2D1_RECT_F rect = {};      // what the parent's layout arranged, in the parent's space
-    D2D1_RECT_F drawn = {};     // the layout box gliding toward `rect`
+    RectF rect = {};      // what the parent's layout arranged, in the parent's space
+    RectF drawn = {};     // the layout box gliding toward `rect`
     bool placed = false;        // false until the first arrangement, and the first one never glides
     Space space = Space::Parent;
 
@@ -189,7 +192,7 @@ public:
     // The area outside `rect` -- in the widget's own space -- where it wants OnPointerMove as well.
     // Empty for a widget that only answers to itself. Moves only: a press here is a press on
     // whatever is behind, so this widens what a widget sees, not what it takes.
-    virtual D2D1_RECT_F ExternalRegion() const { return {}; }
+    virtual RectF ExternalRegion() const { return {}; }
     // A wheel turned over this widget, in its own space; `notches` is positive away from the user.
     // Return true to keep it from the container, which would otherwise scroll.
     virtual bool OnWheel(float /*x*/, float /*y*/, float /*notches*/) { return false; }
@@ -203,7 +206,7 @@ public:
     virtual void Dismiss() {}
     // The host window lost activation. Transient controls dismiss by default.
     virtual void OnWindowDeactivated() { Dismiss(); }
-    virtual bool OnKey(WPARAM /*vk*/) { return false; }
+    virtual bool OnKey(KeyCode /*vk*/) { return false; }
     virtual bool OnChar(wchar_t /*c*/) { return false; }
     // **What an input method is composing, before any of it is committed.** An application that draws its
     // own composition is handed the pre-edit as it changes and is expected to draw it where the caret is;
@@ -228,7 +231,7 @@ public:
     // composition is drawn by the widget now -- see `OnComposition` -- so this is no longer about the
     // pre-edit: the list of characters to choose from is the input method's own interface, and it is
     // placed from here.
-    virtual bool CaretPoint(D2D1_POINT_2F * /*out*/) const { return false; }
+    virtual bool CaretPoint(PointF * /*out*/) const { return false; }
     // **The line the caret is on, which is what an input method's own windows are placed against.**
     // `CaretPoint` answers *where*; a candidate list is placed against a line rather than against a
     // point -- one line-height below the top of this one -- so an input method needs the line's own box:
@@ -241,7 +244,7 @@ public:
         float top = 0;                        // DIPs, this widget's own space, as `CaretPoint` answers
         float baseline = 0;                   // DIPs, the same space: where the text sits on the line
         float height = 0;                     // DIPs, the height of that line
-        IDWriteTextFormat *format = nullptr;  // borrowed, and may be null
+        TextFormat *format = nullptr;  // borrowed, and may be null
     };
     // The type is the *line* rather than the style because a member type and a member function cannot
     // share a name, and the question this asks is what the IME wants: the line under the caret.
@@ -305,10 +308,10 @@ public:
     // window that answers, with the last place *any* hand went. A finger does not move the mouse, so a
     // control reading the cursor itself would be pointing at a place nobody is pointing at: which is
     // exactly what a pane's rows and a list's rows did, and why neither could be clicked with a finger.
-    D2D1_POINT_2F Cursor() const;
+    PointF Cursor() const;
     // How much room this widget really has: the page's box in its own space, and a container's clip
     // once containers clip. For a control deciding whether something it would show fits.
-    D2D1_RECT_F VisibleArea(bool includeOwnClip = true) const;
+    RectF VisibleArea(bool includeOwnClip = true) const;
     // Whether any of this widget is inside everything that clips it -- which for a widget a container
     // has carried out of its window is none of it. `VisibleArea` alone is the room the widget has, and
     // that stays as large as the container however far the widget has gone, so it is the widget's own
@@ -344,7 +347,7 @@ public:
     // ArrangeSubtree), and the walk is here, where `Layer` is not yet a complete type. A widget that
     // is not a layer is never asked, which is why the answer below is a whole box rather than an
     // error.
-    virtual D2D1_RECT_F Cover(const Room &room, const Widget &hostLayout) const {
+    virtual RectF Cover(const Room &room, const Widget &hostLayout) const {
         (void)hostLayout;
         return { 0.0f, 0.0f, room.width, room.height };
     }
@@ -361,7 +364,7 @@ public:
     // that part is *drawn* when the widget itself is on its way somewhere -- a clip is a box the eye
     // sees, so it is the drawn box that has to hold. See `Clips`, `VisibleArea`, and `Flyout::Reveal`,
     // which is a panel arriving: the window onto the rows is what grows, and the rows stand still.
-    virtual D2D1_RECT_F ClipBox() const { return rect; }
+    virtual RectF ClipBox() const { return rect; }
     // Optional rounded window onto children; zero keeps the inexpensive rectangular clip.
     virtual Corners ClipCorners() const { return {}; }
     // Called after a layout changes the drawn box. A container whose child windows follow that
@@ -383,7 +386,7 @@ public:
     // A continuous animation confined to this widget's drawn box.
     bool ContinuousAnimation(float width, float height) const;
     // A smaller animated part, in the same coordinates as rect.
-    bool ContinuousAnimation(const D2D1_RECT_F &part) const;
+    bool ContinuousAnimation(const RectF &part) const;
     virtual bool Animating() const {
         if (hoverT != Want(hover) || pressT != Want(PressedVisual()) || focusT != Want(focus))
             return true;
@@ -462,7 +465,8 @@ public:
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
 private:
-    detail::ControlText accessiblename_;
+    detail::ControlText accessiblename_, accessibleDescription_;
+    std::wstring automationId_;
 public:
     const std::wstring &GetAccessibleName() const { return accessiblename_.Get(LanguageContext()); }
     void SetAccessibleName(micula::Text value) {
@@ -470,6 +474,13 @@ public:
         InvalidateLayout();
         Invalidate();
     }
+    const std::wstring &GetAutomationId() const { return automationId_; }
+    void SetAutomationId(std::wstring id) { automationId_ = std::move(id); }
+    const std::wstring &GetAccessibleDescription() const {
+        const auto &description = accessibleDescription_.Get(LanguageContext());
+        return description.empty() ? GetTips() : description;
+    }
+    void SetAccessibleDescription(micula::Text value) { accessibleDescription_.Set(std::move(value)); }
     bool useParentName = false;
     // A subtree may still be painting its closing animation after it has logically collapsed.
     // Its elements leave the automation tree immediately, without destroying the widgets.
@@ -484,7 +495,13 @@ public:
     }
     // Custom rather than Pane: a widget that has not said what it is has not said it is a container
     // either, and a client guessing from Custom guesses less wrong.
-    virtual int AccessibleType() const { return UIA_CustomControlTypeId; }
+    virtual AccessibleRole DescribeRole() const { return AccessibleRole::Custom; }
+    virtual int AccessibleType() const { return detail::LegacyControlType(DescribeRole()); }
+    AccessibleRole GetAccessibleRole() const {
+        const auto role = DescribeRole();
+        const int type = AccessibleType();
+        return detail::LegacyControlType(role) == type ? role : detail::RoleFromControlType(type);
+    }
     // -1 when this is not a switch; otherwise 0 off, 1 on, 2 indeterminate.
     virtual int AccessibleToggle() const { return -1; }
     // False when there is no value worth reading. True fills `out` with what a screen reader should
@@ -506,7 +523,14 @@ public:
     // from zero, and neither of those is the place.
     struct Item {
         const wchar_t *name = nullptr;   // what a screen reader reads out
-        int type = UIA_ListItemControlTypeId;
+        int type = detail::LegacyControlType(AccessibleRole::ListItem);
+        AccessibleRole GetAccessibleRole() const {
+            return detail::LegacyControlType(semanticRole) == type ? semanticRole : detail::RoleFromControlType(type);
+        }
+        void SetRole(AccessibleRole role) {
+            semanticRole = role;
+            type = detail::LegacyControlType(role);
+        }
         int index = -1;                  // the page's own number for it, when it has one
         bool selected = false;
         // Where it is drawn **in the space this widget's `rect` is measured in** -- the space a pointer hook
@@ -515,12 +539,13 @@ public:
         // carried out of its panel is an item a client is told about and cannot reach. The element adds the
         // accumulated origin of the widget's ancestors to this; the widget's own origin is already in it, and
         // a widget that got that wrong reports a row somewhere the row is not.
-        D2D1_RECT_F box = {};
+        RectF box = {};
         bool onscreen = false;
         int level = 0, position = 0, siblings = 0;
         int expanded = -1, toggle = -1;
         bool invokable = false;
         bool enabled = true;
+        AccessibleRole semanticRole = AccessibleRole::ListItem;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
     // then a client's children of it are its child widgets, which is the tree the page built.
@@ -551,7 +576,7 @@ public:
             const int key = AccessibleKey(i);
             Item it;
             if (AccessibleItem(key, it))
-                out.Add(key, AccessibleRelative(key, NavigateDirection_Parent), it.expanded, it.toggle, it.name);
+                out.Add(key, AccessibleNeighbor(key, AccessibleDirection::Parent), it.expanded, it.toggle, it.name);
         }
     }
     // Indices whose names or toggle values changed without changing the hierarchy.
@@ -578,7 +603,13 @@ public:
     virtual bool AccessibleInvokeKey(int) { return false; }
     virtual bool AccessibleToggleKey(int) { return false; }
     virtual int AccessibleKey(int i) const { return i; }
-    virtual int AccessibleRelative(int, int) const { return -1; }
+    virtual int NavigateAccessible(int, AccessibleDirection) const { return -1; }
+    virtual int AccessibleRelative(int key, int direction) const {
+        return NavigateAccessible(key, static_cast<AccessibleDirection>(direction));
+    }
+    int AccessibleNeighbor(int key, AccessibleDirection direction) const {
+        return AccessibleRelative(key, static_cast<int>(direction));
+    }
     virtual int AccessibleFocusedKey() const { return -1; }
     virtual int AccessibleKeyAt(float, float) const { return -1; }
     virtual bool AccessibleFocusKey(int) { return false; }
@@ -600,7 +631,7 @@ public:
     // labels are already drawn answers: a tip that repeats the word beside the cursor is noise.
     struct Tip {
         std::wstring text;
-        D2D1_RECT_F box = {};
+        RectF box = {};
         // **Beside rather than under**, for a tip about one thing in a column of them: a rail has the next
         // icon under every row, and a box of words that lands on it hides the thing next to the one it is
         // about. WinUI's own compact navigation pane asks for its tooltips on the right.
@@ -652,7 +683,9 @@ public:
     int uid = 0;
 
 private:
+#ifdef _WIN32
     std::shared_ptr<DropHandler> dropHandler_;
+#endif
     static int NextUid() {
         static int next = 0;
         return ++next;
@@ -738,6 +771,22 @@ inline bool Layout::Glide(float dt) {
     return moving;
 }
 
+// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
+// goes rather than gliding it there.
+//
+// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
+// so it is still laid out for the room it had last time -- and the room it has now is usually not that
+// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
+// move is the whole card sliding, leaving the room it should have filled empty behind it until it
+// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
+//
+// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
+// it is shown it wants to be born again too.
+inline void UnplaceSubtree(Widget *w) {
+    w->placed = false;
+    for (auto &child : w->children) UnplaceSubtree(child.get());
+}
+
 // One node and everything under it, placed: a widget's box is what its parent's layout made it, and
 // its own layout then arranges its children inside that box. The window runs exactly this walk,
 // from the root, once per frame if anything asked for it -- and a program that wants the rectangles
@@ -772,8 +821,12 @@ inline void ArrangeSubtree(Widget *w, const Fonts &fonts) {
         w->layout->TrackOccludingChildren();
         w->layout->Glide(0.0f);
     }
-    for (const auto &child : w->children)
+    for (const auto &child : w->children) {
         if (child->visible) ArrangeSubtree(child.get(), fonts);
+        // Hidden children skip arrangement. Retire their last frame once, so a
+        // later reveal cannot glide from coordinates in an obsolete viewport.
+        else if (child->placed) UnplaceSubtree(child.get());
+    }
 }
 
 // Everything under `w`, placed where it was arranged rather than left to glide there.
@@ -790,22 +843,6 @@ inline void PlaceSubtree(Widget *w) {
     for (auto &child : w->children)
         if (child->visible) PlaceSubtree(child.get());
     w->OnGeometryChanged();
-}
-
-// Everything under `w`, as if it had never been arranged: the next arrangement *places* it where it
-// goes rather than gliding it there.
-//
-// This is what a subtree coming back on screen wants. A hidden subtree is skipped by the arrangement,
-// so it is still laid out for the room it had last time -- and the room it has now is usually not that
-// one. **A glide cannot carry a size**: what glides is a translation, so a card whose right edge has to
-// move is the whole card sliding, leaving the room it should have filled empty behind it until it
-// catches up. Unplaced, it is placed exactly, which is what a widget being added to the tree gets.
-//
-// Every child, visible or not: an invisible one is skipped by the arrangement either way, and the day
-// it is shown it wants to be born again too.
-inline void UnplaceSubtree(Widget *w) {
-    w->placed = false;
-    for (auto &child : w->children) UnplaceSubtree(child.get());
 }
 
 // ---- the fling, in Android's numbers ---------------------------------------------------------------

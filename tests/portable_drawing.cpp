@@ -1,4 +1,5 @@
 #include <micula/platform.h>
+#include <micula/text_layout.h>
 #include <micula/custom_layout.h>
 #include <micula/flyout.h>
 #include <micula/button.h>
@@ -13,11 +14,71 @@ static_assert(std::is_same_v<RectF,D2D1_RECT_F> && std::is_same_v<PointF,D2D1_PO
 static_assert(std::is_same_v<SizeF,D2D1_SIZE_F> && std::is_same_v<ColorF,D2D1_COLOR_F>);
 static_assert(std::is_same_v<TextFormat,IDWriteTextFormat> && std::is_same_v<KeyCode,WPARAM>);
 static_assert(std::is_same_v<decltype(std::declval<const Painter>().Save()),D2D1::Matrix3x2F>);
+static_assert(Key::Backspace == VK_BACK);
+static_assert(Key::Tab == VK_TAB);
+static_assert(Key::Enter == VK_RETURN);
+static_assert(Key::Shift == VK_SHIFT);
+static_assert(Key::Control == VK_CONTROL);
+static_assert(Key::Alt == VK_MENU);
+static_assert(Key::Escape == VK_ESCAPE);
+static_assert(Key::Space == VK_SPACE);
+static_assert(Key::PageUp == VK_PRIOR);
+static_assert(Key::PageDown == VK_NEXT);
+static_assert(Key::End == VK_END);
+static_assert(Key::Home == VK_HOME);
+static_assert(Key::Left == VK_LEFT);
+static_assert(Key::Up == VK_UP);
+static_assert(Key::Right == VK_RIGHT);
+static_assert(Key::Down == VK_DOWN);
+static_assert(Key::Insert == VK_INSERT);
+static_assert(Key::Delete == VK_DELETE);
+static_assert(Key::ContextMenu == VK_APPS);
+static_assert(Key::F10 == VK_F10);
 struct Panel:Widget {
     micula::Want Measure(const Room &)const override{return {Axis::Fixed(100),Axis::Fixed(100)};}
     void Paint(const Painter &)override{}
 };
+struct LegacyPanel : Panel {
+    int AccessibleType() const override { return UIA_EditControlTypeId; }
+    int AccessibleRelative(int key, int direction) const override {
+        return direction == NavigateDirection_Parent ? key - 1 : -1;
+    }
+};
 int main(){
+    LegacyPanel legacy;
+    Check(legacy.GetAccessibleRole() == AccessibleRole::Edit &&
+          legacy.AccessibleNeighbor(4, AccessibleDirection::Parent) == 3, "legacy overrides");
+    ScrollView scrollView;
+    Check(scrollView.GetAccessibleRole() == AccessibleRole::ScrollView &&
+          scrollView.AccessibleType() == UIA_PaneControlTypeId, "scroll view role");
+    Widget::Item item;
+    item.SetRole(AccessibleRole::Switch);
+    Check(item.type == UIA_ButtonControlTypeId && item.GetAccessibleRole() == AccessibleRole::Switch,
+          "switch role");
+    item.type = UIA_RadioButtonControlTypeId;
+    Check(item.GetAccessibleRole() == AccessibleRole::RadioButton, "legacy item type");
+    auto &fonts = CurrentFonts();
+    TextLayout wide(fonts, fonts.body, L"A\U0001f600B", 400);
+    TextLayout lines(fonts, fonts.body, L"A\nB", 400);
+    TextLayoutOptions options;
+    options.wrap = false;
+    options.lineHeight = 1.6f;
+    TextLayout unwrapped(fonts, fonts.body, L"one two three  ", 18, options, {Run::Code(0,3)});
+    const auto single = unwrapped.Lines();
+    Check(single.size()==1 && single.front().baseline>0 && single.front().height>=single.front().baseline,
+          "unwrapped uniform line");
+    Check(unwrapped.Extent(true).width > unwrapped.Extent().width && unwrapped.Extent().width>18,
+          "unwrapped trailing whitespace");
+    const auto split = lines.Lines();
+    Check(split.size()==2 && split[0].newlineLength==1 && split[1].start==2, "line offsets");
+    Check(lines.Caret(2).y > lines.Caret(0).y && lines.RangeBoxes(0,3).size()>=2 &&
+          lines.RangeBoxes(0,4).empty(), "caret and multiline range bounds");
+    Check(wide && wide.Extent().width > 0 && lines.Extent().height > wide.Extent().height,
+          "layout measures line breaks");
+    Check(!wide.Hit(Point(500, 2)).inside && wide.Hit(Point(500, 2)).caret == 4,
+          "outside hit at UTF-16 end");
+    Check(wide.Hit(Point(1, 5)).inside && wide.Hit(Point(1, 5)).character == 0,
+          "first character hit");
     const RectF box=Rect(1,2,3,4);const PointF point=Point(5,6);
     const SizeF size=Size(7,8);const ColorF color=Rgba(.1f,.2f,.3f);
     Check(box.right==4&&box.bottom==6&&point.x==5&&size.height==8&&color.a==1,"public value helpers");
@@ -34,6 +95,45 @@ int main(){
     auto paint=[](const Painter &p){auto state=p.Save();p.PushClip(Rect(0,0,8,8));p.PopClip();p.Restore(state);};
     (void)paint;
     Animations(true);
+    {
+        struct Probe : Surface {
+            std::vector<float> steps;
+            void OnTick(float dt) override { steps.push_back(dt); }
+        } host;
+        host.scrollPending = true;
+        host.AdvanceFrame(-1);
+        Check(!host.scrollPending, "frame consumes pending scroll");
+        host.AdvanceFrame(.02f);
+        host.AdvanceFrame(.5f);
+        Check(host.steps == std::vector<float>{0, .02f, .1f}, "frame timing and clamp");
+    }
+    {
+        // A status row disappears in a small window, then returns after a resize.
+        Surface window;
+        window.content = std::make_unique<View>();
+        auto *root = window.content.get();
+        root->host = &window;
+        root->SetLayout(new CustomLayout([](auto *host, const auto &, const auto &box) {
+            for (auto &child : host->children)
+                if (child->visible) child->rect = Rect(0, box.bottom - 32, box.right, 32);
+        }));
+        auto *row = root->Add(new View());
+        row->SetLayout(new CustomLayout([](auto *host, const auto &, const auto &box) {
+            host->children.front()->rect = Rect(box.right - 80, 0, 80, 32);
+        }));
+        auto *button = row->Add(new Panel());
+        auto *retained = root->Add(new Panel());
+        root->rect = Rect(0, 0, 200, 100);
+        ArrangeSubtree(root, window.fonts);
+        row->visible = false;
+        root->rect = Rect(0, 0, 800, 600);
+        ArrangeSubtree(root, window.fonts);
+        row->visible = true;
+        ArrangeSubtree(root, window.fonts);
+        Check(row->placed && row->drawn.top == 568, "returning row must start at its current position");
+        Check(button->placed && button->drawn.left == 720, "returning descendants must use the new width");
+        Check(retained->drawn.top == 68 && retained->rect.top == 568, "visible siblings must still glide");
+    }
     Surface host;host.content=std::make_unique<View>();auto *root=host.content.get();
     root->host=&host;root->rect=Rect(0,0,400,300);
     auto *layer=root->Add(new Flyout(Rect(30,30,100,32)));layer->Add(new Panel());
@@ -97,6 +197,16 @@ int main(){
     ArrangeSubtree(listRoot, listWindow.fonts);
     Check(SameRect(firstRow->FocusRingBox(firstRow->rect), firstRow->rect),
           "focus ring at the top of a viewport must fit inside the first row");
+    using Dir = AccessibleDirection;
+    auto next = AccessibilityTree::Navigate({firstRow}, Dir::NextSibling);
+    Check(next.widget == secondRow && next.item == -1, "accessible next sibling");
+    auto bounds = AccessibilityTree::Bounds(listWindow, *firstRow);
+    Check(AccessibilityTree::Hit(listWindow, Point(bounds.left+5, bounds.top+5)).widget == firstRow,
+          "accessible bounds and hit agree");
+    secondRow->visible = false;
+    Check(!AccessibilityTree::Visible(secondRow) &&
+          !AccessibilityTree::Navigate({firstRow}, Dir::NextSibling).widget, "hidden sibling skipped");
+    secondRow->visible = true;
     const auto secondRing = secondRow->FocusRingBox(secondRow->rect);
     Check(secondRing.top == secondRow->rect.top - 2 && secondRing.bottom == secondRow->rect.bottom + 2,
           "focus ring should extend outside a row when the viewport has room");

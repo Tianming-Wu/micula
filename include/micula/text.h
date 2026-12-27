@@ -7,7 +7,7 @@
 // meant the text could not be arranged, could not scroll on its own, and was invisible to a screen
 // reader. A heading is a thing on the page like a button is, and it measures and paints like one.
 
-#include "window.h"   // `Painter`, which a line of text is drawn through
+#include "text_layout.h"   // `Painter`, which a line of text is drawn through
 
 namespace micula {
 
@@ -15,7 +15,7 @@ namespace micula {
 // page has words in, and a page that wants the title size says so by being the page title.
 enum class TextRole { Body, Strong, Caption, Subtitle };
 
-inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
+inline TextFormat *FormatOf(const Fonts &f, TextRole role) {
     switch (role) {
     case TextRole::Strong:   return f.bodyStrong;
     case TextRole::Caption:  return f.caption;
@@ -56,7 +56,7 @@ public:
 
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
-        IDWriteTextFormat *fmt = FormatOf(*f, role);
+        TextFormat *fmt = FormatOf(*f, role);
         const auto &text = GetText();
         const float width = wrap ? room.width : 0;
         if (last_.format != fmt || last_.generation != f->formatGeneration || last_.wrap != wrap ||
@@ -70,23 +70,22 @@ public:
 
     void Paint(const Painter &p) override {
         if ((wrap || align != TextAlign::Left) && !p.IntersectsClip(rect)) return;
-        const D2D1_COLOR_F fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
+        const ColorF fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
         if (align != TextAlign::Left) {
             if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
-            const auto layout = MakeTextLayout(*p.font, Width(rect), Height(rect));
+            const auto layout = Paragraph(*p.font, Width(rect), Height(rect));
             if (layout) {
-                p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg),
-                                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                layout.PaintClipped(p, Point(rect.left, rect.top), fg);
                 return;
             }
         }
-        IDWriteTextFormat *fmt = FormatOf(*p.font, role);
+        TextFormat *fmt = FormatOf(*p.font, role);
         if (wrap) p.TextWrapped(GetText(), rect, fmt, fg, false, true);
         else      p.Text(GetText(), rect, fmt, fg);
     }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 
     // **Words are not something the pointer can act on.** A line of text is a widget because the
     // arrangement and the screen reader both have to reach it, and the pointer is the one thing that
@@ -97,7 +96,7 @@ public:
 
 private:
     struct Measurement {
-        IDWriteTextFormat *format = nullptr;
+        TextFormat *format = nullptr;
         unsigned generation = 0;
         bool wrap = false;
         float width = 0, size = 0;
@@ -106,21 +105,19 @@ private:
     mutable Measurement last_;
 
 protected:
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width,
-                                                           float height) const {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        IDWriteTextFormat *format = FormatOf(fonts, role);
-        if (!fonts.dw || !format ||
-            FAILED(fonts.dw->CreateTextLayout(GetText().c_str(), static_cast<UINT32>(GetText().size()),
-                                              format, width, height, layout.GetAddressOf())))
-            return {};
-        layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-        layout->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-                                           : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        if (align == TextAlign::Center) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (align == TextAlign::Right) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-        return layout;
+    TextLayout Paragraph(const Fonts &fonts, float width, float height) const {
+        TextLayoutOptions options;
+        options.wrap = wrap;
+        options.height = height;
+        options.align = align;
+        options.centerVertically = !wrap;
+        return TextLayout(fonts, FormatOf(fonts, role), GetText(), width, options);
     }
+#ifdef _WIN32
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width, float height) const {
+        return Paragraph(fonts, width, height).Native();
+    }
+#endif
 };
 
 // A section heading: the line a group of cards is under.
@@ -168,7 +165,7 @@ public:
     bool Covers(float, float) const override { return false; }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 };
 
 // The page's own title: the one line at the top of a page, in the window's title size.
@@ -209,7 +206,7 @@ public:
     bool Covers(float, float) const override { return false; }
 
     const wchar_t *AccessibleName() const override { return GetText().empty() ? nullptr : GetText().c_str(); }
-    int AccessibleType() const override { return UIA_TextControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Text; }
 };
 
 }  // namespace micula

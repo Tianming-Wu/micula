@@ -137,20 +137,20 @@ struct TabStrip : Widget {
         return moving;
     }
     void Tick(float dt) override;
-    bool OnKey(WPARAM key) override {
-        if (key == VK_INSERT && onAddRequested) { onAddRequested(); return true; }
+    bool OnKey(KeyCode key) override {
+        if (key == Key::Insert && onAddRequested) { onAddRequested(); return true; }
         if (!Count()) return false;
         switch (key) {
-        case VK_LEFT: Select((selected_ + Count() - 1) % Count()); break;
-        case VK_RIGHT: Select((selected_ + 1) % Count()); break;
-        case VK_HOME: Select(0); break;
-        case VK_END: Select(Count() - 1); break;
-        case VK_DELETE: RequestClose(selected_); break;
+        case Key::Left: Select((selected_ + Count() - 1) % Count()); break;
+        case Key::Right: Select((selected_ + 1) % Count()); break;
+        case Key::Home: Select(0); break;
+        case Key::End: Select(Count() - 1); break;
+        case Key::Delete: RequestClose(selected_); break;
         default: return false;
         }
         return true;
     }
-    int AccessibleType() const override { return UIA_TabControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Tab; }
     int AccessibleItems() const override { return Count(); }
     std::vector<int> AccessibleSelection() const override {
         return SelectedIndex(selected_, AccessibleItems());
@@ -164,7 +164,7 @@ struct TabStrip : Widget {
         if (i < 0 || i >= Count()) return false;
         const auto g = Geometry();
         const auto box = VisibleCell(g,i);
-        out = {TitleAt(i).c_str(), UIA_TabItemControlTypeId, i, i == selected_,box,Width(box)>0};
+        out = {TitleAt(i).c_str(), detail::LegacyControlType(AccessibleRole::TabItem), i, i == selected_,box,Width(box)>0};
         return true;
     }
     Tip TipAt(float x, float y) const override {
@@ -513,27 +513,25 @@ inline void TabStrip::Tick(float dt) {
 
 // One open contour. Fill closes along the page edge, stroke leaves the join open.
 inline void TabStrip::SelectedShape(const Painter &p, RectF r, bool flush) {
-    using Microsoft::WRL::ComPtr;
-    ComPtr<ID2D1Factory> factory;
-    p.rt->GetFactory(&factory);
-    ComPtr<ID2D1PathGeometry> path;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
     // At the strip's outer clip, keep the full 1 DIP stroke inside like Painter::Panel.
     const float l=r.left+(flush ? 0.5f : 0.f), t=r.top, b=r.bottom, right=r.right;
     constexpr float k = 0.55228475f * 6;
-    sink->BeginFigure({flush ? l : l-6,b},D2D1_FIGURE_BEGIN_FILLED);
-    if (!flush) sink->AddBezier({{l-6+k,b},{l,b-6+k},{l,b-6}});
-    sink->AddLine({l,t+6});
-    sink->AddBezier({{l,t+6-k},{l+6-k,t},{l+6,t}});
-    sink->AddLine({right-6,t});
-    sink->AddBezier({{right-6+k,t},{right,t+6-k},{right,t+6}});
-    sink->AddLine({right,b-6});
-    sink->AddBezier({{right,b-6+k},{right+6-k,b},{right+6,b}});
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-    if (FAILED(sink->Close())) return;
-    p.rt->FillGeometry(path.Get(),p.Brush(p.pal->layerBg));
-    p.rt->DrawGeometry(path.Get(),p.Brush(p.pal->cardStroke),1);
+    Painter::Path path(p, {flush ? l : l-6,b});
+    if (!flush) path.CubicTo({l-6+k,b},{l,b-6+k},{l,b-6});
+    path.LineTo({l,t+6});
+    path.CubicTo({l,t+6-k},{l+6-k,t},{l+6,t});
+    path.LineTo({right-6,t});
+    path.CubicTo({right-6+k,t},{right,t+6-k},{right,t+6});
+    path.LineTo({right,b-6});
+    path.CubicTo({right,b-6+k},{right+6-k,b},{right+6,b});
+    if (!path.Finish()) return;
+    PathStyle background;
+    background.fill = true;
+    p.DrawPath(path, p.pal->layerBg, background);
+    PathStyle border;
+    border.width = 1;
+    border.round = false;
+    p.DrawPath(path, p.pal->cardStroke, border);
 }
 
 inline void TabStrip::Paint(const Painter &p) {
@@ -547,7 +545,7 @@ inline void TabStrip::Paint(const Painter &p) {
     auto clip = rect;
     clip.left = (std::max)(clip.left,coveredUntil_);
     if (clip.left >= clip.right) return;
-    p.rt->PushAxisAlignedClip(clip,D2D1_ANTIALIAS_MODE_ALIASED);
+    p.PushClip(clip);
     auto action = [&](Part part, Glyph icon, bool available, int i = -1, float shift = 0) {
         auto r = ButtonBox(g,part,i);
         r.left += shift;
@@ -615,7 +613,7 @@ inline void TabStrip::Paint(const Painter &p) {
         p.PopClip();
     }
     if (g.overflow) p.PopClip();
-    p.rt->PopAxisAlignedClip();
+    p.PopClip();
 }
 
 } // namespace micula
