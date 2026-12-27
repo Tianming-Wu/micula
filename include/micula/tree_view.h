@@ -45,6 +45,7 @@ struct TreeNode {
     TreeCheck Checked() const;
     void SetChecked(bool checked);
     TreeNode *Add(Text text, Icon icon = {}, std::any data = {});
+    int SiblingIndex() const { return slot_; }
     TreeNode *Parent() const { return parent_; }
     bool Expanded() const { return open_; }
     bool Leaf() const { return children_.empty() && !unrealized_; }

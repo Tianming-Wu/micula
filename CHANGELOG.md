@@ -8,6 +8,7 @@ library can be: a minor version may break.
 
 ### Added
 
+- `TreeNode::SiblingIndex()` returns the zero-based position under the current parent or at the root.
 - Surface hosts share in-app drag gestures, drop target resolution and edge scrolling.
 - `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.
 - `TextLayout` accepts styled ranges, inline objects, wrapping, alignment, line spacing and ellipsis options.

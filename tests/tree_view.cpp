@@ -154,9 +154,11 @@ void Hierarchy() {
     t.canMove = {};
     drag(54);
     CHECK(t.At(0) == b && t.At(1) == c && a->Parent() == b && b->Expanded());
+    CHECK(a->SiblingIndex() == 0 && c->SiblingIndex() == 1);
     CHECK(t.Move(a, nullptr, 0));
     drag(69);
     CHECK(t.At(0) == b && t.At(1) == a && !a->Parent());
+    CHECK(a->SiblingIndex() == 1 && c->SiblingIndex() == 2);
 }
 
 void InsideDrop() {
