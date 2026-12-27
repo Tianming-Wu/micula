@@ -11,7 +11,7 @@ struct Run {
     size_t len = 0;
     Font font;
     bool hasColor = false;
-    D2D1_COLOR_F color = {};
+    ColorF color = {};
     bool underline = false;
     bool bold = false;
     bool italic = false;

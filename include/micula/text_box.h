@@ -6,6 +6,7 @@
 #include "scroll_bar.h"
 #include "glyphs.h"   // the cross in the delete button
 #include "text_run.h"
+#include "text_layout.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1709,7 +1710,7 @@ public:
         const D2D1_RECT_F inner = { InnerLeft(), InnerTop(), InnerLeft() + InnerWidth(),
                                     InnerTop() + InnerHeight() };
         if (Width(inner) <= 0.0f || Height(inner) <= 0.0f) return;
-        p.rt->PushAxisAlignedClip(inner, D2D1_ANTIALIAS_MODE_ALIASED);
+        p.PushClip(inner);
 
         // **Where the layout goes.** One line: where the text has always been centred, and the hit
         // test asks about the column alone. More than one: the first line where that same text would
@@ -1769,7 +1770,7 @@ public:
                     p.Fill({ inner.left + a, top, inner.left + b, bottom }, wash);
                 }
             }
-            ID2D1Brush *ink = p.Brush(enabled ? c.textPrimary : c.textDisabled);
+            const auto ink = enabled ? c.textPrimary : c.textDisabled;
             // Vertically centred by hand for one line: the layout is drawn from its origin and its own
             // height is the line height, not the box's. More than one and the origin above is what has
             // already worked that out.
@@ -1780,7 +1781,7 @@ public:
             // carried down whole -- and out of the box in one that does not, where the scroll has followed
             // it. The pre-edit is in the field's own font and on the field's own line because it is in the
             // field's own layout; see `EnsureComposed`.
-            p.rt->DrawTextLayout(D2D1::Point2F(originX, originY), body, ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            TextLayout(body).Paint(p, Point(originX, originY), ink);
         }
 
         // **The dotted line under the composition**, which is what Windows has always put under one. This is
@@ -1850,7 +1851,7 @@ public:
                 p.Line(x, y, x, y + h, c.textPrimary, 1.0f);
             }
         }
-        p.rt->PopAxisAlignedClip();
+        p.PopClip();
     }
 };
 

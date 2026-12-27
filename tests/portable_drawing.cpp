@@ -60,6 +60,19 @@ int main(){
     auto &fonts = CurrentFonts();
     TextLayout wide(fonts, fonts.body, L"A\U0001f600B", 400);
     TextLayout lines(fonts, fonts.body, L"A\nB", 400);
+    TextLayoutOptions options;
+    options.wrap = false;
+    options.lineHeight = 1.6f;
+    TextLayout unwrapped(fonts, fonts.body, L"one two three  ", 18, options, {Run::Code(0,3)});
+    const auto single = unwrapped.Lines();
+    Check(single.size()==1 && single.front().baseline>0 && single.front().height>=single.front().baseline,
+          "unwrapped uniform line");
+    Check(unwrapped.Extent(true).width > unwrapped.Extent().width && unwrapped.Extent().width>18,
+          "unwrapped trailing whitespace");
+    const auto split = lines.Lines();
+    Check(split.size()==2 && split[0].newlineLength==1 && split[1].start==2, "line offsets");
+    Check(lines.Caret(2).y > lines.Caret(0).y && lines.RangeBoxes(0,3).size()>=2 &&
+          lines.RangeBoxes(0,4).empty(), "caret and multiline range bounds");
     Check(wide && wide.Extent().width > 0 && lines.Extent().height > wide.Extent().height,
           "layout measures line breaks");
     Check(!wide.Hit(Point(500, 2)).inside && wide.Hit(Point(500, 2)).caret == 4,

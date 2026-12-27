@@ -477,6 +477,11 @@ struct Painter {
     void Rotate(float degrees, float x, float y) const {
         rt->SetTransform(D2D1::Matrix3x2F::Rotation(degrees, Point(x, y)) * Save());
     }
+    void Clear(ColorF color) const { rt->Clear(color); }
+    void Scale(float sx, float sy, float x, float y) const {
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy, Point(x, y)) * Save());
+    }
+#include "backend/windows_shapes.inc"
     void PushClip(const RectF &r) const { rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); }
     void PopClip() const { rt->PopAxisAlignedClip(); }
     void FillEllipse(float x, float y, float rx, float ry, const ColorF &color) const {
@@ -508,6 +513,8 @@ struct Painter {
                                                     colors.Get(), &brush)))
             rt->FillRectangle(r, brush.Get());
     }
+    void DrawImageFit(Surface *owner, RectF box, const std::wstring &path,
+                      const std::shared_ptr<const ImagePixels> &pixels, unsigned maxW, unsigned maxH) const;
     void DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const;
 
     ID2D1Brush *Brush(const D2D1_COLOR_F &c) const { br->SetColor(c); return br; }
@@ -2935,6 +2942,27 @@ inline ID2D1Bitmap1 *Surface::CachedImage(ImageKey key) {
     }
     auto entry = images.emplace(std::move(key), ImageEntry{std::move(bitmap), ++imageCacheClock});
     return entry.first->second.bitmap.Get();
+}
+
+inline void Painter::DrawImageFit(Surface *owner, RectF rect, const std::wstring &path,
+                                  const std::shared_ptr<const ImagePixels> &pixels,
+                                  unsigned maxW, unsigned maxH) const {
+    const float width = rect.right - rect.left;
+    const float height = rect.bottom - rect.top;
+    if (!owner || rt != owner->dc || width <= 0 || height <= 0 || !IntersectsClip(rect)) return;
+
+    auto *bitmap = pixels ? owner->Image(pixels)
+                           : owner->Image(path, maxW, maxH);
+    if (!bitmap) return;
+
+    const auto size = bitmap->GetSize();
+    const float scale = std::min(width / size.width, height / size.height);
+    const float imageWidth = size.width * scale;
+    const float imageHeight = size.height * scale;
+    const float x = rect.left + (width - imageWidth) * 0.5f;
+    const float y = rect.top + (height - imageHeight) * 0.5f;
+    const auto dest = D2D1::RectF(x, y, x + imageWidth, y + imageHeight);
+    rt->DrawBitmap(bitmap, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
 inline void Painter::DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const {

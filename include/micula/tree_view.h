@@ -940,7 +940,7 @@ private:
             for (auto &a : reveals_)
                 if (a.node == n)
                     t = a.value;
-            auto mid = D2D1::Point2F(x + 12, (r.top + r.bottom) * .5f);
+            auto mid = Point(x + 12, (r.top + r.bottom) * .5f);
             const auto old = p.Save();
             p.Rotate(90 * t, mid.x, mid.y);
             p.Text(glyph::kChevronRight, Rect(mid.x - 6, mid.y - 9, 12, 18), p.font->iconSmall, fg);
@@ -1392,8 +1392,7 @@ private:
         int gap, targetDepth;
         int inside = 0;
         bool initialized = false;
-        Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> fade;
-        ID2D1DeviceContext *context = nullptr;
+        Painter::FadeMask fade;
     };
     Pickup *Sorting() const {
         auto *w = surface();
@@ -1535,27 +1534,7 @@ private:
         panel(r);
         DrawRow(p, n, r, false, true);
         if (shown) {
-            auto &fade = s->fade;
-            if (s->context != p.rt) {
-                fade.Reset();
-                s->context = p.rt;
-            }
-            if (!fade && shown < count) {
-                D2D1_GRADIENT_STOP stops[] = {{0, Rgb(0)}, {.55f, Rgb(0)}, {1, Rgb(0, 0)}};
-                Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
-                if (SUCCEEDED(p.rt->CreateGradientStopCollection(stops, 3, &colors)))
-                    p.rt->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties({body.left, body.top}, {body.left, body.bottom}),
-                        colors.Get(), &fade);
-            }
-            if (fade) {
-                fade->SetStartPoint({body.left, body.top});
-                fade->SetEndPoint({body.left, body.bottom});
-            }
-            if (fade)
-                p.rt->PushLayer(D2D1::LayerParameters(body, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                      D2D1::IdentityMatrix(), 1, fade.Get()),
-                                nullptr);
+            const bool fade = shown < count && p.PushFade(body, s->fade);
             bg.a = std::clamp(childOpacity, 0.f, 1.f);
             panel(body);
             for (int i = 0; i < shown; ++i)
@@ -1564,7 +1543,7 @@ private:
                              H(rows_[n->row_ + 1 + i])),
                         false, true);
             if (fade)
-                p.rt->PopLayer();
+                p.PopOpacity();
         }
         if (s->inside && Width(r) > 40) {
             // The elbow connects the parent to its first child at the new indent.

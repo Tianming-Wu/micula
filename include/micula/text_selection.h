@@ -7,8 +7,8 @@
 
 namespace micula::detail {
 
-inline size_t TextHit(IDWriteTextLayout *layout, float x, float y, size_t size) {
-    return (std::min)(size, TextLayout(layout).Hit(Point(x, y)).caret);
+inline size_t TextHit(const TextLayout &layout, float x, float y, size_t size) {
+    return (std::min)(size, layout.Hit(Point(x, y)).caret);
 }
 
 struct TextSelection {
@@ -17,9 +17,9 @@ struct TextSelection {
     size_t Last() const { return (std::max)(anchor, end); }
     bool Empty() const { return anchor == end; }
 
-    void Paint(const Painter &p, IDWriteTextLayout *layout, PointF origin) const {
+    void Paint(const Painter &p, const TextLayout &layout, PointF origin) const {
         if (!layout || Empty()) return;
-        TextLayout(layout).PaintSelection(p, origin, First(), Last(),
+        layout.PaintSelection(p, origin, First(), Last(),
                                           Fade(p.pal->accent, p.pal->dark ? .42f : .25f));
     }
 };

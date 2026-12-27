@@ -7,7 +7,7 @@
 // meant the text could not be arranged, could not scroll on its own, and was invisible to a screen
 // reader. A heading is a thing on the page like a button is, and it measures and paints like one.
 
-#include "window.h"   // `Painter`, which a line of text is drawn through
+#include "text_layout.h"   // `Painter`, which a line of text is drawn through
 
 namespace micula {
 
@@ -15,7 +15,7 @@ namespace micula {
 // page has words in, and a page that wants the title size says so by being the page title.
 enum class TextRole { Body, Strong, Caption, Subtitle };
 
-inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
+inline TextFormat *FormatOf(const Fonts &f, TextRole role) {
     switch (role) {
     case TextRole::Strong:   return f.bodyStrong;
     case TextRole::Caption:  return f.caption;
@@ -23,33 +23,6 @@ inline IDWriteTextFormat *FormatOf(const Fonts &f, TextRole role) {
     default:                 return f.body;
     }
 }
-
-namespace detail {
-
-// A fallback face can need more ascent or descent than the mono font. Reserve
-// the largest of each once for the whole layout, independent of line order.
-inline bool UniformTextLines(IDWriteTextLayout *layout, float em, float multiple, DWRITE_TEXT_METRICS &metrics) {
-    if (FAILED(layout->GetMetrics(&metrics))) return false;
-    std::vector<DWRITE_LINE_METRICS> lines(metrics.lineCount);
-    UINT32 count = 0;
-    if (FAILED(layout->GetLineMetrics(lines.data(), metrics.lineCount, &count)) || !count) return false;
-    float above = 0, below = 0;
-    for (const auto &line : lines) {
-        above = (std::max)(above, line.baseline);
-        below = (std::max)(below, line.height - line.baseline);
-    }
-    // Use the same nominal baseline across paragraphs, including paragraphs
-    // whose every glyph falls back to a different face. Reserve extra ascent
-    // or descent only when an actual glyph or inline object needs it.
-    const float requested = em * multiple;
-    const float anchor = std::round(requested * .5f + em * .4f);
-    const float baseline = (std::max)(anchor, above);
-    const float height = baseline + (std::max)(requested - anchor, below);
-    return SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, height, baseline)) &&
-           SUCCEEDED(layout->GetMetrics(&metrics));
-}
-
-} // namespace detail
 
 // One line of text, or one paragraph of it.
 //
@@ -83,7 +56,7 @@ public:
 
     micula::Want Measure(const Room &room) const override {
         const Fonts *f = room.fonts;
-        IDWriteTextFormat *fmt = FormatOf(*f, role);
+        TextFormat *fmt = FormatOf(*f, role);
         const auto &text = GetText();
         const float width = wrap ? room.width : 0;
         if (last_.format != fmt || last_.generation != f->formatGeneration || last_.wrap != wrap ||
@@ -97,17 +70,16 @@ public:
 
     void Paint(const Painter &p) override {
         if ((wrap || align != TextAlign::Left) && !p.IntersectsClip(rect)) return;
-        const D2D1_COLOR_F fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
+        const ColorF fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
         if (align != TextAlign::Left) {
             if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
-            const auto layout = MakeTextLayout(*p.font, Width(rect), Height(rect));
+            const auto layout = Paragraph(*p.font, Width(rect), Height(rect));
             if (layout) {
-                p.rt->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), p.Brush(fg),
-                                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                layout.PaintClipped(p, Point(rect.left, rect.top), fg);
                 return;
             }
         }
-        IDWriteTextFormat *fmt = FormatOf(*p.font, role);
+        TextFormat *fmt = FormatOf(*p.font, role);
         if (wrap) p.TextWrapped(GetText(), rect, fmt, fg, false, true);
         else      p.Text(GetText(), rect, fmt, fg);
     }
@@ -124,7 +96,7 @@ public:
 
 private:
     struct Measurement {
-        IDWriteTextFormat *format = nullptr;
+        TextFormat *format = nullptr;
         unsigned generation = 0;
         bool wrap = false;
         float width = 0, size = 0;
@@ -133,21 +105,19 @@ private:
     mutable Measurement last_;
 
 protected:
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width,
-                                                           float height) const {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        IDWriteTextFormat *format = FormatOf(fonts, role);
-        if (!fonts.dw || !format ||
-            FAILED(fonts.dw->CreateTextLayout(GetText().c_str(), static_cast<UINT32>(GetText().size()),
-                                              format, width, height, layout.GetAddressOf())))
-            return {};
-        layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-        layout->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-                                           : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        if (align == TextAlign::Center) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        if (align == TextAlign::Right) layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-        return layout;
+    TextLayout Paragraph(const Fonts &fonts, float width, float height) const {
+        TextLayoutOptions options;
+        options.wrap = wrap;
+        options.height = height;
+        options.align = align;
+        options.centerVertically = !wrap;
+        return TextLayout(fonts, FormatOf(fonts, role), GetText(), width, options);
     }
+#ifdef _WIN32
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width, float height) const {
+        return Paragraph(fonts, width, height).Native();
+    }
+#endif
 };
 
 // A section heading: the line a group of cards is under.

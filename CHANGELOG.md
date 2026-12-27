@@ -9,6 +9,9 @@ library can be: a minor version may break.
 ### Added
 
 - `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.
+- `TextLayout` accepts styled ranges, inline objects, wrapping, alignment, line spacing and ellipsis options.
+  It exposes line metrics, caret positions and range rectangles.
+- Painter supports scaling, signed arcs, open cubic paths, vertical fade masks and fitted images.
 - `AccessibilityTree` exposes widget and virtual item navigation, hit testing and clipped bounds.
 - `micula::Key` names keyboard codes for `OnKey` and `KeyDown`. Hosts can scope Shift, Ctrl and Alt
   state to an input event. Controls share a monotonic clock for timeouts.

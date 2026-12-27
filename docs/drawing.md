@@ -54,6 +54,13 @@ changing the saved state. Treat the result of `Save()` as an opaque token and
 pass it back to `Restore()`. Pair `PushOpacity(bounds, alpha)` with `PopOpacity()`
 to composite a group of primitives at one opacity. Use local bounds and alpha in [0, 1].
 
+Use `Scale(sx, sy, cx, cy)` around a local pivot and restore the saved transform afterwards.
+`Arc(cx, cy, radius, start, sweep, color, width)` uses degrees from the positive X axis.
+Positive sweeps turn clockwise. A `Painter::Path` starts at a point and accepts `LineTo`
+and `CubicTo`. Its `Paint` fills the contour and strokes the open edge.
+Pair a successful `PushFade(bounds, mask)` with `PopOpacity()`. A `Painter::FadeMask`
+can be reused for successive frames.
+
 ### Paragraph layout
 
 Include `micula/text_layout.h` or the aggregate header. Create and use layouts
@@ -73,8 +80,20 @@ to the paragraph origin. Use `caret` for a nearby insertion position and check
 `inside` before using `character` for a link. Offsets and half-open selection
 ranges count UTF-16 code units, even on hosts with 32-bit `wchar_t`.
 On Windows the constructor taking an existing DirectWrite layout retains it,
-including any styled runs and inline objects. The common constructor accepts
-one format for the paragraph.
+including any styled runs and inline objects.
+
+Pass `TextLayoutOptions` after the width to set the height, line height multiplier,
+alignment, vertical centering, wrapping and ellipsis. To measure a single line with
+trailing spaces, disable wrapping and use `Extent(true)`. Explicit newlines still
+start a new line. `Lines()` returns UTF-16 start offsets, lengths including newline
+characters, newline lengths, heights and baselines. `Caret(offset)` returns a local
+position. `RangeBoxes(first, last, origin)` returns one rectangle per visual fragment.
+
+The remaining constructor arguments accept runs, inline factories, a painter and
+an owning surface. Use the same runs and inline factories for measurement and drawing.
+Supply the painter for colored ranges and inline rendering. Keep layouts with inline
+drawing callbacks local to the paint pass. `RichLabel::Inline` remains an alias for
+`TextLayout::Inline`. The Windows inline factory returns a DirectWrite object.
 
 ### Geometry helpers
 

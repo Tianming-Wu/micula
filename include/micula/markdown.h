@@ -15,75 +15,7 @@
 
 namespace micula {
 
-namespace detail {
-
-// DirectWrite owns each inline object for the lifetime of one RichLabel layout.
-// The widget is a detached drawing object, never a child or a hit-test target.
-class InlineWidget final : public IDWriteInlineObject {
-    LONG refs_ = 1;
-    std::shared_ptr<Widget> view_;
-    const Painter *painter_;
-    Surface *surface_;
-    DWRITE_INLINE_OBJECT_METRICS metrics_;
-    float pad_;
-
-public:
-    InlineWidget(std::shared_ptr<Widget> view, const Painter *painter, Surface *surface,
-                 DWRITE_INLINE_OBJECT_METRICS metrics, float pad)
-        : view_(std::move(view)), painter_(painter), surface_(surface), metrics_(metrics), pad_(pad) {}
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **out) override {
-        if (!out) return E_POINTER;
-        *out = nullptr;
-        if (iid != __uuidof(IUnknown) && iid != __uuidof(IDWriteInlineObject)) return E_NOINTERFACE;
-        *out = static_cast<IDWriteInlineObject *>(this);
-        AddRef();
-        return S_OK;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const auto left = InterlockedDecrement(&refs_);
-        if (!left) delete this;
-        return left;
-    }
-    HRESULT STDMETHODCALLTYPE GetMetrics(DWRITE_INLINE_OBJECT_METRICS *m) override {
-        *m = metrics_;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetOverhangMetrics(DWRITE_OVERHANG_METRICS *m) override {
-        *m = {};
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetBreakConditions(DWRITE_BREAK_CONDITION *before,
-                                                  DWRITE_BREAK_CONDITION *after) override {
-        *before = *after = DWRITE_BREAK_CONDITION_CAN_BREAK;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Draw(void *, IDWriteTextRenderer *, FLOAT x, FLOAT y,
-                                   BOOL, BOOL rtl, IUnknown *) override {
-        if (!painter_) return S_OK;
-        if (rtl) x -= metrics_.width;
-        view_->rect = Rect(x + pad_, y + pad_, metrics_.width - 2 * pad_, metrics_.height - 2 * pad_);
-        view_->host = surface_;
-        const auto old = painter_->br->GetColor();
-        view_->Paint(*painter_);
-        view_->host = nullptr;
-        painter_->br->SetColor(old);
-        return S_OK;
-    }
-};
-
-} // namespace detail
-
-// Wrap a detached widget for a RichLabel inline factory. Dimensions are in DIPs.
-inline Microsoft::WRL::ComPtr<IDWriteInlineObject> MakeInlineWidget(
-    const std::shared_ptr<Widget> &view, const Painter *p, Surface *surface,
-    float width, float height, float baseline, float pad = 0) {
-    Microsoft::WRL::ComPtr<IDWriteInlineObject> object;
-    object.Attach(new detail::InlineWidget(view, p, surface,
-        {width + 2 * pad, height + 2 * pad, baseline + pad, FALSE}, pad));
-    return object;
-}
+#include "backend/windows_inline.inc"
 
 // An empty callback disables formula syntax. An enabled callback may return
 // an empty factory to keep an unsupported formula literal.
@@ -500,7 +432,7 @@ struct MarkdownLine {
         text.append(source);
         if (!math) return;
         auto make = math(std::wstring(source.substr(delimiter, source.size() - 2 * delimiter)), delimiter == 2);
-        if (make) objects.push_back({{UINT32(at), UINT32(source.size())}, std::move(make)});
+        if (make) objects.push_back({{std::uint32_t(at), std::uint32_t(source.size())}, std::move(make)});
     }
 
     // Pair emphasis markers before removing any. Unmatched markers stay visible,
@@ -644,10 +576,10 @@ struct MarkdownLine {
                 text.append(description);
                 if (auto slot = image.Resolve(images, requests)) {
                     auto view = std::make_shared<MarkdownPicture>(slot, description);
-                    objects.push_back({{UINT32(t.offset), UINT32(description.size())},
+                    objects.push_back({{std::uint32_t(t.offset), std::uint32_t(description.size())},
                         [view](const RichLabel::InlineContext &ctx) {
                             const auto &pixels = view->slot->pixels;
-                            if (!pixels) return Microsoft::WRL::ComPtr<IDWriteInlineObject>{};
+                            if (!pixels) return TextLayout::InlineObject{};
                             const float w = (std::min)(ctx.width, ctx.fontSize * pixels->width / pixels->height);
                             const float h = w * pixels->height / pixels->width;
                             return MakeInlineWidget(view, ctx.painter, ctx.owner, w, h, h * .85f);

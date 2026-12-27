@@ -259,7 +259,7 @@ public:
 
     float OptionIconSpace() const { return optionIcons.empty() ? 0.0f : 24.0f; }
 
-    void PaintOption(const Painter &p, int i, D2D1_RECT_F label, const D2D1_COLOR_F &color) const {
+    void PaintOption(const Painter &p, int i, RectF label, const ColorF &color) const {
         if (static_cast<std::size_t>(i) < optionIcons.size() && optionIcons[i])
             optionIcons[i].Paint(p, {label.left, label.top, label.left + 18, label.bottom}, color, p.font->icon);
         label.left += OptionIconSpace();
@@ -398,7 +398,7 @@ public:
         // there while the rows slide up to it, which reads as the indicator having gone on ahead. The
         // column's own drawn rectangle is the same number once it has arrived, and the one the rows are
         // painted at while it has not.
-        const D2D1_RECT_F &column =
+        const RectF &column =
             scroll->content->placed ? scroll->content->drawn : scroll->content->rect;
         // Less the panel's own lag, for the same reason from the other end: the rows are painted from
         // where the panel is *drawn*, and `PlaceMarker` writes the mark from where it was arranged.
@@ -521,8 +521,8 @@ public:
     // chain of parents is the difference, and the page is where a flyout's anchor has to be. The page's
     // own rectangle is left out -- it is the box the page's children are placed in, which is the space
     // the flyout is placed in too.
-    D2D1_RECT_F InPage() const {
-        D2D1_RECT_F r = rect;
+    RectF InPage() const {
+        RectF r = rect;
         for (const Widget *p = parent; p && p->parent; p = p->parent) {
             r.left += p->rect.left;
             r.top += p->rect.top;
@@ -564,7 +564,7 @@ struct DropDownList : Widget {
     // lights up under a finger.
     int Hot() const { return hover ? UnderHand() : -1; }
     int UnderHand() const {
-        const D2D1_POINT_2F at = Cursor();
+        const PointF at = Cursor();
         if (!Inside(rect, at.x, at.y)) return -1;
         return RowAt(at.y);
     }
@@ -627,7 +627,7 @@ struct DropDownList : Widget {
         const int lit = Hot();
         for (int i = 0; i < Count(); i++) {
             const float top = RowTop(i);
-            const D2D1_RECT_F row = { rect.left + DropDown::kPad, top,
+            const RectF row = { rect.left + DropDown::kPad, top,
                                       rect.right - DropDown::kPad, top + RowH() };
             // A row of a list is filled the way WinUI's combo box item is -- `SubtleFillColorSecondary`
             // under the pointer, `SubtleFillColorTertiary` while it is pressed. See `Palette::subtlePressed`.
@@ -658,7 +658,7 @@ struct DropDownList : Widget {
         const float top = RowTop(i);
         out.box = { rect.left + DropDown::kPad, top, rect.right - DropDown::kPad, top + RowH() };
         // A row the panel has scrolled past is one a client is told about and cannot reach.
-        const D2D1_RECT_F seen = VisibleArea();
+        const RectF seen = VisibleArea();
         out.onscreen = out.box.bottom > seen.top && out.box.top < seen.bottom;
         return true;
     }
@@ -720,7 +720,7 @@ inline void DropDown::Press(bool glide) {
     if (!scroll || !flyout) return;
     const float rowH = RowH();
     const int n = (int)Options().size();
-    const D2D1_RECT_F here = InPage();
+    const RectF here = InPage();
     const float anchor = (here.top + here.bottom) / 2.0f;
     // **The room, worked out the way the flyout will get it**: the page's own box, in the page's own
     // space, which is the box a layer is covered with -- the same rectangle `FlyoutLayout::Arrange` is

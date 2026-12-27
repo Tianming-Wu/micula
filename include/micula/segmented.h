@@ -155,7 +155,7 @@ public:
         const auto box = VisualBounds();
         const float x = box.left + CellW() * (float)i;
         out.box = { x, box.top, x + CellW(), box.bottom };
-        const D2D1_RECT_F seen = VisibleArea();
+        const RectF seen = VisibleArea();
         out.onscreen = out.box.right > seen.left && out.box.left < seen.right;
         return true;
     }
@@ -242,8 +242,8 @@ public:
     // One slice of a label: the text drawn through its own box, so that it stays where the
     // layout put it, and clipped to `[from, to)` across that box. The clip is never the text's
     // box -- narrowing that would move the glyphs instead of cutting them.
-    static void Label(const Painter &p, const std::wstring &s, const D2D1_RECT_F &text,
-                      float from, float to, const D2D1_COLOR_F &c) {
+    static void Label(const Painter &p, const std::wstring &s, const RectF &text,
+                      float from, float to, const ColorF &c) {
         if (to <= from) return;
         p.PushClip({ from, text.top, to, text.bottom });
         p.Text(s, text, p.font->body, c);

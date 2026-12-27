@@ -71,7 +71,7 @@ struct CodeBlock : Label {
     // HitOffset takes coordinates relative to the outer top-left corner.
     size_t HitOffset(const Fonts &fonts, float x, float y) const {
         auto &body = Body(fonts, BodyWidth(Width(rect)));
-        return detail::TextHit(body.layout.Get(), x - pad + offset_, y - HeaderHeight() - pad, GetText().size());
+        return detail::TextHit(body.layout, x - pad + offset_, y - HeaderHeight() - pad, GetText().size());
     }
     void SetSelection(size_t first, size_t last) {
         const auto size = GetText().size();
@@ -196,9 +196,8 @@ struct CodeBlock : Label {
                           rect.bottom - pad - (maximum_ > 0 ? trackHeight : 0)};
         if (body.layout && Width(inner) > 0 && Height(inner) > 0) {
             p.PushClip(inner);
-            selection_.Paint(p, body.layout.Get(), Point(inner.left - offset_, inner.top));
-            p.rt->DrawTextLayout(Point(inner.left - offset_, inner.top), body.layout.Get(),
-                                 p.Brush(p.pal->textPrimary));
+            selection_.Paint(p, body.layout, Point(inner.left - offset_, inner.top));
+            body.layout.Paint(p, Point(inner.left - offset_, inner.top), p.pal->textPrimary);
             p.PopClip();
         }
         if (maximum_ > 0) {
@@ -237,8 +236,8 @@ private:
     }
 
     struct BodyLayout {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        IDWriteTextFormat *font = nullptr;
+        TextLayout layout;
+        TextFormat *font = nullptr;
         unsigned generation = 0;
         std::wstring text;
         float wrapWidth = 0, multiple = 0;
@@ -250,7 +249,7 @@ private:
         return wrap ? 0.f : (std::max)(0.f, body.width - width);
     }
 
-    // Measure, arrangement and paint use the same DirectWrite layout. A horizontal
+    // Measure, arrangement and paint use the same paragraph layout. A horizontal
     // scroll changes only the drawing origin, never the shaping or line breaks.
     const BodyLayout &Body(const Fonts &fonts, float width) const {
         auto &b = body_;
@@ -264,16 +263,14 @@ private:
         b.wrapWidth = wrapWidth;
         b.multiple = lineHeight_;
         b.text = text;
-        if (!fonts.dw || !fonts.mono || text.empty() ||
-            FAILED(fonts.dw->CreateTextLayout(text.data(), UINT32(text.size()), fonts.mono,
-                                               wrap ? width : 100000.f, 100000.f, &b.layout))) return b;
-        b.layout->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-        b.layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        DWRITE_TEXT_METRICS metrics{};
-        if (!detail::UniformTextLines(b.layout.Get(), fonts.mono->GetFontSize(), lineHeight_, metrics))
-            return b;
-        b.width = metrics.widthIncludingTrailingWhitespace;
-        b.height = metrics.height;
+        if (!fonts.mono || text.empty()) return b;
+        TextLayoutOptions options;
+        options.wrap = wrap;
+        options.lineHeight = lineHeight_;
+        b.layout = TextLayout(fonts, fonts.mono, text, wrap ? width : 100000.f, options);
+        auto size = b.layout.Extent(true);
+        b.width = size.width;
+        b.height = size.height;
         return b;
     }
 
@@ -293,16 +290,13 @@ private:
             p.Text(caption, box, mono, p.pal->textSecondary);
             return;
         }
-        // Trim the local layout only. The shared mono format also draws the code.
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> line;
-        Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
-        if (FAILED(p.font->dw->CreateTextLayout(caption.data(), UINT32(caption.size()), mono,
-                                                Width(box), Height(box), &line))) return;
-        const DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-        if (SUCCEEDED(p.font->dw->CreateEllipsisTrimmingSign(mono, &ellipsis)))
-            line->SetTrimming(&trim, ellipsis.Get());
-        p.rt->DrawTextLayout(Point(box.left, box.top), line.Get(), p.Brush(p.pal->textSecondary),
-                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        TextLayoutOptions options;
+        options.height = Height(box);
+        options.wrap = false;
+        options.centerVertically = true;
+        options.ellipsis = true;
+        TextLayout(*p.font, mono, caption, Width(box), options)
+            .PaintClipped(p, Point(box.left, box.top), p.pal->textSecondary);
     }
 };
 

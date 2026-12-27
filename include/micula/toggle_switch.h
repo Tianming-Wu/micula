@@ -188,14 +188,14 @@ public:
         const float y = rect.top + (Height(rect) - h) / 2;
         // The switch sits on the right of the row, which is where Windows' own
         // settings put it -- label left, control right, aligned down the page.
-        const D2D1_RECT_F track = { rect.right - w, y, rect.right, y + h };
+        const RectF track = { rect.right - w, y, rect.right, y + h };
 
         // The track's colour and the knob's are the *value's*: `fill` crosses over on its own,
         // at the length the knob's own move takes, so the two are one move of the switch and
         // the flip is visible even while the knob is following a hand.
         const float f = fill.value;
-        const D2D1_COLOR_F offBg = Mix(c.controlBg, c.controlBgHover, hoverT);
-        const D2D1_COLOR_F onBg  = Mix(Mix(c.accent, c.accentHover, hoverT),
+        const ColorF offBg = Mix(c.controlBg, c.controlBgHover, hoverT);
+        const ColorF onBg  = Mix(Mix(c.accent, c.accentHover, hoverT),
                                        c.accentPressed, pressT);
         const auto disabledBg = on ? Mix(c.controlBg, c.accent, 0.40f) : c.controlBg;
         p.FillRound(track, h / 2, enabled ? Mix(offBg, onBg, f) : disabledBg);
@@ -210,10 +210,9 @@ public:
         const float rx = 6.0f + hoverT + press + carry.value * 1.5f;
         const float ry = 6.0f + hoverT - press + carry.value * 1.5f;
         const float cx = KnobX();
-        const D2D1_COLOR_F knobColor = !enabled ? c.textDisabled
+        const ColorF knobColor = !enabled ? c.textDisabled
                                                 : Mix(c.textSecondary, c.accentText, f);
-        p.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, y + h / 2), rx, ry),
-                          p.Brush(knobColor));
+        p.FillEllipse(cx, y + h / 2, rx, ry, knobColor);
 
         if (ShowFocusRing()) {
             const RectF ring = FocusRingBox(track, 3.0f, 3.0f);
@@ -225,7 +224,7 @@ public:
         // control all sit on a grid the page owns rather than one each control invents.
         if (GetLabel().empty()) return;
 
-        const D2D1_COLOR_F fg = enabled ? c.textPrimary : c.textDisabled;
+        const ColorF fg = enabled ? c.textPrimary : c.textDisabled;
         const float right = track.left - 16;
         if (GetDetail().empty()) {
             p.Text(GetLabel(), { rect.left, rect.top, right, rect.bottom }, p.font->body, fg);

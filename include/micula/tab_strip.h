@@ -481,27 +481,18 @@ inline void TabStrip::Tick(float dt) {
 
 // One open contour. Fill closes along the page edge, stroke leaves the join open.
 inline void TabStrip::SelectedShape(const Painter &p, RectF r, bool flush) {
-    using Microsoft::WRL::ComPtr;
-    ComPtr<ID2D1Factory> factory;
-    p.rt->GetFactory(&factory);
-    ComPtr<ID2D1PathGeometry> path;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return;
     // At the strip's outer clip, keep the full 1 DIP stroke inside like Painter::Panel.
     const float l=r.left+(flush ? 0.5f : 0.f), t=r.top, b=r.bottom, right=r.right;
     constexpr float k = 0.55228475f * 6;
-    sink->BeginFigure({flush ? l : l-6,b},D2D1_FIGURE_BEGIN_FILLED);
-    if (!flush) sink->AddBezier({{l-6+k,b},{l,b-6+k},{l,b-6}});
-    sink->AddLine({l,t+6});
-    sink->AddBezier({{l,t+6-k},{l+6-k,t},{l+6,t}});
-    sink->AddLine({right-6,t});
-    sink->AddBezier({{right-6+k,t},{right,t+6-k},{right,t+6}});
-    sink->AddLine({right,b-6});
-    sink->AddBezier({{right,b-6+k},{right+6-k,b},{right+6,b}});
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-    if (FAILED(sink->Close())) return;
-    p.rt->FillGeometry(path.Get(),p.Brush(p.pal->layerBg));
-    p.rt->DrawGeometry(path.Get(),p.Brush(p.pal->cardStroke),1);
+    Painter::Path path(p, {flush ? l : l-6,b});
+    if (!flush) path.CubicTo({l-6+k,b},{l,b-6+k},{l,b-6});
+    path.LineTo({l,t+6});
+    path.CubicTo({l,t+6-k},{l+6-k,t},{l+6,t});
+    path.LineTo({right-6,t});
+    path.CubicTo({right-6+k,t},{right,t+6-k},{right,t+6});
+    path.LineTo({right,b-6});
+    path.CubicTo({right,b-6+k},{right+6-k,b},{right+6,b});
+    path.Paint(p, p.pal->layerBg, p.pal->cardStroke);
 }
 
 inline void TabStrip::Paint(const Painter &p) {

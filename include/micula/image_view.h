@@ -39,23 +39,7 @@ struct ImageView : Widget {
 
 protected:
     void PaintSource(const Painter &p, const std::shared_ptr<const ImagePixels> &pixels) const {
-        const float width = rect.right - rect.left;
-        const float height = rect.bottom - rect.top;
-        auto *owner = surface();
-        if (!owner || p.rt != owner->dc || width <= 0 || height <= 0 || !p.IntersectsClip(rect)) return;
-
-        auto *bitmap = pixels ? owner->Image(pixels)
-                               : owner->Image(path_, maxDecodeWidth_, maxDecodeHeight_);
-        if (!bitmap) return;
-
-        const auto size = bitmap->GetSize();
-        const float scale = std::min(width / size.width, height / size.height);
-        const float imageWidth = size.width * scale;
-        const float imageHeight = size.height * scale;
-        const float x = rect.left + (width - imageWidth) * 0.5f;
-        const float y = rect.top + (height - imageHeight) * 0.5f;
-        const auto dest = D2D1::RectF(x, y, x + imageWidth, y + imageHeight);
-        p.rt->DrawBitmap(bitmap, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        p.DrawImageFit(surface(), rect, path_, pixels, maxDecodeWidth_, maxDecodeHeight_);
     }
 
 private:
