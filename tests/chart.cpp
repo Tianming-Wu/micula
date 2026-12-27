@@ -247,6 +247,76 @@ static void StreamingAndTicks() {
     CHECK(dots.Push(0, 60) && !c.Selection());
 }
 
+static void Sources() {
+    struct Remote final : ChartDataSource {
+        std::vector<ChartQuery> requests;
+        std::vector<Reply> replies;
+        ChartRange Domain() const override { return {0, 172800}; }
+        void Query(ChartQuery q, Reply reply) override {
+            requests.push_back(q);
+            replies.push_back(std::move(reply));
+        }
+    };
+    auto remote = std::make_shared<Remote>();
+    {
+        Chart c(remote);
+        c.Series().downsample = true;
+        c.rect = Rect(0, 0, 600, 180);
+        c.Tick(0);
+        CHECK(remote->requests.size() == 1 && remote->requests[0].columns == 600);
+        CHECK(remote->requests[0].x.max == 172800 && remote->requests[0].reduce);
+        c.Tick(.01f);
+        CHECK(remote->requests.size() == 1);
+        c.interaction.wheelZoom = true;
+        c.interaction.drag = ChartDrag::Pan;
+        CHECK(c.OnWheel(300, 90, 1));
+        c.Tick(0);
+        CHECK(remote->requests.size() == 2 && remote->requests[1].x.min > 0);
+        remote->replies[1]({{20000, 7}, {120000, 2}});
+        remote->replies[0]({{0, 90}});
+        CHECK(!c.Series().Pending() && c.Series().Data().front().y == 7);
+        CHECK(!c.Series().Push(3));
+        c.OnPress(300, 90);
+        c.OnDrag(330, 90);
+        c.OnRelease();
+        c.Tick(0);
+        CHECK(remote->requests.size() == 3 && remote->requests[2].x.min < remote->requests[1].x.min);
+        c.rect.right = 800;
+        c.Tick(0);
+        CHECK(remote->requests.back().columns == 800 && c.Series().Pending());
+        c.Series().SetSource(nullptr);
+        remote->replies[3]({{1, 3}});
+        CHECK(c.Series().Data().empty());
+        c.Series().SetSource(remote);
+        c.RefreshSources();
+    }
+    remote->replies.back()({{1, 5}}); // no dangling callback
+
+    auto model = std::make_shared<ChartDataContainer>();
+    Chart a(model), b(std::make_shared<ChartDataSampler>(model));
+    a.rect = b.rect = Rect(0, 0, 20, 100);
+    a.Series().downsample = b.Series().downsample = true;
+    ChartDataSource::Points samples;
+    for (int i = 0; i < 10000; ++i)
+        samples.push_back({double(i), i == 100 ? 100. : 0.});
+    CHECK(model->Append(samples) && !model->Append(samples));
+    for (auto *chart : {&a, &b}) {
+        chart->Tick(0);
+        const auto &points = chart->Series().Data();
+        CHECK(points.size() <= 84 && chart->Transform().y.max == 100);
+        chart->xAxis.range = {98, 102};
+        chart->Tick(0);
+        CHECK(points.size() <= 9 && points.front().x == 96 && points.back().x == 103);
+    }
+    model->Clear();
+    a.Tick(0);
+    b.Tick(0);
+    CHECK(a.Series().Data().empty() && b.Series().Data().empty());
+    model->SetCapacity(60);
+    CHECK(model->Append(samples) && model->Data().size() == 60);
+    CHECK(model->Data().front().x == 9940);
+}
+
 static void Render() {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
@@ -411,6 +481,25 @@ static void Render() {
     render();
     CHECK(markers == 3 && Width(chart.PlotArea()) == 0);
     read->Unmap();
+
+    chart.ClearSeries();
+    chart.title.clear();
+    chart.legendVisible = false;
+    chart.guides.clear();
+    chart.xAxis = {{0, 2}, 2, false};
+    chart.yAxis = {{0, 10}, 2, false};
+    chart.rect = Rect(10, 10, 100, 100);
+    chart.animation.appear = ChartAppear::None;
+    chart.animation.scroll = true;
+    auto &rolling = chart.AddArea();
+    rolling.SetCapacity(3);
+    for (int i = 0; i < 4; ++i) rolling.Push(i, 5);
+    CHECK(rolling.Data().size() == 3 && rolling.Data().front().x == 1);
+    CHECK(chart.ScrollTo(3));
+    chart.Tick(chart.animation.duration / 2);
+    render();
+    CHECK(alpha(12, 80) > 0 && alpha(12, 30) == 0);
+    read->Unmap();
 }
 
 int main() {
@@ -420,5 +509,6 @@ int main() {
     Interaction();
     SeriesTypes();
     StreamingAndTicks();
+    Sources();
     Render();
 }

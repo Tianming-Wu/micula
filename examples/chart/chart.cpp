@@ -21,6 +21,25 @@ struct KeyLabel : Label {
     }
 };
 
+// Simulate a server-side range query. No 48-hour sample array lives in the UI.
+struct ServerHistory : ChartDataSource {
+    ChartRange Domain() const override { return {1704067200, 1704240000}; }
+    void Query(ChartQuery q, Reply reply) override {
+        const double start = (std::max)(Domain().min, q.x.min);
+        const double end = (std::min)(Domain().max, q.x.max);
+        Points points;
+        if (end >= start) {
+            const double stride = q.reduce ? (std::max)(1., std::ceil((end - start)/q.columns)) : 1.;
+            for (double x = std::ceil(start); x <= end; x += stride) {
+                const double t = x - Domain().min;
+                points.push_back({x, 45 + 19 * std::sin(t/7300) + 9 * std::cos(t/611)
+                                   + 3 * std::sin(t/55)});
+            }
+        }
+        reply(std::move(points));
+    }
+};
+
 struct ChartDemo : Window {
     const wchar_t *ClassName() const override { return L"Micula.ChartDemo"; }
     const wchar_t *Title() const override { return L"Micula  ·  Chart"; }
@@ -29,7 +48,7 @@ struct ChartDemo : Window {
     Timer clock;
     PageHost *pages = nullptr;
     Chart *totals = nullptr, *layers = nullptr;
-    View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr;
+    View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr, *history = nullptr;
     Chart *network = nullptr, *gpu = nullptr;
     ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
     Label *reading = nullptr;
@@ -90,8 +109,8 @@ struct ChartDemo : Window {
         stack->spec.gap = 10;
         stack->maxWidth = 1060;
         SetLayout(stack);
-        Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样"}, 0, [this](int index) {
-            View *targets[] = {monitor, daily, weekly, dense};
+        Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样", L"历史查询"}, 0, [this](int index) {
+            View *targets[] = {monitor, daily, weekly, dense, history};
             pages->Show(targets[index], PageTransition::None);
             SyncWindow();
             if (targets[index] == weekly) {
@@ -155,7 +174,7 @@ struct ChartDemo : Window {
         gpu->xAxis = {{0, 59}, 15};
         gpu->yAxis = {{0, 100}, 10};
         usage = &gpu->AddArea();
-        usage->SetCapacity(62); // Leave the outgoing sample visible while the window slides.
+        usage->SetCapacity(60);
         usage->color = Rgb(0x8200ff);
         usage->fill = Rgb(0x8200ff, .18f);
         usage->thickness = 1;
@@ -297,6 +316,23 @@ struct ChartDemo : Window {
             samples.push_back({double(i), i % 13601 == 6200 ? 1.1 : value});
         }
         signal.SetData(samples);
+        history = pages->AddPage(new View);
+        auto *historyLayout = new StackLayout;
+        historyLayout->padX = 0;
+        history->SetLayout(historyLayout);
+        history->Add(new Label(L"模拟 48 小时服务器负载。滚轮放大，拖动查询其他时间段，双击复位。"));
+        auto *server = history->Add(new Chart(std::make_shared<ServerHistory>()));
+        server->SetAccessibleName(L"服务器历史负载");
+        server->height = 0;
+        server->title = L"CPU  ·  UTC";
+        server->Series().color = Rgb(0x168a80);
+        server->Series().downsample = true;
+        server->interaction = {true, true, false, true, ChartDrag::Pan};
+        server->xAxis.autoTicks = server->xAxis.labelsVisible = true;
+        server->xAxis.time = ChartTime::UtcDateTime;
+        server->yAxis.range = {0, 100};
+        server->yAxis.labelsVisible = true;
+        server->yAxis.title = L"%";
         pages->Show(monitor, PageTransition::None);
         Motion(true);
         Traffic();

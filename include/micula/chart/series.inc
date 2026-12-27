@@ -69,19 +69,8 @@ inline const std::vector<size_t> &ChartSeries::Reduce(const ChartTransform &map,
         cache.range.logarithmic == map.x.logarithmic) return cache.indices;
     auto &indices = cache.indices;
     indices.clear();
-    const auto column = [&](size_t i) { return std::floor(map.x.Fraction(data_[i].x) * width); };
-    while (first <= last) {
-        const double bin = column(first);
-        size_t lo = first, hi = first, stop = first + 1;
-        while (stop <= last && column(stop) == bin) {
-            if (data_[stop].y < data_[lo].y) lo = stop;
-            if (data_[stop].y > data_[hi].y) hi = stop;
-            ++stop;
-        }
-        for (auto i : {first, (std::min)(lo, hi), (std::max)(lo, hi), stop - 1})
-            if (indices.empty() || indices.back() != i) indices.push_back(i);
-        first = stop;
-    }
+    ChartDataSampler::Reduce(data_, first, last, map.x, width,
+                             [&](size_t i) { indices.push_back(i); });
     cache.width = width;
     cache.range = map.x;
     return indices;

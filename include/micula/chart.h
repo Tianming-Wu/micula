@@ -2,6 +2,7 @@
 #pragma once
 
 #include "window.h"
+#include "chart_data.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,25 +18,6 @@
 #include <vector>
 
 namespace micula {
-
-struct ChartPoint { double x, y; };
-
-struct ChartRange {
-    double min = 0, max = 0;
-    bool logarithmic = false;             // requires fixed positive endpoints
-    bool Fixed() const { return max > min && std::isfinite(max - min) && (!logarithmic || min > 0); }
-    double Fraction(double value) const {
-        if (!logarithmic) return (value - min) / (max - min);
-        if (value <= 0) return -1;
-        return (std::log(value) - std::log(min)) / (std::log(max) - std::log(min));
-    }
-    double At(double t) const {
-        if (t == 0) return min;
-        if (t == 1) return max;
-        if (logarithmic) return std::exp(std::log(min) + t * (std::log(max) - std::log(min)));
-        return min + t * (max - min);
-    }
-};
 
 enum class ChartTime { None, UtcTime, UtcDate, UtcDateTime };
 
@@ -181,6 +163,9 @@ public:
         return v;
     }
 
+    void SetSource(std::shared_ptr<ChartDataSource> source);
+    ChartDataSource *Source() const { return source_.get(); }
+    bool Pending() const { return pending_; }
     void SetCapacity(size_t count);
     bool Push(double y) { return Push(data_.empty() ? 0 : data_.back().x + 1, y); }
     bool Push(double x, double y);
@@ -213,7 +198,15 @@ private:
         std::vector<std::tuple<const ChartSeries *, size_t, double, bool, bool>> dependencies;
     };
     mutable Geometry geometry_;
-    void DropFront();
+    void DropFront(bool keepEdge = false);
+    std::deque<ChartPoint> edge_;
+    std::shared_ptr<ChartDataSource> source_;
+    std::shared_ptr<ChartDataSource::Listener> listener_;
+    std::optional<ChartQuery> lastQuery_;
+    size_t request_ = 0;
+    bool pending_ = false;
+    void Request(ChartQuery q);
+    bool Replace(const std::vector<ChartPoint> &points, std::optional<bool> animate);
     const std::vector<size_t> &Reduce(const ChartTransform &map, size_t first, size_t last) const;
     size_t capacity_ = 0;
     std::deque<ChartPoint> data_;
@@ -237,6 +230,11 @@ struct Chart : Widget {
     bool legendVisible = false;
     std::wstring title;
     std::optional<ColorF> background, gridColor, borderColor;
+
+    Chart() = default;
+    explicit Chart(std::shared_ptr<ChartDataSource> source) { AddLine().SetSource(std::move(source)); }
+    ChartSeries &Series(size_t index = 0) { return *series_.at(index); }
+    void RefreshSources();
 
     ChartSeries &AddLine() { return AddSeries(ChartType::Line); }
     ChartSeries &AddArea() { return AddSeries(ChartType::Area); }
@@ -327,6 +325,7 @@ struct Chart : Widget {
         step(entrance_, animation.appear != ChartAppear::None);
         step(zoom_, animation.range);
         step(scroll_, xAxis.range.Fixed());
+        RefreshSources();
         for (auto &s : series_) {
             step(s->opacity_, s->opacity_.to == (s->visible ? 1.f : 0.f));
             step(s->pulse_, s->visible && s->pulseOnPush);
@@ -431,10 +430,14 @@ private:
     void DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
 };
 
-inline void ChartSeries::DropFront() {
+inline void ChartSeries::DropFront(bool keepEdge) {
     if (kind_ == ChartType::Scatter && owner_.selection_ == this) {
         if (!owner_.selectedIndex_) owner_.selection_ = nullptr;
         else --owner_.selectedIndex_;
+    }
+    if (keepEdge && (kind_ == ChartType::Line || kind_ == ChartType::Area)) {
+        edge_.push_back(data_.front());
+        if (edge_.size() > 2) edge_.pop_front();
     }
     data_.pop_front();
 }
@@ -444,13 +447,16 @@ inline void ChartSeries::SetCapacity(size_t count) {
     geometry_.path.reset();
     reduced_.width = 0;
     capacity_ = count;
+    if (source_) return;
     if (!count || data_.size() <= count) return;
+    edge_.clear();
     Finish();
     while (data_.size() > count) DropFront();
     owner_.Invalidate();
 }
 
 inline bool ChartSeries::Push(double x, double y) {
+    if (source_) return false;
     if (!std::isfinite(x) || !std::isfinite(y) || (kind_ != ChartType::Scatter && !data_.empty() && x <= data_.back().x))
         return false;
     Finish();
@@ -458,19 +464,23 @@ inline bool ChartSeries::Push(double x, double y) {
     geometry_.path.reset();
     reduced_.width = 0;
     data_.push_back({x, y});
-    if (capacity_ && data_.size() > capacity_) DropFront();
+    if (capacity_ && data_.size() > capacity_) DropFront(true);
     owner_.Start(pulse_, visible && pulseOnPush);
     owner_.Changed(true);
     return true;
 }
 
 inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::optional<bool> animate) {
+    return !source_ && Replace(points, animate);
+}
+
+inline bool ChartSeries::Replace(const std::vector<ChartPoint> &points, std::optional<bool> animate) {
     for (size_t i = 0; i < points.size(); ++i) {
         const auto &v = points[i];
         if (!std::isfinite(v.x) || !std::isfinite(v.y) || (kind_ != ChartType::Scatter && i && v.x <= points[i-1].x))
             return false;
     }
-    const auto count = capacity_ ? (std::min)(capacity_, points.size()) : points.size();
+    const auto count = !source_ && capacity_ ? (std::min)(capacity_, points.size()) : points.size();
     const auto begin = points.end() - static_cast<std::ptrdiff_t>(count);
     bool play = count && count == data_.size() && owner_.CanAnimate() && visible &&
                 animate.value_or(morph.value_or(owner_.animation.morph));
@@ -493,6 +503,7 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
     geometry_.path.reset();
     reduced_.width = 0;
     if (kind_ == ChartType::Scatter && owner_.selection_ == this) owner_.selection_ = nullptr;
+    edge_.clear();
     data_.assign(begin, points.end());
     owner_.Changed(count != 0);
     return true;
@@ -543,10 +554,15 @@ inline Chart::Ranges Chart::BaseRanges() const {
         }
     } x, left, right;
     for (const auto &s : series_) {
-        if ((!s->visible && s->Opacity() == 0) || s->data_.empty()) continue;
-        if (!r.x.Fixed() && s->kind_ == ChartType::Scatter) {
+        if (!s->visible && s->Opacity() == 0) continue;
+        if (!r.x.Fixed() && s->source_) {
+            const auto domain = s->source_->Domain();
+            if (domain.Fixed()) { x.Add(domain.min); x.Add(domain.max); }
+        }
+        if (s->data_.empty()) continue;
+        if (!r.x.Fixed() && !s->source_ && s->kind_ == ChartType::Scatter) {
             for (const auto &v : s->data_) x.Add(v.x);
-        } else if (!r.x.Fixed()) {
+        } else if (!r.x.Fixed() && !s->source_) {
             const auto half = s->kind_ == ChartType::Bar ? std::abs(s->barWidth) / 2 : 0;
             x.Add(s->data_.front().x - half);
             x.Add(s->data_.back().x + half);
@@ -573,6 +589,7 @@ inline Chart::Ranges Chart::DisplayRanges() const {
 }
 
 #include "chart/ticks.inc"
+#include "chart/source.inc"
 #include "chart/series.inc"
 #include "chart/drawing.inc"
 #include "chart/interaction.inc"

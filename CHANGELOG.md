@@ -13,6 +13,9 @@ library can be: a minor version may break.
 
 ### Added
 
+- Chart series can share a `ChartDataContainer` or query a `ChartDataSource` by
+  visible range and plot width. `ChartDataSampler` reduces ordered range replies.
+  Rolling traces keep their own edge samples for scrolling.
 - Added independently transformed vector layers and `IconMotion::Play` for one-shot
   navigation effects with a host-controlled playhead.
 - `Chart` draws line, area, scatter and bar series with optional stacking, point markers,

@@ -28,12 +28,16 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         }
         return;
     }
-    if (data.front().x > map.x.max || data.back().x < map.x.min) return;
+    // Capacity describes retained samples. Two private predecessors keep the
+    // outgoing segment and its incoming tangent intact until the window passes.
+    const size_t extra = !s.lower_ && !s.edge_.empty() && map.x.min <= data.front().x
+                       ? s.edge_.size() : 0;
+    if ((extra ? s.edge_.front().x : data.front().x) > map.x.max || data.back().x < map.x.min) return;
     auto fill = stroke;
     fill.a *= .18f;
     fill = s.kind_ == ChartType::Area ? s.fill.value_or(fill) : Rgb(0, 0);
     const float width = (std::max)(0.f, s.thickness);
-    if (data.size() == 1) {
+    if (data.size() == 1 && !extra) {
         if (s.markerRadius > 0 || s.drawPoint) return;
         const auto pt = Project(map, s, s.Plotted(0));
         p.FillEllipse(pt.x, pt.y, width, width, stroke);
@@ -95,16 +99,21 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     cache.dependencies.resize(depth);
     ++s.builds_;
     const auto *indices = reduce ? &s.Reduce(map, first, last) : nullptr;
-    const auto count = indices ? indices->size() : last - first + 1;
-    auto a = s.Plotted(first);
+    const auto count = extra + (indices ? indices->size() : last - first + 1);
+    const auto vertex = [&](size_t j) {
+        if (j < extra) return s.edge_[j];
+        return s.Plotted(indices ? (*indices)[j-extra] : first + j-extra);
+    };
+    auto a = vertex(0);
     auto &path = cache.path.emplace(p, Project(map, s, a));
     for (size_t j = 1; j < count; ++j) {
-        const auto i = indices ? (*indices)[j] : first + j;
-        const auto b = s.Plotted(i);
+        const auto b = vertex(j);
         if (smooth) {
             const double dx = b.x - a.x, slope = (b.y - a.y) / dx;
-            const double left = i >= 2 ? detail::ChartSlope(s.Plotted(i - 2), a, b) : slope;
-            const double right = i + 1 < data.size() ? detail::ChartSlope(a, b, s.Plotted(i + 1)) : slope;
+            const double left = j >= 2 ? detail::ChartSlope(vertex(j-2), a, b)
+                              : first ? detail::ChartSlope(s.Plotted(first-1), a, b) : slope;
+            const double right = j+1 < count ? detail::ChartSlope(a, b, vertex(j+1))
+                               : last+1 < data.size() ? detail::ChartSlope(a, b, s.Plotted(last+1)) : slope;
             path.CubicTo(Project(map, s, {a.x + dx/3, a.y + left*dx/3}),
                          Project(map, s, {b.x - dx/3, b.y - right*dx/3}), Project(map, s, b));
         } else {
@@ -119,7 +128,7 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         } else {
             const double y = std::clamp(s.baseline, map.y.min, map.y.max);
             path.UnstrokedLineTo(Project(map, s, {data[last].x, y}));
-            path.UnstrokedLineTo(Project(map, s, {data[first].x, y}));
+            path.UnstrokedLineTo(Project(map, s, {vertex(0).x, y}));
         }
     }
     if (!path.Finish()) { cache.path.reset(); return; }

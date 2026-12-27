@@ -200,7 +200,7 @@ chart->yAxis = {{0, 100}, 10};
 chart->borderVisible = true;
 chart->animation.scroll = true;
 auto &gpu = chart->AddArea();
-gpu.SetCapacity(62);
+gpu.SetCapacity(60);
 gpu.color = Rgb(0x8200ff);
 gpu.thickness = 1;
 
@@ -209,11 +209,50 @@ gpu.Push(second, percent);
 if (second >= 60) chart->ScrollTo(second);
 ```
 
-Append to every feed before scrolling once. Allow capacity for samples leaving the
-viewport until the transition ends. For a 60-sample view, 62 keeps two extra samples.
+Append to every feed before scrolling once. Specify the number of samples to retain.
+The library keeps the boundary points for a single-step line or area scroll internally.
 A fixed Y range keeps the scale stable during scrolling.
 
+## Shared and external data
+
+The model in `<micula/chart_data.h>` can be used independently of the widget.
+
+```cpp
+auto dc = std::make_shared<ChartDataContainer>(60);
+auto *chart = page->Add(new Chart(dc)); // creates one line
+chart->Series().downsample = true;
+dc->Push(0, 42);
+dc->Append({{1, 51}, {2, 48}});
+```
+
+Use `series.SetSource(dc)` to share the same history across views. Configure capacity
+on the container. Its `Data()` contains only retained samples. Writes must be finite
+and strictly increasing in X. A bound series rejects direct pushes and replacements.
+Its `Data()`, marker indices and hit tests refer to the latest query snapshot, which
+can include neighbors for boundary interpolation. Hover can only inspect returned
+samples. `SetSource(nullptr)` detaches and empties the series.
+
+Implement `ChartDataSource` for a file, database or remote service.
+
+- Keep `Domain()` cheap. Automatic X uses this full range even when the snapshot
+  covers only the zoomed window. Automatic Y uses the returned samples.
+- `Query(ChartQuery q, Reply reply)` receives the target X range and plot width
+  in DIPs (`q.columns`). Return ordered points once, using an empty vector for
+  an empty result. The chart refreshes on tick after layout, reuses unchanged
+  requests and ignores obsolete replies. Call `Changed()` when source data changes.
+- Run queries, notifications and replies on the UI thread. Dispatch slow work to a
+  worker and post the result back. `series.Pending()` tracks the current request.
+  Ignoring a late reply does not cancel the underlying work.
+- `q.reduce` allows aggregation for eligible linear traces with downsampling enabled.
+  For large histories, aggregate near storage before transfer. Keeping first, minimum,
+  maximum and last per column in time order preserves narrow peaks.
+  For a range provider that returns raw points, bind
+  `series.SetSource(std::make_shared<ChartDataSampler>(source))`. This adapter
+  reduces the reply locally, so the raw interval still has to fit in memory.
+
 Build `micula-chart-demo` for [the interactive example](../examples/chart/chart.cpp).
-The four pages use synthetic data for live monitoring, hourly inspection,
-stacked plots with a second scale and a 100,000-point waveform. Build `micula-chart-test` with `MICULA_BUILD_TESTS=ON` for
+The five pages cover live monitoring, hourly inspection, stacked plots with a
+second scale, a 100,000-point waveform and a simulated 48-hour server query.
+The simulated server generates samples at the requested resolution.
+Build `micula-chart-test` with `MICULA_BUILD_TESTS=ON` for
 the data, transition and Direct2D rendering checks.
