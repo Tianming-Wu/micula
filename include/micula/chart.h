@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cwchar>
 #include <deque>
+#include <functional>
+#include <string>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -24,6 +27,18 @@ struct ChartAxis {
     ChartRange range;                    // {} fits the series
     int divisions = 4;                   // intervals, excluding the outer border
     bool gridVisible = true;
+    bool labelsVisible = false;
+    bool ticksVisible = false;
+    std::wstring title;
+    float labelWidth = 52;               // DIPs reserved for vertical-axis labels
+    std::function<std::wstring(double)> format;
+
+    std::wstring Label(double value) const {
+        if (format) return format(value);
+        wchar_t text[48];
+        std::swprintf(text, 48, L"%.6g", value);
+        return text;
+    }
 };
 
 enum class ChartInterpolation { Linear, Monotone };
@@ -53,10 +68,23 @@ struct ChartTransform {
 };
 
 struct Chart;
+class ChartSeries;
+
+struct ChartMarker {
+    const ChartSeries &series;
+    size_t index;
+    ChartPoint value;
+    PointF point;
+    ColorF color;
+};
 
 class ChartSeries {
 public:
     std::optional<ColorF> color, fill;   // palette accent and translucent stroke by default
+    std::wstring name;
+    float markerRadius = 0;
+    bool labelsVisible = false;
+    std::function<void(const Painter &, const ChartMarker &)> drawPoint;
     float thickness = 2;
     double baseline = 0;
     ChartInterpolation interpolation = ChartInterpolation::Linear;
@@ -102,6 +130,8 @@ struct Chart : Widget {
     ChartAnimation animation;
     float height = 160;
     bool borderVisible = false;
+    bool legendVisible = false;
+    std::wstring title;
     std::optional<ColorF> background, gridColor, borderColor;
 
     ChartSeries &AddLine() { return AddSeries(false); }
@@ -164,6 +194,7 @@ struct Chart : Widget {
         }
     }
 
+    RectF PlotArea() const;
     ChartTransform Transform() const;
     void Paint(const Painter &p) override;
 
@@ -202,6 +233,9 @@ private:
         }
         Invalidate();
     }
+    bool Header() const { return legendVisible || !title.empty(); }
+    void DrawAxes(const Painter &p, const ChartTransform &map) const;
+    void DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
     void DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
 };
 
@@ -252,11 +286,33 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
     return true;
 }
 
+// Keep plot geometry independent of the current reading and the paint pass.
+// Labels changing digit count during a pan must not move the pointer's anchor.
+inline RectF Chart::PlotArea() const {
+    auto box = rect;
+    if (Header()) box.top += 30;
+    if (yAxis.labelsVisible) {
+        box.left += (std::max)(0.f, yAxis.labelWidth) + 4;
+        box.top += 9;
+        box.bottom -= 9;
+    }
+    if (!yAxis.title.empty()) box.left += 22;
+    if (!xAxis.title.empty()) box.bottom -= 22;
+    if (xAxis.labelsVisible) box.bottom -= 22;
+    if (xAxis.ticksVisible) box.bottom -= 5;
+    if (yAxis.ticksVisible) box.left += 5;
+    box.left = (std::min)(box.left, rect.right);
+    box.top = (std::min)(box.top, rect.bottom);
+    box.right = (std::max)(box.left, box.right);
+    box.bottom = (std::max)(box.top, box.bottom);
+    return box;
+}
+
 inline ChartTransform Chart::Transform() const {
     auto x = DisplayX(), y = yAxis.range;
     const bool fitX = !x.Fixed(), fitY = !y.Fixed();
     bool any = false;
-    if (!fitX && !fitY) return {rect, x, y};
+    if (!fitX && !fitY) return {PlotArea(), x, y};
     for (const auto &s : series_) {
         if (!s->visible || s->data_.empty()) continue;
         if (fitX) {
@@ -281,7 +337,7 @@ inline ChartTransform Chart::Transform() const {
         const double pad = (std::max)(0.5, std::abs(r.min) * 1e-12);
         return ChartRange{r.min - pad, r.min + pad};
     };
-    return {rect, resolve(x), resolve(y)};
+    return {PlotArea(), resolve(x), resolve(y)};
 }
 
 namespace detail {
@@ -304,6 +360,7 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     fill = s.area_ ? s.fill.value_or(fill) : Rgb(0, 0);
     const float width = (std::max)(0.f, s.thickness);
     if (data.size() == 1) {
+        if (s.markerRadius > 0 || s.drawPoint) return;
         const auto pt = map.ToPoint(s.Displayed(0));
         p.FillEllipse(pt.x, pt.y, width, width, stroke);
         return;
@@ -339,34 +396,131 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
 }
 
+namespace detail {
+inline void ChartText(const Painter &p, const std::wstring &text, RectF box, ColorF ink,
+                      TextAlign align = TextAlign::Center) {
+    if (text.empty() || Width(box) <= 0 || Height(box) <= 0) return;
+    const float extra = (std::max)(0.f, Width(box) - std::ceil(p.MeasureWidth(text, p.font->caption)));
+    if (align == TextAlign::Center) box.left += extra * .5f;
+    if (align == TextAlign::Right) box.left += extra;
+    p.Text(text, box, p.font->caption, ink);
+}
+} // namespace detail
+
+inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map) const {
+    const auto box = map.plot;
+    const auto ink = p.pal->textSecondary;
+    if (Header()) {
+        float right = rect.right;
+        const float limit = title.empty() ? rect.left :
+            rect.left + p.MeasureWidth(title, p.font->bodyStrong) + 12;
+        if (legendVisible) {
+            for (auto it = series_.rbegin(); it != series_.rend(); ++it) {
+                const auto &s = **it;
+                if (!s.visible || s.name.empty()) continue;
+                const float w = std::ceil(p.MeasureWidth(s.name, p.font->caption));
+                if (right - w - 20 < limit) break;
+                p.FillRound(Rect(right - w - 20, rect.top + 10, 14, 3), 1.5f, s.color.value_or(p.pal->accent));
+                p.Text(s.name, Rect(right - w, rect.top, w, 23), p.font->caption, ink);
+                right -= w + 34;
+            }
+        }
+        if (!title.empty()) p.Text(title, {rect.left, rect.top, right, rect.top + 23},
+                                    p.font->bodyStrong, p.pal->textPrimary);
+    }
+    if (Width(box) <= 0 || Height(box) <= 0) return;
+    const auto grid = gridColor.value_or(p.pal->controlStroke);
+    const auto axis = [&](const ChartAxis &a, ChartRange range, bool horizontal) {
+        const float span = horizontal ? Width(box) : Height(box);
+        if (a.divisions < 1 || a.divisions > span) return;
+        const float gap = a.ticksVisible ? 5.f : 0.f;
+        float edge = horizontal ? box.left : box.bottom;
+        for (int i = 0; i <= a.divisions; ++i) {
+            const double t = double(i) / a.divisions;
+            const float x = box.left + float(t) * Width(box);
+            const float y = box.bottom - float(t) * Height(box);
+            if (i && i < a.divisions && a.gridVisible) {
+                if (horizontal) p.Fill(Rect(std::floor(x), box.top, 1, Height(box)), grid);
+                else p.Fill(Rect(box.left, std::floor(y), Width(box), 1), grid);
+            }
+            if (a.ticksVisible) {
+                if (horizontal) p.Fill(Rect((std::min)(x, box.right - 1), box.bottom, 1, 4), ink);
+                else p.Fill(Rect(box.left - 4, (std::min)(y, box.bottom - 1), 4, 1), ink);
+            }
+            if (!a.labelsVisible) continue;
+            const auto text = a.Label(range.min + t * (range.max - range.min));
+            if (horizontal) {
+                const float w = (std::min)(Width(box), std::ceil(p.MeasureWidth(text, p.font->caption)) + 1);
+                const float left = std::clamp(x - w/2, box.left, (std::max)(box.left, box.right - w));
+                if (left < edge) continue;
+                p.Text(text, Rect(left, box.bottom + gap, w, 21), p.font->caption, ink);
+                edge = left + w + 4;
+            } else {
+                if (i && y + 18 > edge) continue;
+                detail::ChartText(p, text, Rect(box.left - gap - a.labelWidth - 4, y - 9,
+                                               a.labelWidth, 18), ink, TextAlign::Right);
+                edge = y;
+            }
+        }
+    };
+    axis(xAxis, map.x, true);
+    axis(yAxis, map.y, false);
+    if (!xAxis.title.empty())
+        detail::ChartText(p, xAxis.title, Rect(box.left, rect.bottom - 22, Width(box), 22), ink);
+    if (!yAxis.title.empty()) {
+        const float x = rect.left + 10, y = box.top + Height(box)/2;
+        const auto saved = p.Save();
+        p.Rotate(-90, x, y);
+        detail::ChartText(p, yAxis.title, Rect(x - Height(box)/2, y - 10, Height(box), 20), ink);
+        p.Restore(saved);
+    }
+}
+
+inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const {
+    if (!s.drawPoint && s.markerRadius <= 0 && !s.labelsVisible) return;
+    const auto ink = s.color.value_or(p.pal->accent);
+    const auto &data = s.data_;
+    const auto first = std::lower_bound(data.begin(), data.end(), map.x.min,
+        [](ChartPoint pt, double x) { return pt.x < x; });
+    for (size_t i = size_t(first - data.begin()); i < data.size() && data[i].x <= map.x.max; ++i) {
+        const auto v = s.Displayed(i);
+        if (v.y < map.y.min || v.y > map.y.max) continue;
+        const auto pt = map.ToPoint(v);
+        if (s.drawPoint) s.drawPoint(p, {s, i, v, pt, ink});
+        else if (s.markerRadius > 0) p.FillEllipse(pt.x, pt.y, s.markerRadius, s.markerRadius, ink);
+        if (s.labelsVisible) {
+            const float gap = 3 + s.markerRadius;
+            float y = pt.y - gap - 18;
+            if (y < map.plot.top) y = pt.y + gap;
+            const auto label = yAxis.Label(v.y);
+            const float w = (std::min)(Width(map.plot), std::ceil(p.MeasureWidth(label, p.font->caption)) + 1);
+            const float x = (std::max)(map.plot.left, (std::min)(pt.x - w/2, map.plot.right - w));
+            p.Text(label, Rect(x, y, w, 18), p.font->caption, p.pal->textPrimary);
+        }
+    }
+}
+
 inline void Chart::Paint(const Painter &p) {
     if (Width(rect) <= 0 || Height(rect) <= 0 || !p.IntersectsClip(rect)) return;
     const auto map = Transform();
+    const auto box = map.plot;
     p.PushClip(rect);
     if (background) p.Fill(rect, *background);
-    const auto grid = gridColor.value_or(p.pal->controlStroke);
-    const auto drawGrid = [&](const ChartAxis &axis, bool vertical) {
-        if (!axis.gridVisible) return;
-        const float span = vertical ? Width(rect) : Height(rect);
-        if (axis.divisions > span) return;
-        for (int i = 1; i < axis.divisions; ++i) {
-            const float at = std::floor(span * i / axis.divisions);
-            if (vertical) p.Fill(Rect(rect.left + at, rect.top, 1, Height(rect)), grid);
-            else p.Fill(Rect(rect.left, rect.top + at, Width(rect), 1), grid);
-        }
-    };
-    drawGrid(xAxis, true);
-    drawGrid(yAxis, false);
-    const float t = CanAnimate() ? entrance_.value : 1.f;
-    const bool reveal = t < 1 && animation.appear == ChartAppear::Reveal;
-    const bool fade = t < 1 && animation.appear == ChartAppear::Fade;
-    if (reveal) p.PushClip(Rect(rect.left, rect.top, Width(rect) * t, Height(rect)));
-    if (fade) p.PushOpacity(rect, t);
-    for (const auto &s : series_) if (s->visible) DrawSeries(p, map, *s);
-    if (fade) p.PopOpacity();
-    if (reveal) p.PopClip();
-    if (borderVisible && Width(rect) >= 1 && Height(rect) >= 1)
-        p.StrokeRound(rect, 0, borderColor.value_or(p.pal->controlStrong));
+    DrawAxes(p, map);
+    if (Width(box) > 0 && Height(box) > 0) {
+        const float t = CanAnimate() ? entrance_.value : 1.f;
+        const bool fade = t < 1 && animation.appear == ChartAppear::Fade;
+        auto clip = box;
+        if (animation.appear == ChartAppear::Reveal) clip.right = box.left + Width(box) * t;
+        p.PushClip(clip);
+        if (fade) p.PushOpacity(box, t);
+        for (const auto &s : series_) if (s->visible) DrawSeries(p, map, *s);
+        for (const auto &s : series_) if (s->visible) DrawMarkers(p, map, *s);
+        if (fade) p.PopOpacity();
+        p.PopClip();
+        if (borderVisible && Width(box) >= 1 && Height(box) >= 1)
+            p.StrokeRound(box, 0, borderColor.value_or(p.pal->controlStrong));
+    }
     p.PopClip();
 }
 

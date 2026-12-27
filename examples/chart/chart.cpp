@@ -27,6 +27,8 @@ struct ChartDemo : Window {
     void MinSize(int *w, int *h) const override { *w = 590; *h = 525; }
 
     Timer clock;
+    PageHost *pages = nullptr;
+    View *monitor = nullptr, *daily = nullptr;
     Chart *network = nullptr, *gpu = nullptr;
     ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
     Label *reading = nullptr;
@@ -76,7 +78,16 @@ struct ChartDemo : Window {
         stack->spec.gap = 10;
         stack->maxWidth = 1060;
         SetLayout(stack);
-        auto *tools = Add(new View);
+        Add(new Segmented({L"实时监控", L"每日统计"}, 0, [this](int index) {
+            pages->Show(index == 0 ? monitor : daily, PageTransition::None);
+        }));
+        pages = Add(new PageHost);
+        monitor = pages->AddPage(new View);
+        auto *column = new StackLayout;
+        column->padX = 0;
+        column->spec.gap = 10;
+        monitor->SetLayout(column);
+        auto *tools = monitor->Add(new View);
         tools->SetLayout(new RowLayout);
         tools->Add(new ToggleSwitch(L"动画", true, [this](bool on) { Motion(on); }));
         tools->Add(new ToggleSwitch(L"实时采样", true, [this](bool on) { running = on; }));
@@ -87,11 +98,11 @@ struct ChartDemo : Window {
         }));
         tools->Add(new Button(L"更新流量", ButtonStyle::Accent, [this] { Traffic(); }));
 
-        auto *legend = Add(new View);
+        auto *legend = monitor->Add(new View);
         legend->SetLayout(new RowLayout);
         legend->Add(new Label(L"网络流量", TextRole::Strong));
         legend->Add(new View);
-        network = Add(new Chart);
+        network = monitor->Add(new Chart);
         network->SetAccessibleName(L"上传与下载流量");
         network->height = 0;
         network->background = Rgb(0x2e303e);
@@ -110,12 +121,12 @@ struct ChartDemo : Window {
             s->interpolation = ChartInterpolation::Monotone;
         }
 
-        auto *header = Add(new View);
+        auto *header = monitor->Add(new View);
         header->SetLayout(new RowLayout);
         header->Add(new Label(L"GPU  ·  3D", TextRole::Strong));
         header->Add(new View);
         reading = header->Add(new Label(L"", TextRole::Strong));
-        gpu = Add(new Chart);
+        gpu = monitor->Add(new Chart);
         gpu->SetAccessibleName(L"最近 60 次 GPU 使用率采样");
         gpu->height = 0;
         gpu->background = Rgb(0xffffff);
@@ -130,6 +141,37 @@ struct ChartDemo : Window {
         usage->fill = Rgb(0x8200ff, .18f);
         usage->thickness = 1;
 
+        daily = pages->AddPage(new View);
+        auto *layout = new StackLayout;
+        layout->padX = 0;
+        daily->SetLayout(layout);
+        auto *chart = daily->Add(new Chart);
+        chart->height = 0;
+        chart->title = L"每小时流量";
+        chart->SetAccessibleName(L"每小时下载与上传流量");
+        chart->legendVisible = true;
+        chart->xAxis = {{0, 24}, 8};
+        chart->yAxis = {{0, 120}, 6};
+        chart->xAxis.labelsVisible = chart->yAxis.labelsVisible = true;
+        chart->xAxis.ticksVisible = chart->yAxis.ticksVisible = true;
+        chart->yAxis.title = L"MB";
+        chart->xAxis.format = [](double hour) { return std::to_wstring(int(hour)) + L":00"; };
+        auto &received = chart->AddArea();
+        received.name = L"下载";
+        received.color = Rgb(0x1384df);
+        received.interpolation = ChartInterpolation::Monotone;
+        received.markerRadius = 3;
+        received.labelsVisible = true;
+        auto &sent = chart->AddLine();
+        sent.name = L"上传";
+        sent.color = Rgb(0xdc811b);
+        sent.markerRadius = 3;
+        const int amounts[] = {18, 14, 40, 76, 56, 83, 104, 71};
+        for (int i = 0; i < 8; ++i) {
+            received.Push(1.5 + 3*i, amounts[i]);
+            sent.Push(1.5 + 3*i, 5 + amounts[i]/3);
+        }
+        pages->Show(monitor, PageTransition::None);
         Motion(true);
         Traffic();
         for (second = 0; second < 60; ++second) Sample();
@@ -137,7 +179,7 @@ struct ChartDemo : Window {
 
     void StartSampling() {
         clock.Start(this, 1000, [this] {
-            if (!running) return;
+            if (!running || pages->Current() != monitor) return;
             Sample();
             gpu->ScrollTo(second++);
         });

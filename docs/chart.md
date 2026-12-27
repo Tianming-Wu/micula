@@ -2,7 +2,8 @@
 
 Include `<micula/chart.h>` or `<micula/micula.h>`. A chart fills the available width.
 Its preferred height is 160 DIPs. Set `height = 0` to share the spare height of a stack.
-The entire widget is the plot. Use ordinary labels beside it for a title, legend or readout.
+By default the plot occupies the whole widget. Enable decorations individually.
+`PlotArea()` and `Transform().plot` return the same inset rectangle, even before painting.
 
 ```cpp
 using namespace micula;
@@ -35,6 +36,29 @@ line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
   `background`, `gridColor`, `borderVisible` and `borderColor` belong to the chart.
 - After layout, `chart->Transform()` gives the displayed ranges and plot rectangle.
   Call `ToPoint({x, y})` and `ToValue(point)` on that transform in widget coordinates.
+
+## Titles, ticks and markers
+
+```cpp
+chart->title = L"Utilization";
+line.name = L"GPU";
+chart->legendVisible = true;
+chart->yAxis.labelsVisible = chart->yAxis.ticksVisible = true;
+chart->yAxis.title = L"Load";
+chart->yAxis.format = [](double value) {
+    return std::to_wstring(int(value)) + L"%";
+};
+line.markerRadius = 3;
+line.labelsVisible = true;
+```
+
+The legend shares one row with the title and fits named visible series from the right.
+Labels, ticks and grid lines use the same divisions. Axis labels which would overlap
+are skipped. Vertical labels reserve `labelWidth` DIPs so the plot stays still when a
+value changes width. Increase it for long labels. Series labels use the Y formatter.
+Use them for sparse points. A `drawPoint(const Painter &, const ChartMarker &)` callback
+replaces the default marker. It receives the series, original index, displayed value,
+position and color. Keep drawing callbacks read-only.
 
 ## Updating data
 

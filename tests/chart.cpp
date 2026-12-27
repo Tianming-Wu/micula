@@ -104,7 +104,7 @@ static void Render() {
     ComPtr<ID2D1SolidColorBrush> brush;
     CHECK(SUCCEEDED(dc->CreateSolidColorBrush(Rgb(0), &brush)));
     const auto palette = MakePalette(false);
-    Painter painter{dc.Get(), brush.Get(), nullptr, &palette};
+    Painter painter{dc.Get(), brush.Get(), &CurrentFonts(), &palette};
     const auto size = D2D1::SizeU(120, 120);
     auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -166,6 +166,31 @@ static void Render() {
         }
         CHECK(found == (x >= 10 && x < 110));
     }
+    read->Unmap();
+
+    chart.title = L"Data";
+    chart.legendVisible = true;
+    chart.xAxis.labelsVisible = chart.yAxis.labelsVisible = true;
+    chart.yAxis.labelWidth = 18;
+    chart.yAxis.format = [](double) { return std::wstring(L"%"); };
+    chart.xAxis.ticksVisible = chart.yAxis.ticksVisible = true;
+    line.name = L"A";
+    line.labelsVisible = true;
+    const auto box = chart.PlotArea();
+    CHECK(box.left > 10 && box.top > 10 && box.bottom < 110);
+    CHECK(chart.Transform().plot.left == box.left);
+    int markers = 0;
+    line.drawPoint = [&](const Painter &, const ChartMarker &m) {
+        CHECK(m.index >= 1 && m.index <= 3 && &m.series == &line);
+        CHECK(m.point.x >= box.left && m.point.x <= box.right);
+        ++markers;
+    };
+    render();
+    CHECK(markers == 3);
+    read->Unmap();
+    chart.rect = Rect(0, 0, 5, 5);
+    render();
+    CHECK(markers == 3 && Width(chart.PlotArea()) == 0);
     read->Unmap();
 }
 
