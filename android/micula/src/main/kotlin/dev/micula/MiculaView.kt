@@ -30,7 +30,7 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f)
         private set
-    private val listeners = mutableMapOf<Int, (Int, Float) -> Unit>()
+    private val listeners = mutableMapOf<Int, (Int, Double) -> Unit>()
     private val fields = mutableMapOf<Int, EditText>()
     private val paintedFields=mutableSetOf<Int>()
     private val fieldBoxes=mutableMapOf<Int,FloatArray>()
@@ -102,6 +102,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         setBackgroundColor(if (enabled) 0xff202020.toInt() else 0xfff3f3f3.toInt())
         fields.values.forEach { styleField(it) }; invalidate()
     }
+    private fun copyMiculaText(text: String) {
+        context.getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("HEX",text))
+    }
     private fun syncLocale(config: Configuration) {
         if (surface == 0L) return
         val locale = config.locales[0] ?: return
@@ -125,7 +129,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         checkOpen(); require(value.isFinite()); Native.update(surface, id, property, text, value); invalidate()
         if(property==2 || property in 40..42) notifySemanticChange()
     }
-    internal fun listen(id: Int, callback: (Int, Float) -> Unit) { listeners[id] = callback }
+    internal fun listen(id: Int, callback: (Int, Float) -> Unit) { listeners[id] = { kind,value -> callback(kind,value.toFloat()) } }
+    internal fun listenColor(id:Int, callback:(Int,Int)->Unit) {
+        listeners[id] = { kind,value -> callback(kind,value.toInt()) }
+    }
     /** End editing and ask the active IME to hide, including hardware-keyboard candidate UI. */
     fun dismissKeyboard() {
         checkOpen()
@@ -143,7 +150,7 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         val events = Native.events(surface)
         for (i in events.indices step 3) {
             if (surface == 0L) break
-            listeners[events[i].toInt()]?.invoke(events[i + 1].toInt(), events[i + 2].toFloat())
+            listeners[events[i].toInt()]?.invoke(events[i + 1].toInt(), events[i + 2])
         }
     }
     private fun styleField(edit: EditText) {
@@ -262,17 +269,20 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (surface == 0L) return false
         val density = resources.displayMetrics.density
+        val mods=(if(event.metaState and KeyEvent.META_SHIFT_ON!=0)1 else 0) or
+            (if(event.metaState and KeyEvent.META_CTRL_ON!=0)2 else 0) or
+            (if(event.metaState and KeyEvent.META_ALT_ON!=0)4 else 0)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus(); pointer = event.getPointerId(0); velocity?.recycle(); velocity = VelocityTracker.obtain()
                 velocity?.addMovement(event)
-                Native.touch(surface, 0, (event.x-paddingLeft)/density, (event.y-paddingTop)/density, 0f, 0f)
+                Native.touch(surface, 0, (event.x-paddingLeft)/density, (event.y-paddingTop)/density, 0f, 0f, event.getToolType(0), mods)
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> {
                 val index = event.findPointerIndex(pointer); if (index < 0) return true
                 velocity?.addMovement(event)
-                Native.touch(surface, 1, (event.getX(index)-paddingLeft)/density, (event.getY(index)-paddingTop)/density, 0f, 0f)
+                Native.touch(surface, 1, (event.getX(index)-paddingLeft)/density, (event.getY(index)-paddingTop)/density, 0f, 0f, event.getToolType(0), mods)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
                 if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.actionIndex) != pointer) return true
@@ -281,7 +291,7 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
                 val index = event.findPointerIndex(pointer).coerceAtLeast(0)
                 Native.touch(surface, if (event.actionMasked == MotionEvent.ACTION_UP) 2 else 3,
                     (event.getX(index)-paddingLeft)/density, (event.getY(index)-paddingTop)/density,
-                    (velocity?.getXVelocity(pointer) ?: 0f)/density, (velocity?.getYVelocity(pointer) ?: 0f)/density)
+                    (velocity?.getXVelocity(pointer) ?: 0f)/density, (velocity?.getYVelocity(pointer) ?: 0f)/density,event.getToolType(index),mods)
                 velocity?.recycle(); velocity = null; pointer = -1
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
@@ -374,7 +384,7 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         velocity?.recycle(); velocity = null
         if (surface != 0L) {
             Native.hover(surface,false,0f,0f)
-            Native.touch(surface,3,0f,0f,0f,0f)
+            Native.touch(surface,3,0f,0f,0f,0f,0,0)
         }
         super.onDetachedFromWindow()
     }
@@ -459,6 +469,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
                 isScrollable=a[i+14]>=0
                 isFocusable=isClickable || isScrollable || (range && writable)
                 if(isEnabled) {
+                    when (Native.attribute(surface,id,4)) {
+                        "0" -> addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
+                        "1" -> addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE)
+                    }
                     if(isClickable) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
                     if(range && writable) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
                     if(writable && (isScrollable || range)) {
@@ -492,6 +506,8 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id -> 1
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> 2
                 AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> 3
+                AccessibilityNodeInfo.ACTION_EXPAND -> 4
+                AccessibilityNodeInfo.ACTION_COLLAPSE -> 5
                 else -> return false
             }
             val value=if(command==1) args?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,Float.NaN) ?: return false else 0f

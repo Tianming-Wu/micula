@@ -1,5 +1,11 @@
 #pragma once
 
+#include <cwctype>
+#include <string>
+#ifdef _WIN32
+#include "platform.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -124,3 +130,14 @@ private:
 };
 
 } // namespace micula
+
+namespace micula::detail {
+inline bool RowPrefix(const std::wstring &name,const std::wstring &query) {
+#ifdef _WIN32
+    return CompareStringOrdinal(name.data(),int(query.size()),query.data(),int(query.size()),TRUE)==CSTR_EQUAL;
+#else
+    return name.size()>=query.size() && std::equal(query.begin(),query.end(),name.begin(),
+        [](wchar_t a,wchar_t b){return std::towlower(a)==std::towlower(b);});
+#endif
+}
+}

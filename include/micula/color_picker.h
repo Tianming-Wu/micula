@@ -2,7 +2,9 @@
 #pragma once
 
 #include "flyout.h"
+#ifdef _WIN32
 #include "popup.h"
+#endif
 #include "button.h"
 #include "custom_layout.h"
 #include "segmented.h"
@@ -497,7 +499,11 @@ private:
             };
             if (i == 0) {
                 copyHex_ = Add(new Button(L"", ButtonStyle::Subtle, [this] {
+#ifdef _WIN32
                     if (auto *s = surface(); s && s->hwnd) SetClipboardText(s->hwnd, HexText());
+#else
+                    if (auto *s=surface(); s && s->copyText) s->copyText(HexText());
+#endif
                 }));
                 copyHex_->glyph = glyph::kCopy;
                 copyHex_->SetAccessibleName(L"Copy HEX");
@@ -566,7 +572,9 @@ private:
             auto *field = fields_[i];
             const auto value = i ? std::to_wstring(int(values[i] + .5f)) : hex;
             if (field->text != value) field->SetTextRaw(value);
+#ifdef _WIN32
             if (field->focus) field->atFocus = value;
+#endif
         }
     }
     bool ApplyInput(int index, const std::wstring &text) {
@@ -689,6 +697,7 @@ private:
 };
 
 // A swatch can open the same editor inside the page or in its own popup.
+#ifdef _WIN32
 struct ColorPickerButton : ColorPreview {
     std::function<void(ColorF)> onChange, onCommit;
 
@@ -961,4 +970,5 @@ private:
     };
 };
 
+#endif
 } // namespace micula

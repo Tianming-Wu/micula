@@ -67,12 +67,15 @@ inline jint Color(const ColorF &c) {
     return static_cast<jint>((byte(c.a) << 24) | (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b));
 }
 struct Methods {
-    jmethodID styled, applyRun, lines, caret, boxes, intersects, paragraph, extent, hit, drawParagraph, selection, translation, boundedOpacity;
+    jmethodID pixels, triangle, gradient, styled, applyRun, lines, caret, boxes, intersects, paragraph, extent, hit, drawParagraph, selection, translation, boundedOpacity;
     jmethodID save, restore, origin, rotate, scale, clip, pop, opacity;
     jmethodID fill, round, ellipse, line, arc, panel, text, measure, nativeView,nativeText;
     bool Init(JNIEnv *e, jclass cls) {
         canvasClass = static_cast<jclass>(e->NewGlobalRef(cls));
         intersects=e->GetMethodID(cls,"intersects","(FFFF)Z");
+        pixels=e->GetMethodID(cls,"pixels","(JLjava/nio/ByteBuffer;IIFFFF)Z");
+        triangle=e->GetMethodID(cls,"triangle","(FFFFFFI)V");
+        gradient=e->GetMethodID(cls,"gradient","(FFFFFFFF[I[F)V");
         styled=e->GetStaticMethodID(cls,"styled","(Ljava/lang/String;)Landroid/text/SpannableString;");
         applyRun=e->GetStaticMethodID(cls,"applyRun","(Landroid/text/SpannableString;IIIIFIZLjava/lang/String;Ljava/lang/String;)V");
         lines=e->GetStaticMethodID(cls,"lines","(Landroid/text/StaticLayout;)[I");

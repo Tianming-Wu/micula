@@ -52,8 +52,8 @@
 #include "check_box.h"
 #ifdef _WIN32
 #include "code_block.h"
-#include "color_picker.h"
 #endif
+#include "color_picker.h"
 #include "dialog.h"
 #ifdef _WIN32
 #include "drag_controls.h"
@@ -76,10 +76,8 @@
 #ifdef _WIN32
 #include "tab_strip.h"
 #endif
-#ifdef _WIN32
 #include "tree_view.h"
 #include "list_view.h"
-#endif
 
 #include "side_nav.h"
 #include "slider.h"

@@ -39,6 +39,33 @@ class MiculaValue internal constructor(view: MiculaView,id: Int,value: Float) : 
         set(value) { view.update(id,3,value=value); current=value }
     internal fun changed(value: Float) { current=value }
 }
+enum class ColorPickerLayout { HueSaturation, SaturationValue, WheelTriangle, WheelSquare }
+data class MiculaTreeItem(val label: String, val children: List<MiculaTreeItem> = emptyList())
+
+class MiculaList internal constructor(view: MiculaView,id: Int,private val count:Int,selected:Int) : MiculaNode(view,id) {
+    private var current=selected
+    var selected: Int
+        get()=current
+        set(value) {
+            require(value in -1 until count)
+            view.update(id,51,value=value.toFloat())
+            current=value
+        }
+    internal fun changed(index:Int) { current=index }
+}
+
+class MiculaColorPicker internal constructor(view: MiculaView,id: Int,initial:Int,val alphaEnabled:Boolean) : MiculaNode(view,id) {
+    private var current=normalize(initial)
+    private fun normalize(c:Int)=if(alphaEnabled)c else c or 0xff000000.toInt()
+    var color: Int
+        get()=current
+        set(value) {
+            view.update(id,50,text=normalize(value).toUInt().toString(16))
+            current=normalize(value)
+        }
+    internal fun changed(value:Int) { current=value }
+}
+
 enum class ButtonStyle { Accent, Standard, Subtle, Link }
 enum class RowAlign { Top, Middle, Bottom, Stretch }
 enum class PaneStyle { Fixed, Toggle, Peek, Minimal }
@@ -145,6 +172,40 @@ class MiculaScope internal constructor(view: MiculaView,id: Int) : MiculaNode(vi
     /** Native Android edit control placed by the C++ layout. Uses Android's IME,
      * clipboard and accessibility. This is not yet the Windows C++ TextBox port.
      */
+    /** Single selection. -1 means no row is selected. */
+    fun listView(items:List<String>,height:Float=240f,selected:Int=-1,onSelect:(Int)->Unit={}):MiculaList {
+        require(height.isFinite() && height>0 && selected in -1 until items.size)
+        val key=view.add(id,20,options=items.toTypedArray(),value=height,min=selected.toFloat())
+        val node=MiculaList(view,key,items.size,selected)
+        view.listen(key){ _,v -> node.changed(v.toInt()); onSelect(v.toInt()) }
+        return node
+    }
+    /** Callbacks receive the original item, independent of expansion and visible row order. */
+    fun treeView(items:List<MiculaTreeItem>,height:Float=240f,expanded:Boolean=false,
+                 onExpand:(MiculaTreeItem,Boolean)->Unit={_,_->},onSelect:(MiculaTreeItem)->Unit={}):MiculaNode {
+        require(height.isFinite() && height>0)
+        val rows=mutableListOf<MiculaTreeItem>()
+        val data=mutableListOf<String>()
+        fun visit(item:MiculaTreeItem,depth:Int) {
+            require(depth<=128)
+            rows.add(item); data.add(depth.toString()); data.add(item.label)
+            item.children.forEach { visit(it,depth+1) }
+        }
+        items.forEach { visit(it,0) }
+        val key=view.add(id,21,options=data.toTypedArray(),value=height,min=if(expanded)1f else 0f)
+        view.listen(key){ kind,v -> rows.getOrNull(v.toInt())?.let { if(kind==7) onSelect(it) else onExpand(it,kind==8) } }
+        return MiculaNode(view,key)
+    }
+    /** Colors are packed Android ARGB integers, including callback values. */
+    fun colorPicker(color:Int=android.graphics.Color.RED,alphaEnabled:Boolean=false,
+                    layout:ColorPickerLayout=ColorPickerLayout.HueSaturation,withInputs:Boolean=false,
+                    onCommit:(Int)->Unit={},onChange:(Int)->Unit={}):MiculaColorPicker {
+        val key=view.add(id,22,text=color.toUInt().toString(16),value=layout.ordinal.toFloat(),
+            min=if(alphaEnabled)1f else 0f,max=if(withInputs)1f else 0f)
+        val node=MiculaColorPicker(view,key,color,alphaEnabled)
+        view.listenColor(key){kind,v -> node.changed(v); if(kind==10)onChange(v) else onCommit(v)}
+        return node
+    }
     fun textField(text: String = "",hint: String = "",onChange: (String) -> Unit = {}): EditText {
         val node=view.add(id,16)
         return view.field(node,text,hint,onChange)

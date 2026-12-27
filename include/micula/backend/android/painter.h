@@ -4,7 +4,52 @@
 #include "jni.h"
 
 namespace micula {
+struct GradientStop {float position;ColorF color;};
+struct ImagePixels {
+    unsigned width=0,height=0;
+    std::vector<std::uint8_t> bytes;
+};
 struct Painter {
+    void DrawPixels(RectF r,const std::shared_ptr<const ImagePixels> &image) const {
+        if(!image||!image->width||!image->height||image->bytes.size()!=size_t(image->width)*image->height*4)return;
+        auto *e=android::Env();
+        // The two immutable wheel layers are shared. Keep only weak native references.
+        struct Entry { std::weak_ptr<const ImagePixels> image; jlong id; };
+        static thread_local std::vector<Entry> cache;
+        static thread_local jlong next=0;
+        jlong id=0;
+        for(auto &entry:cache)if(entry.image.lock()==image){id=entry.id;break;}
+        if(!id){
+            if(cache.size()>=8)cache.erase(cache.begin());
+            cache.push_back({image,id=++next});
+        }
+        auto paint=[&](jobject buffer){
+            return e->CallBooleanMethod(canvas,android::methods.pixels,id,buffer,jint(image->width),
+                jint(image->height),r.left,r.top,r.right,r.bottom);
+        };
+        if(paint(nullptr))return;
+        auto bytes=image->bytes;
+        for(size_t i=0;i<bytes.size();i+=4)std::swap(bytes[i],bytes[i+2]);
+        auto buffer=e->NewDirectByteBuffer(bytes.data(),bytes.size());
+        if(buffer){paint(buffer);e->DeleteLocalRef(buffer);}
+    }
+    void FillTriangle(PointF a,PointF b,PointF c,ColorF color) const {
+        android::Env()->CallVoidMethod(canvas,android::methods.triangle,a.x,a.y,b.x,b.y,c.x,c.y,android::Color(color));
+    }
+    template<size_t N> void FillLinearGradient(RectF r,PointF from,PointF to,const GradientStop (&stops)[N]) const {
+        auto *e=android::Env();
+        jint colors[N];jfloat positions[N];
+        for(size_t i=0;i<N;++i){colors[i]=android::Color(stops[i].color);positions[i]=stops[i].position;}
+        auto c=e->NewIntArray(N);
+        auto p=e->NewFloatArray(N);
+        if(c&&p){
+            e->SetIntArrayRegion(c,0,N,colors);
+            e->SetFloatArrayRegion(p,0,N,positions);
+            e->CallVoidMethod(canvas,android::methods.gradient,r.left,r.top,r.right,r.bottom,from.x,from.y,to.x,to.y,c,p);
+        }
+        if(c)e->DeleteLocalRef(c);
+        if(p)e->DeleteLocalRef(p);
+    }
     jobject canvas = nullptr; // borrowed for this JNI call, UI thread only
     const Fonts *font = nullptr;
     const Palette *pal = nullptr;

@@ -617,6 +617,7 @@ struct ListView : ScrollView {
             return touchReorder;
         return onContextRequested ? ListTouchReorder::SelectedHandle : ListTouchReorder::Hold;
     }
+#ifdef _WIN32
     bool Handle(int i) const {
         auto *w = surface();
         if (!w || !reorder || !(w->capture == this ? w->capturing == Surface::Hand::Finger : w->UsingTouch()))
@@ -624,6 +625,9 @@ struct ListView : ScrollView {
         return TouchMode() == ListTouchReorder::AlwaysHandle ||
                (TouchMode() == ListTouchReorder::SelectedHandle && IsSelected(i));
     }
+#else
+    bool Handle(int) const { return false; }
+#endif
     void Choose(int i, bool keyboard, bool spaceKey = false) {
         if (!Enabled(i))
             return;
@@ -666,12 +670,16 @@ struct ListView : ScrollView {
         if (button == MouseButton::Right || pressedPart_ == ListHitPart::CheckBox)
             return;
         const bool touch = surface() && surface()->capturing == Surface::Hand::Finger;
+#ifdef _WIN32
         const bool handle = pressedPart_ == ListHitPart::DragHandle;
         if (touch && onContextRequested && !handle && (!reorder || TouchMode() != ListTouchReorder::Hold))
             contextAt_ = MonotonicSeconds() + .5;
         if (reorder && !editingRows_ && (!external_ || onMoveRequested) &&
             (!touch || handle || TouchMode() == ListTouchReorder::Hold))
             ArmRow(i);
+#else
+        if (touch && onContextRequested) contextAt_=MonotonicSeconds()+.5;
+#endif
     }
     void OnPressCanceled() override {
         contextAt_ = 0;
@@ -696,8 +704,7 @@ struct ListView : ScrollView {
                 continue;
             auto name = Name(i);
             if (name.size() >= query_.size() &&
-                CompareStringOrdinal(name.data(), int(query_.size()), query_.data(), int(query_.size()), TRUE) ==
-                    CSTR_EQUAL) {
+                detail::RowPrefix(name,query_)) {
                 Choose(i, true);
                 break;
             }
@@ -796,6 +803,7 @@ struct ListView : ScrollView {
             return rank + lo;
         }
     };
+#ifdef _WIN32
     Pickup *Sorting() const {
         auto *w = surface();
         auto *d = w ? w->DragSource() : nullptr;
@@ -804,10 +812,14 @@ struct ListView : ScrollView {
         auto *p = std::any_cast<std::shared_ptr<Pickup>>(&d->data);
         return p && (*p)->revision == revision_ ? p->get() : nullptr;
     }
+#else
+    Pickup *Sorting() const { return nullptr; }
+#endif
     float CompactTop(const Pickup &s, int rank) const {
         int i = s.Original(rank);
         return rows_.Top(i) - s.removed[i - rank];
     }
+#ifdef _WIN32
     void ArmRow(int i) {
         auto s = std::make_shared<Pickup>();
         s->source = i;
@@ -861,6 +873,7 @@ struct ListView : ScrollView {
         ArmDrag(std::move(d));
     }
 
+#endif
   public:
     std::optional<LocalDrop> QueryDrop(const LocalDrag &d, const DragPosition &pos) override {
         auto *s = Sorting();
@@ -1399,6 +1412,9 @@ struct ListView : ScrollView {
         if (dir == AccessibleDirection::PreviousSibling)
             return KeyAt(i - 1);
         return -1;
+    }
+    template<class F> void VisitVisibleKeys(F visitor) const {
+        for(int i=(std::max)(0,first_);i<last_ && i<count_;++i)visitor(KeyAt(i));
     }
     bool AccessibleItem(int key, Item &it) const override {
         int i = IndexOf(key);

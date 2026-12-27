@@ -52,12 +52,21 @@ struct Surface {
     float pointerX=0, pointerY=0, downX=0, downY=0, lastX=0,lastY=0;
     float clientW=0,clientH=0,slop=8;
     bool isPanning=false, dirty=true, hoverActive=false;
+    std::function<void(const std::wstring &)> copyText;
     std::vector<std::weak_ptr<Timer::State>> timers;
     DispatchQueue dispatch;
     bool resumed=true;
     Surface() { EnsureContent(); }
     virtual ~Surface() { dispatch.Close();tearingDown=true; content.reset(); }
     float PopupTopInset() const { return 0; }
+    enum class Hand { Finger, Mouse, Pen };
+    Hand capturing=Hand::Finger;
+    bool UsingTouch() const { return capturing==Hand::Finger; }
+    RectF DrawnBox(const Widget *w) const {
+        const auto at=OriginOf(w);
+        const auto box=w->VisualBounds();
+        return Rect(at.x+box.left,at.y+box.top,Width(box),Height(box));
+    }
     bool Ready() const { return true; }
     bool Active() const { return resumed; }
     bool Visible() const { return resumed; }
@@ -121,7 +130,7 @@ struct Surface {
     }
     void CancelCapture() {
         Widget *old=capture; capture=nullptr;
-        if (old) { old->pressed=false; old->OnRelease(); }
+        if (old) { old->pressed=false; old->OnPressCanceled(); old->OnRelease(MouseButton::Left); }
     }
     void ArrangeTree() {
         ArrangeRoot(Rect(0,0,clientW,clientH));
@@ -149,7 +158,7 @@ struct Surface {
                         SetFocusTo(nullptr);
                 }
                 capture->pressed=true;
-                const auto p=LocalPoint(capture,x,y); capture->OnPress(p.x,p.y);
+                const auto p=LocalPoint(capture,x,y); capture->OnPress(p.x,p.y,MouseButton::Left);
             }
         } else if (action==1) {
             if (!isPanning && panning && (!capture || !capture->Dragging()) &&
@@ -168,8 +177,9 @@ struct Surface {
                 const auto p=LocalPoint(old,x,y);
                 const bool click=action==2 && old->enabled && old->Covers(p.x,p.y);
                 old->pressed=false;
-                old->OnRelease();
-                if (click) old->OnClick();
+                if(!click) old->OnPressCanceled();
+                old->OnRelease(MouseButton::Left);
+                if (click) old->OnClick(MouseButton::Left);
             }
             panning=nullptr; isPanning=false;
         }

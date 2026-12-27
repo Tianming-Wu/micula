@@ -607,7 +607,9 @@ private:
             for (int i = first;
                  i < sort->sizes.Count() && sort->sizes.Top(i) < Height(rect) - Offset() + H(Find(sort->key)); ++i)
                 previousY_[sort->remaining[i]] = SortPosition(*sort, i);
+#ifdef _WIN32
             previousY_[sort->key] = surface()->DragState()->preview.top - surface()->DrawnBox(this).top - Offset();
+#endif
         } else
             VisitViewport([&](TreeNode *n, RectF r, float) { previousY_[n->id] = r.top - rect.top - Offset(); });
     }
@@ -886,6 +888,7 @@ private:
     bool SourceAllowed(const TreeNode *n) const {
         return reorderMode != TreeReorderMode::None && (!canDrag || canDrag(*n));
     }
+#ifdef _WIN32
     bool Handle(const TreeNode *n) const {
         auto *hostWindow = surface();
         if (!hostWindow || reorderMode == TreeReorderMode::None ||
@@ -896,6 +899,9 @@ private:
         return (mode == TreeTouchReorder::AlwaysHandle ||
                 (mode == TreeTouchReorder::SelectedHandle && n == Selected())) && SourceAllowed(n);
     }
+#else
+    bool Handle(const TreeNode *) const { return false; }
+#endif
     int down_ = 0;
     bool arrow_ = false, handle_ = false, checkHit_ = false;
     double contextAt_ = 0;
@@ -1018,11 +1024,15 @@ public:
         checkHit_ = checkMode != TreeCheckMode::None && !handle_ && x >= ArrowX(n) + 24 && x < ArrowX(n) + 48;
         if (arrow_ || checkHit_)
             return;
+#ifdef _WIN32
         const bool arm = handle_ || ((!touch || TouchMode() == TreeTouchReorder::Hold) && SourceAllowed(n));
         if (touch && onContextRequested && !arm)
             contextAt_ = MonotonicSeconds() + .5;
         if (arm)
             ArmRow(n, handle_);
+#else
+        if (touch && onContextRequested) contextAt_=MonotonicSeconds()+.5;
+#endif
     }
     void OnPressCanceled() override {
         contextAt_ = 0;
@@ -1085,8 +1095,7 @@ public:
             if (!n || !n->enabled || !n->selectable) continue;
             const auto &name = n->GetText();
             if (name.size() >= query_.size() &&
-                CompareStringOrdinal(name.data(), int(query_.size()), query_.data(), int(query_.size()), TRUE) ==
-                    CSTR_EQUAL)
+                detail::RowPrefix(name,query_))
                 return Select(n, TreeSelectionReason::Keyboard);
         }
         return true;
@@ -1195,8 +1204,10 @@ public:
         }
         motion::Follow(hoverAmount_, hot_ ? 1.f : 0.f, dt, .045f, .01f);
         motion::Follow(knock_, 0.f, dt, .06f, .05f);
+#ifdef _WIN32
         if (Sorting())
             TickSort(dt);
+#endif
         Rebuild();
         Reflow(dt);
         Realize(dt);
@@ -1295,8 +1306,12 @@ public:
         return true;
     }
     static int ExpansionState(const TreeNode *n) {
+#ifdef _WIN32
         return n->Leaf() ? ExpandCollapseState_LeafNode
                          : n->open_ ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+#else
+        return n->Leaf()?3:n->open_?1:0;
+#endif
     }
     std::vector<int> TakeAccessibleChanges() override {
         trackingAccess_ = true;
@@ -1360,6 +1375,10 @@ public:
         int i = n->slot_ + (dir == AccessibleDirection::NextSibling ? 1 : -1);
         return i >= 0 && i < int(list.size()) ? list[i]->id : -1;
     }
+    template<class F> void VisitVisibleKeys(F visitor) const {
+        Rebuild();
+        VisitViewport([&](TreeNode *n,RectF,float){ visitor(n->id); });
+    }
     bool AccessibleItem(int key, Item &it) const override {
         Rebuild();
         auto *n = Find(key);
@@ -1392,8 +1411,11 @@ private:
         int gap, targetDepth;
         int inside = 0;
         bool initialized = false;
+#ifdef _WIN32
         Painter::FadeMask fade;
+#endif
     };
+#ifdef _WIN32
     Pickup *Sorting() const {
         auto *w = surface();
         auto *s = w ? w->DragSource() : nullptr;
@@ -1402,6 +1424,10 @@ private:
         auto *state = std::any_cast<std::shared_ptr<Pickup>>(&s->data);
         return state && (*state)->revision == revision_ ? state->get() : nullptr;
     }
+#else
+    Pickup *Sorting() const { return nullptr; }
+#endif
+#ifdef _WIN32
     void ArmRow(TreeNode *n, bool handle) {
         auto state = std::make_shared<Pickup>();
         state->key = n->id;
@@ -1433,6 +1459,7 @@ private:
         drag.feedback = [this](const Painter &p, const DragPosition &pos) { PaintPickup(p, pos); };
         ArmDrag(std::move(drag));
     }
+#endif
     // Only the root occupies a slot. Descendants are composited in PaintPickup.
     void ResetPickup(Pickup &state) {
         state.revision = revision_;
@@ -1449,6 +1476,7 @@ private:
         auto it = s.positions.find(i);
         return it == s.positions.end() ? SortTop(s, i) : it->second;
     }
+#ifdef _WIN32
     void TickSort(float dt) {
         auto *s = Sorting();
         if (!s->initialized)
@@ -1488,6 +1516,7 @@ private:
         ResetPickup(*state);
         w->UpdateLocalDrag(w->pointerX, w->pointerY, true);
     }
+#endif
     void PaintSort(const Painter &p) const {
         auto *s = Sorting();
         const float top = rect.top + Offset();
@@ -1505,6 +1534,7 @@ private:
                 p.FillRound(Rect(rect.left + 4, y + H(n) / 2 - 8, 3, 16), 1.5f, p.pal->accent);
         }
     }
+#ifdef _WIN32
     void PaintPickup(const Painter &p, const DragPosition &pos) const {
         auto *s = Sorting();
         if (!s)
@@ -1578,6 +1608,7 @@ private:
         p.PopClip();
     }
 
+#endif
 public:
     std::optional<LocalDrop> QueryDrop(const LocalDrag &drag, const DragPosition &pos) override {
         auto *s = Sorting();

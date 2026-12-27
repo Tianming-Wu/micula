@@ -14,7 +14,7 @@ final class Native {
     static native int add(long surface, int parent, int type, String text, String detail, String[] options, float value, float min, float max, float step);
     static native void update(long surface, int node, int property, String text, float value);
     static native int draw(long surface, CanvasBackend canvas, float width, float height, float dt, float fontScale);
-    static native void touch(long surface, int action, float x, float y, float vx, float vy);
+    static native void touch(long surface, int action, float x, float y, float vx, float vy, int tool, int modifiers);
     static native void hover(long surface, boolean active, float x, float y);
     static native void fieldFocus(long surface,int node,boolean focused);
     static native boolean wheel(long surface, float x, float y, float notches, boolean shift);

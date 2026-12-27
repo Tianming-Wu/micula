@@ -54,6 +54,8 @@ class MainActivity : Activity() {
     private var desktop=false
     private var screenshots=true
     private var expanded=false
+    private var selectedRow=-1
+    private val colors=IntArray(ColorPickerLayout.entries.size){0xff0078d4.toInt()}
     private var scrollChoice=0
     private val scrollChecks=BooleanArray(40)
     private var status="上次清理：2 小时前 · 此示例不会移动或删除文件"
@@ -68,6 +70,8 @@ class MainActivity : Activity() {
             downloads=it.getBoolean("downloads",true);desktop=it.getBoolean("desktop")
             screenshots=it.getBoolean("screenshots",true);expanded=it.getBoolean("expanded")
             status=it.getString("status",status)
+            selectedRow=it.getInt("selectedRow",-1)
+            it.getIntArray("colors")?.takeIf{saved->saved.size==colors.size}?.copyInto(colors)
             scrollChoice=it.getInt("scrollChoice")
             it.getBooleanArray("scrollChecks")?.let {checks ->
                 checks.copyInto(scrollChecks,endIndex=minOf(checks.size,scrollChecks.size))
@@ -103,6 +107,8 @@ class MainActivity : Activity() {
                 page("计划",NavigationIcon.Calendar) {schedulePage()}
                 page("文件夹",NavigationIcon.Folder) {foldersPage()}
                 page("滚动测试",NavigationIcon.Home) {scrollPage()}
+                page("列表与树",NavigationIcon.Folder) {rowsPage()}
+                page("颜色",NavigationIcon.Settings) {colorsPage()}
                 page("关于",NavigationIcon.Info,footer=true) {aboutPage()}
             }
         }
@@ -206,9 +212,37 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun MiculaScope.rowsPage() {
+        pageTitle("列表与树")
+        val status=label(if(selectedRow<0)"选择列表项，或展开文件夹" else "已选项目 "+(selectedRow+1))
+        heading("ListView")
+        card { listView(List(500) { "项目 ${it+1}" },height=216f,selected=selectedRow) { selectedRow=it; status.text="已选项目 ${it+1}" } }
+        heading("TreeView")
+        val groups=List(12){i -> MiculaTreeItem("文件夹 ${i+1}",
+            List(6){j -> MiculaTreeItem("文档 ${i+1}.${j+1}")})}
+        card { treeView(groups,height=252f) { status.text="已选 ${it.label}" } }
+    }
+
+    private fun MiculaScope.colorsPage() {
+        pageTitle("颜色")
+        ColorPickerLayout.entries.forEach { layout ->
+            heading(layout.name)
+            card {
+                column(gap=8f) {
+                    val code=label("#%08X".format(Integer.rotateLeft(colors[layout.ordinal],8)))
+                    colorPicker(colors[layout.ordinal],alphaEnabled=true,layout=layout,
+                        withInputs=layout==ColorPickerLayout.WheelTriangle) {
+                        colors[layout.ordinal]=it
+                        code.text="#%08X".format(Integer.rotateLeft(it,8))
+                    }
+                }
+            }
+        }
+    }
+
     private fun MiculaScope.aboutPage() {
         pageTitle("关于")
-        setting("Micula","Android 平板示例 · 0.7",false)
+        setting("Micula","Android 平板示例 · 0.8",false)
         card {label("参照原库 settings 示例：以导航组织页面，以卡片包裹设置项。")}
         card {button("C++ 页面与彩色日志") {
             startActivity(android.content.Intent(this@MainActivity,CppDemoActivity::class.java))
@@ -287,6 +321,8 @@ class MainActivity : Activity() {
         out.putString("archive",archive);out.putInt("theme",theme);out.putInt("when",whenToRun);out.putInt("hour",hour)
         out.putBoolean("battery",onBattery);out.putBoolean("downloads",downloads);out.putBoolean("desktop",desktop)
         out.putBoolean("screenshots",screenshots);out.putBoolean("expanded",expanded);out.putString("status",status)
+        out.putInt("selectedRow",selectedRow)
+        out.putIntArray("colors",colors)
         out.putInt("scrollChoice",scrollChoice);out.putBooleanArray("scrollChecks",scrollChecks)
         super.onSaveInstanceState(out)
     }

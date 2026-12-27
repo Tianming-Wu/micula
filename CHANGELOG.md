@@ -8,6 +8,11 @@ library can be: a minor version may break.
 
 ### Added
 
+- Android ListView and TreeView support touch selection, scrolling and virtual accessibility rows.
+  Kotlin pages can add lists and expandable trees with selection callbacks.
+- Android inline ColorPicker supports four layouts, optional alpha and HEX, RGB and HSV inputs.
+  The tablet demo includes list, tree and color picker pages.
+
 - Android hosts share surface frames, page transitions and accessibility bounds with Windows.
   Hardware keyboards support Tab navigation and scoped modifiers. Framework messages follow the
   Android locale, including the built-in Simplified Chinese catalog.

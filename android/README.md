@@ -19,11 +19,11 @@ C++ 页面可通过 `Surface::SetLanguage` 或控件的 `SetLanguage` 覆盖语�
 从旧版 Android C++ 代码迁移时，按钮使用 `GetLabel()/SetLabel()`，标签和标题使用
 `GetText()/SetText()`，下拉框使用 `Options()/SetOptions()`。Kotlin 属性仍可直接读写。
 Windows 标题栏、全局热键和 OLE 拖放仅在 Windows 上提供。Android 聚合头暂未提供
-ListView、TreeView、TabStrip、SortableStack、ColorPicker、ImageView、RichLabel、CodeBlock 和 Markdown。
+TabStrip、SortableStack、ColorPickerButton、ImageView、RichLabel、CodeBlock 和 Markdown。
 
 ## 运行平板示例
 
-安装 `demo/build/outputs/apk/debug/demo-debug.apk`。0.7 示例参照原库 `examples/settings`：NavigationView 左侧导航，右侧是常规、计划、文件夹、滚动测试和关于页面，设置项放在卡片/卡片组中。关于页可打开由 C++ 构建的页面和 2000 行彩色日志样例。每页独立滚动，切换页面保留原来的控件树和输入内容。
+安装 `demo/build/outputs/apk/debug/demo-debug.apk`。0.8 示例参照原库 `examples/settings`：NavigationView 左侧导航，右侧是常规、计划、文件夹、滚动测试、列表与树、颜色和关于页面，设置项放在卡片/卡片组中。关于页可打开由 C++ 构建的页面和 2000 行彩色日志样例。每页独立滚动，切换页面保留原来的控件树和输入内容。
 
 0.7.1 让 Kotlin 和 C++ 输入框都由共享 Painter 绘制底色、1dp 半透明描边及底线，替换原生 EditText 的临时实色边框；焦点与笔/鼠标悬停同步到共享状态。C++ `showAccentUnderline=false` 的只读日志保留普通底线，选择文本时不显示蓝色强调线。Windows 绘制保持原实现。
 
@@ -107,6 +107,41 @@ class MainActivity : Activity() {
 ```
 
 `MiculaView` 有标准的 `(Context, AttributeSet)` 构造函数，也可以放进 XML 或 Fragment。Fragment 在 `onDestroyView()` 调用 `close()`。可作为现有 View 布局的一部分使用；当前未提供专门的 Compose API，可由消费方用 `AndroidView` 承载。
+
+## 列表、树和颜色选择器
+
+```kotlin
+micula.setContent {
+    val status = label("未选择")
+    val list = listView(List(500) { "项目 " + (it + 1) }, height = 216f) {
+        status.text = "索引 " + it
+    }
+    button("清除选择") { list.selected = -1 }
+
+    val folder = MiculaTreeItem("文件夹", listOf(MiculaTreeItem("笔记")))
+    treeView(listOf(folder), expanded = true) { status.text = it.label }
+    colorPicker(color = 0xff0078d4.toInt(), alphaEnabled = true,
+                layout = ColorPickerLayout.WheelTriangle, withInputs = true,
+                onCommit = { color -> status.text = "#%08X".format(color) })
+}
+```
+
+列表和树各自有固定高度的滚动视口，单位为 dp。Kotlin 在构建时传入数据快照，列表从零开始编号。
+树回调返回原始对象，折叠其他分支不会改变回调对象。无障碍服务可以选择可见行、展开或折叠分支。
+列表和树暂未接入 Android 行拖放排序。
+
+页内颜色选择器提供 HueSaturation、SaturationValue、WheelTriangle 和 WheelSquare。
+Kotlin 颜色值为 Android ARGB 整数。HEX 编辑框和复制按钮沿用主库的 #RRGGBB 或 #RRGGBBAA。
+拖动期间触发 onChange，确认更改时触发 onCommit。代码设置 color 或 selected 不回调。
+
+在 android 目录下运行新增控件测试。使用 1280×720、160 dpi 的模拟器，测试中包含按像素定位的触摸事件。
+
+```powershell
+.\gradlew.bat :demo:assembleDebug :demo:assembleDebugAndroidTest '-Pmicula.testRunner=dev.micula.demo.ControlsInstrumentation'
+adb install -r demo/build/outputs/apk/debug/demo-debug.apk
+adb install -r demo/build/outputs/apk/androidTest/debug/demo-debug-androidTest.apk
+adb shell am instrument -w dev.micula.demo.test/dev.micula.demo.ControlsInstrumentation
+```
 
 ## NavigationView
 

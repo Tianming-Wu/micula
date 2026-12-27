@@ -174,6 +174,31 @@ final class CanvasBackend {
     }
     void ellipse(float x,float y,float rx,float ry,int color,float stroke) { canvas.drawOval(x-rx,y-ry,x+rx,y+ry,ink(color,stroke)); }
     void line(float x,float y,float x1,float y1,int color,float stroke) { canvas.drawLine(x,y,x1,y1,ink(color,stroke)); }
+    private final android.util.LruCache<Long,Bitmap> pixelCache=new android.util.LruCache<>(4);
+    boolean pixels(long id,java.nio.ByteBuffer rgba,int width,int height,float l,float t,float r,float b) {
+        Bitmap bitmap=pixelCache.get(id);
+        if(bitmap==null){
+            if(rgba==null)return false;
+            bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+            bitmap.copyPixelsFromBuffer(rgba);
+            pixelCache.put(id,bitmap);
+        }
+        Paint brush=ink(Color.WHITE,0);
+        brush.setFilterBitmap(true);
+        canvas.drawBitmap(bitmap,null,new RectF(l,t,r,b),brush);
+        return true;
+    }
+    void triangle(float x,float y,float bx,float by,float cx,float cy,int color) {
+        Path path=new Path();
+        path.moveTo(x,y); path.lineTo(bx,by); path.lineTo(cx,cy); path.close();
+        canvas.drawPath(path,ink(color,0));
+    }
+    void gradient(float l,float t,float r,float b,float x,float y,float x2,float y2,int[] colors,float[] stops) {
+        if(l>=r||t>=b)return;
+        Paint brush=ink(Color.WHITE,0);
+        brush.setShader(new LinearGradient(x,y,x2,y2,colors,stops,Shader.TileMode.CLAMP));
+        canvas.drawRect(l,t,r,b,brush);
+    }
     void arc(float x,float y,float radius,float start,float sweep,int color,float stroke) {
         Paint p=ink(color,stroke); p.setStrokeCap(Paint.Cap.ROUND);
         canvas.drawArc(x-radius,y-radius,x+radius,y+radius,start,sweep,false,p);
@@ -283,6 +308,14 @@ final class CanvasBackend {
         } else if(cp==0xe8b7) {
             path.moveTo(cx-k,cy+k);path.lineTo(cx-k,cy-k);path.lineTo(cx-k*.15f,cy-k);
             path.lineTo(cx+k*.1f,cy-k*.5f);path.lineTo(cx+k,cy-k*.5f);path.lineTo(cx+k,cy+k);path.close();
+        } else if(cp==0xe8c8) {
+            canvas.drawRoundRect(cx-k*.45f,cy-k*.45f,cx+k,cy+k,1.5f,1.5f,p);
+            path.moveTo(cx-k*.85f,cy+k*.45f);
+            path.quadTo(cx-k*1.1f,cy+k*.45f,cx-k*1.1f,cy+k*.15f);
+            path.lineTo(cx-k*1.1f,cy-k*.8f);
+            path.quadTo(cx-k*1.1f,cy-k*1.1f,cx-k*.8f,cy-k*1.1f);
+            path.lineTo(cx+k*.15f,cy-k*1.1f);
+            path.quadTo(cx+k*.45f,cy-k*1.1f,cx+k*.45f,cy-k*.85f);
         } else if(cp==0xe946) {
             canvas.drawCircle(cx,cy,k,p);
             path.moveTo(cx,cy-k*.5f);path.lineTo(cx,cy-k*.48f);

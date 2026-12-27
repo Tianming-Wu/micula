@@ -14,6 +14,15 @@ struct Field : Widget {
     void Paint(const Painter &p) override { android::PaintTextFieldFrame(p,*this);p.NativeView(id); }
     AccessibleRole DescribeRole() const override { return AccessibleRole::Edit; }
 };
+template<class T> struct SizedRows : T {
+    float viewport;
+    explicit SizedRows(float height):viewport(height){}
+    micula::Want Measure(const Room &) const override {return {Axis::Fill(),Axis::Fixed(viewport)};}
+};
+ColorF Argb(const std::wstring &hex) {
+    const auto bits=std::wcstoul(hex.c_str(),nullptr,16);
+    return Rgb(bits&0xffffff,((bits>>24)&255)/255.f);
+}
 struct Host : Surface {
     std::unique_ptr<android::Application> application;
     std::function<void()> wake;
@@ -40,6 +49,8 @@ struct Host : Surface {
     std::vector<double> events;
     struct NavAction { NavigationView *nav;int index;std::wstring label; };
     std::map<int,NavAction> navActions;
+    struct RowAction { int owner,uid,key; };
+    std::unordered_map<int,RowAction> rowActions;
     bool navigationRoot=false;
     void Reset() {
         dispatch.Reset();dispatch.SetWake(wake);
@@ -48,7 +59,7 @@ struct Host : Surface {
         // A DropDown destructor may detach its flyout. The host is tearing down
         // the entire old tree, so its children must not erase their siblings.
         tearingDown=true; content.reset(); tearingDown=false;
-        timers.clear(); retired.clear(); nodes.clear(); events.clear();navActions.clear();navigationRoot=false;
+        timers.clear(); retired.clear(); nodes.clear(); events.clear();navActions.clear();rowActions.clear();navigationRoot=false;
         auto *scroll=EnsureContent()->Add(new ScrollView());
         content->SetLayout(new StackLayout());
         auto *rootLayout=static_cast<StackLayout *>(content->layout.get());
@@ -114,6 +125,17 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_clear(JNIEnv *e,jclass,
 extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_bind(JNIEnv *e,jclass,jlong id,jobject view) {
     if(auto *h=Get(e,id)){
         auto wake=std::make_shared<android::WakeView>(e,view);
+        auto cls=e->GetObjectClass(view);
+        auto copy=e->GetMethodID(cls,"copyMiculaText","(Ljava/lang/String;)V");
+        e->DeleteLocalRef(cls);
+        h->copyText=[wake,copy](const std::wstring &text){
+            auto *env=android::Env();
+            if(auto owner=env->NewLocalRef(wake->view)){
+                auto value=android::String(env,text);
+                env->CallVoidMethod(owner,copy,value);
+                env->DeleteLocalRef(value);env->DeleteLocalRef(owner);
+            }
+        };
         h->wake=[wake]{(*wake)();};h->dispatch.SetWake(h->wake);
     }
 }
@@ -219,6 +241,46 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_add(JNIEnv *e,jclass,jl
         layout->padX=layout->padY=0;layout->spec.gap=0;h->navigationRoot=true;
         w=nav;break;
     }
+    case 20: {
+        auto *list=new SizedRows<ListView>(value);
+        auto count=int(opts.size());
+        list->itemText=[labels=std::move(opts)](int i){return labels.at(i);};
+        list->SetItemCount(count);
+        if(min>=0)list->Select(int(min));
+        list->onSelectionChanged=[h,id](const ListSelectionChanged &c){h->Event(id,7,c.current);};
+        w=list;break;
+    }
+    case 21: {
+        auto tree=std::make_unique<SizedRows<TreeView>>(value);
+        std::vector<TreeNode *> stack;
+        for(size_t i=0;i<opts.size();i+=2){
+            const auto depth=std::wcstoul(opts[i].c_str(),nullptr,10);
+            if(i+1>=opts.size()||depth>stack.size()||depth>128){
+                e->ThrowNew(e->FindClass("java/lang/IllegalArgumentException"),"Invalid tree depth");return 0;
+            }
+            stack.resize(depth);
+            auto *node=depth?stack.back()->Add(opts[i+1]):tree->Add(opts[i+1]);
+            stack.push_back(node);
+        }
+        if(min!=0)tree->ExpandAll();
+        tree->onSelectionChanged=[h,id](const TreeSelectionChanged &c){h->Event(id,7,int(c.current)-1);};
+        tree->onExpanded=[h,id](TreeNode &n){h->Event(id,8,n.id-1);};
+        tree->onCollapsed=[h,id](TreeNode &n){h->Event(id,9,n.id-1);};
+        w=tree.release();break;
+    }
+    case 22: {
+        auto *picker=new ColorPicker(Argb(s),min!=0,max!=0?ColorPickerVariant::WithInputs:ColorPickerVariant::Compact,
+                                     ColorPickerLayout(int(value)));
+        picker->onChange=[h,id](ColorF c){h->Event(id,10,android::Color(c));};
+        picker->onCommit=[h,id](ColorF c){h->Event(id,11,android::Color(c));};
+        // Editors are real Android views even in a Kotlin-created picker.
+        for(auto &child:picker->children) {
+            int childId=h->next++;
+            h->nodes[childId]=child.get();
+            if(auto *field=dynamic_cast<TextBox *>(child.get()))field->nativeId=childId;
+        }
+        w=picker;break;
+    }
     default:e->ThrowNew(e->FindClass("java/lang/IllegalArgumentException"),"Unknown Micula widget type");return 0;
     }
     h->Attach(parent,w);h->nodes[id]=w;h->Invalidate();return id;
@@ -247,6 +309,13 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_update(JNIEnv *e,jclass
     case 12:if(auto *l=dynamic_cast<StackLayout *>(w->layout.get()))l->maxWidth=value;break;
     case 13:if(auto *l=dynamic_cast<RowLayout *>(w->layout.get()))l->align=static_cast<RowLayout::Align>(int(value));break;
     case 14:if(w->layout)w->layout->spec.rowGap=value;break;
+    case 50:if(auto *v=dynamic_cast<ColorPicker *>(w))v->SetColor(Argb(android::String(e,text)));break;
+    case 51:if(auto *v=dynamic_cast<ListView *>(w)){
+        auto notify=std::move(v->onSelectionChanged);
+        v->onSelectionChanged=nullptr;
+        if(value<0)v->ClearSelection();else v->Select(int(value));
+        v->onSelectionChanged=std::move(notify);
+    }break;
     case 20:h->pal=MakePalette(value!=0);break;
     case 21:{
         const auto file=android::String(e,text);
@@ -285,8 +354,12 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_draw(JNIEnv *e,jclass,j
     PaintTree(p,h->content.get(),0,0);
     return delay;
 }
-extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_touch(JNIEnv *e,jclass,jlong token,jint action,jfloat x,jfloat y,jfloat vx,jfloat vy) {
-    if(auto *h=Get(e,token))h->Touch(action,x,y,vx,vy);
+extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_touch(JNIEnv *e,jclass,jlong token,jint action,jfloat x,jfloat y,jfloat vx,jfloat vy,jint tool,jint mods) {
+    platform::InputScope input({bool(mods&1),bool(mods&2),bool(mods&4)});
+    if(auto *h=Get(e,token)){
+        if(action==0)h->capturing=tool==3?Surface::Hand::Mouse:tool==2?Surface::Hand::Pen:Surface::Hand::Finger;
+        h->Touch(action,x,y,vx,vy);
+    }
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_hover(JNIEnv *e,jclass,jlong token,jboolean active,jfloat x,jfloat y) {
     if(auto *h=Get(e,token))h->Hover(active,x,y);
@@ -391,6 +464,7 @@ const char *AndroidClass(AccessibleRole role) {
     case AccessibleRole::ProgressBar:return "android.widget.ProgressBar";
     case AccessibleRole::ComboBox:return "android.widget.Spinner";
     case AccessibleRole::ScrollView:return "android.widget.ScrollView";
+    case AccessibleRole::Tree:
     case AccessibleRole::List:return "android.widget.ListView";
     case AccessibleRole::Text:return "android.widget.TextView";
     case AccessibleRole::Image:return "android.widget.ImageView";
@@ -433,6 +507,10 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
     std::vector<int> ids;
     for(auto &[id,w]:h->nodes)if(!h->application||id!=1)ids.push_back(id);
     std::sort(ids.begin(),ids.end());
+    // Retain virtual IDs while a row stays visible. Do not scan the full data source.
+    std::map<std::pair<int,int>,int> previous;
+    for(auto &[id,row]:h->rowActions)previous[{row.uid,row.key}]=id;
+    h->rowActions.clear();
     for(auto id:ids) {
         auto *w=h->nodes.at(id);
         if(!Exposed(w)||dynamic_cast<Field *>(w)||dynamic_cast<TextBox *>(w))continue;
@@ -440,6 +518,23 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
             float at,view;bool can;
             if(!w->AccessibleScroll(at,view,can)||!can)continue;
         }
+        auto row=[&](int key){
+            Widget::Item item;
+            if(!w->AccessibleItem(key,item)||!item.onscreen)return;
+            auto it=previous.find({w->uid,key});
+            int vid=it==previous.end()?h->next++:it->second;
+            auto before=values.size();
+            auto r=w->VisualBounds();
+            const float dx=r.left-w->rect.left,dy=r.top-w->rect.top;
+            auto b=item.box;
+            append(vid,w,{b.left+dx,b.top+dy,b.right+dx,b.bottom+dy},item.index>=0||item.invokable,
+                   item.toggle,item.selected,true);
+            if(values.size()==before)return;
+            values[before+6]=Enabled(w)&&item.enabled;
+            h->rowActions[vid]={id,w->uid,key};
+        };
+        if(auto *list=dynamic_cast<ListView *>(w))list->VisitVisibleKeys(row);
+        if(auto *tree=dynamic_cast<TreeView *>(w))tree->VisitVisibleKeys(row);
         int toggle=w->AccessibleToggle();
         append(id,w,w->VisualBounds(),w->AccessibleActionable()||toggle>=0,toggle,false,false);
     }
@@ -451,6 +546,15 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEn
 }
 extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_Native_attribute(JNIEnv *e,jclass,jlong token,jint id,jint key) {
     auto *h=Get(e,token);if(!h)return nullptr;
+    if(auto it=h->rowActions.find(id);it!=h->rowActions.end()){
+        auto *owner=h->Node(it->second.owner);
+        Widget::Item item;
+        if(!owner||owner->uid!=it->second.uid||!owner->AccessibleItem(it->second.key,item))return nullptr;
+        if(key==0)return e->NewStringUTF("android.view.View");
+        if(key==1&&item.name)return android::String(e,item.name);
+        if(key==4&&(item.expanded==0||item.expanded==1))return e->NewStringUTF(item.expanded?"1":"0");
+        return nullptr;
+    }
     if(auto it=h->navActions.find(id);it!=h->navActions.end()) {
         if(key==0)return e->NewStringUTF(AndroidClass(it->second.index<0?AccessibleRole::Button:AccessibleRole::ListItem));
         return key==1?android::String(e,it->second.label):nullptr;
@@ -458,11 +562,28 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_Native_attribute(JNIEnv *e,
     auto *w=h->Node(id);if(!Exposed(w))return nullptr;
     if(key==0)return e->NewStringUTF(AndroidClass(w->GetAccessibleRole()));
     if(key==1){auto *label=w->AccessibleLabel();return label?android::String(e,label):nullptr;}
+    if(key==4)return nullptr;
+    if(key==3&&w->GetAccessibleDescription().empty()&&dynamic_cast<ColorPicker *>(w)){
+        std::wstring value;
+        if(w->AccessibleValue(value))return android::String(e,value);
+    }
     const auto &s=key==2?w->GetAutomationId():w->GetAccessibleDescription();
     return s.empty()?nullptr:android::String(e,s);
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_accessAction(JNIEnv *e,jclass,jlong token,jint id,jint action,jfloat value) {
     auto *h=Get(e,token);if(!h||!std::isfinite(value))return false;
+    if(auto row=h->rowActions.find(id);row!=h->rowActions.end()){
+        auto [owner,uid,key]=row->second;
+        Widget *target=h->Node(owner);
+        Widget::Item item;
+        if(!Exposed(target)||target->uid!=uid||!Enabled(target)||!target->AccessibleItem(key,item)||
+           !item.enabled||!item.onscreen)return false;
+        Surface::Dispatch dispatch(h);
+        if(action==4||action==5)return target->AccessibleExpandKey(key,action==4);
+        if(action!=0)return false;
+        h->SetFocusTo(target);
+        return item.index>=0?target->AccessibleSelect(key):target->AccessibleInvokeKey(key);
+    }
     auto it=h->navActions.find(id);
     auto *w=it==h->navActions.end()?h->Node(id):it->second.nav->pane;
     if(!Exposed(w)||!Enabled(w))return false;
