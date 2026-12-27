@@ -31,11 +31,30 @@ static void CheckPeekBackdrop(Window &w, NavigationView &nav, TabStrip &bar) {
     CHECK(SUCCEEDED(dc->CreateBitmap(size,nullptr,0,&props,&read)));
     const bool original = w.micaActive;
     pane.useWindowBackdrop = true;
+    TabStrip probe;
+    probe.flushLeft = true;
+    probe.tabWidth = 80;
+    probe.rect = probe.drawn = Rect(0,0,256,32);
+    probe.placed = true;
+    for (int i=0; i<3; ++i) probe.AddTab(L"");
+    CHECK(probe.Motion() == TabMotion::None);
+    CHECK(probe.Select(1) && !probe.Animating());
+    probe.SetMotion(TabMotion::Rise);
+    CHECK(probe.Select(0) && probe.Animating());
+    probe.Tick(0.04f);
+    probe.SetMotion(TabMotion::None);
+    CHECK(!probe.Animating() && probe.Selected() == 0);
+    probe.SetMotion(TabMotion::Slide);
+    CHECK(!probe.Animating());
     auto paint = [&](bool scene, auto check, TabStrip *nested = nullptr) {
         dc->SetTarget(target.Get());
         dc->BeginDraw();
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        if (nested) {
+        if (probe.Motion() != TabMotion::None) {
+            dc->Clear(D2D1::ColorF(0,0,0,0));
+            probe.PaintPagePanel(p,Rect(0,32,256,64),0);
+            probe.Paint(p);
+        } else if (nested) {
             dc->Clear(w.Backdrop());
             dc->SetTransform(D2D1::Matrix3x2F::Translation(0,48));
             nav.PaintPageSurface(p,nested);
@@ -55,6 +74,77 @@ static void CheckPeekBackdrop(Window &w, NavigationView &nav, TabStrip &bar) {
         check([&](int x,int y) { return pixels.bits + y*pixels.pitch + x*4; });
         read->Unmap();
     };
+    for (auto mode : {TabMotion::Slide,TabMotion::Stretch,TabMotion::Rise}) {
+        probe.SetMotion(mode);
+        CHECK(probe.Select(2) && probe.Animating());
+        probe.Tick(probe.transitionSeconds/2);
+        paint(false,[&](auto pixel) {
+            const int x = mode == TabMotion::Rise ? 200 : 120;
+            CHECK(pixel(x,16)[3] > 0 && pixel(x,31)[3] == pixel(x,32)[3]);
+            CHECK(pixel(20,16)[3] == 0);
+            if (mode == TabMotion::Rise) {
+                CHECK(pixel(30,28)[3] > 0 && pixel(30,31)[3] == pixel(30,32)[3]);
+                CHECK(pixel(120,28)[3] == 0);
+            }
+            CHECK((pixel(194,16)[3] > 0) == (mode != TabMotion::Slide));
+            CHECK((pixel(200,2)[3] > 0) == (mode == TabMotion::Stretch));
+        });
+        CHECK(probe.Select(0)); // reverse before the previous motion settles
+        if (mode == TabMotion::Rise) {
+            paint(false,[&](auto pixel) {
+                CHECK(pixel(30,16)[3] == 0 && pixel(30,28)[3] > 0);
+                CHECK(pixel(200,16)[3] > 0);
+            });
+            probe.Tick(probe.transitionSeconds/4);
+            CHECK(probe.Select(1));
+            probe.Tick(probe.transitionSeconds/4);
+            paint(false,[&](auto pixel) {
+                for (int x : {30,120,200})
+                    CHECK(pixel(x,30)[3] > 0 && pixel(x,31)[3] == pixel(x,32)[3]);
+            });
+            CHECK(probe.Select(0));
+        }
+        probe.Tick(probe.transitionSeconds);
+        CHECK(!probe.Animating());
+        paint(false,[&](auto pixel) {
+            CHECK(pixel(30,16)[3] > 0 && pixel(120,16)[3] == 0);
+        });
+    }
+    // Neighbouring contours meet at x=80 without shrinking horizontally.
+    probe.Select(1);
+    probe.Tick(probe.transitionSeconds*0.4f);
+    paint(false,[&](auto pixel) {
+        for (int x : {2,78,80,82,158}) CHECK(pixel(x,26)[3] > 0);
+        CHECK(pixel(80,26)[3] == pixel(40,26)[3]);
+    });
+    probe.Select(0);
+    probe.Tick(probe.transitionSeconds);
+    probe.AddTab(L"");
+    probe.rect.right = probe.drawn.right = 256;
+    probe.tabWidth = 76.8f; // 192 DIP viewport, 2.5 cells
+    for (auto mode : {TabMotion::Slide,TabMotion::Stretch,TabMotion::Rise}) {
+        probe.SetMotion(mode);
+        Widget::Item edge;
+        CHECK(probe.AccessibleItem(2,edge) && std::fabs(Width(edge.box)-38.4f)<0.01f);
+        CHECK(probe.Select(2));
+        probe.Tick(0.04f);
+        paint(false,[&](auto pixel) {
+            CHECK(pixel(223,29)[3] == 0); // scroll button
+            const int x = mode == TabMotion::Rise ? 215 : 65;
+            CHECK(pixel(x,29)[3] > 0 && pixel(x,31)[3] == pixel(x,32)[3]);
+        });
+        CHECK(probe.AccessibleItem(2,edge) && Width(edge.box)>38.4f && Width(edge.box)<76.f);
+        probe.Tick(probe.transitionSeconds);
+        CHECK(probe.AccessibleItem(2,edge) && std::fabs(Width(edge.box)-76.8f)<0.01f);
+        CHECK(probe.AccessibleItem(0,edge) && std::fabs(Width(edge.box)-38.4f)<0.01f);
+        CHECK(probe.Select(0));
+        probe.Tick(probe.transitionSeconds);
+        CHECK(probe.AccessibleItem(0,edge) && std::fabs(Width(edge.box)-76.8f)<0.01f);
+    }
+    Animations(false);
+    CHECK(probe.Select(1) && !probe.Animating());
+    Animations(true);
+    probe.SetMotion(TabMotion::None);
     for (bool mica : {false,true}) {
         w.micaActive = mica;
         paint(false,[&](auto pixel) {

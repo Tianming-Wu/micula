@@ -84,6 +84,51 @@ struct TabsDemo : Window {
         pages->Show(page, PageTransition::None);
         return page;
     }
+    // Play the same selection in all three strips without triggering each
+    // other's callbacks recursively.
+    std::vector<TabStrip *> samples;
+    bool syncing = false;
+    int viewportMode = 1;
+    void AddSample(ScrollView *page, TabMotion effect, const wchar_t *name, const wchar_t *detail) {
+        auto *group = page->Add(new View);
+        auto *strip = group->Add(new TabStrip);
+        samples.push_back(strip);
+        strip->SetMotion(effect);
+        strip->tabWidth = 108;
+        strip->minTabWidth = 76;
+        strip->shrinkToFit = false;
+        strip->flushLeft = true;
+        strip->titleAlign = TextAlign::Center;
+        for (auto title : {L"全部",L"待审核",L"已通过",L"待补充",L"已退回",L"已归档"}) strip->AddTab(title);
+        strip->SetAccessibleName(name);
+        auto *panel = group->Add(new ReviewSheet(*strip));
+        auto *description = panel->AddPage(new View);
+        auto *caption = description->Add(new Label(name));
+        auto *hint = description->Add(new Label(detail,TextRole::Caption));
+        hint->secondary = true;
+        description->SetLayout(new CustomLayout([caption,hint](Widget *,const Room &,const RectF &box) {
+            const float mid = (box.top+box.bottom)*0.5f;
+            caption->rect = {box.left+16,mid-22,box.right-16,mid+1};
+            hint->rect = {box.left+16,mid+2,box.right-16,mid+22};
+        }));
+        panel->Show(description,PageTransition::None);
+        auto *layout = new CustomLayout([this,strip,panel](Widget *,const Room &,const RectF &box) {
+            // Two arrows, the trailing inset and exactly 2.5 scrollable cells.
+            const float width = 64 + 2.5f*strip->tabWidth + (viewportMode == 2 ? 2*strip->fixedTabWidth : 0);
+            const float right = viewportMode ? (std::min)(box.right,box.left+width) : box.right;
+            strip->drawn = strip->rect = {box.left,box.top,right,box.top+32};
+            strip->OnGeometryChanged();
+            panel->drawn = panel->rect = {box.left,box.top+32,box.right,box.bottom};
+        });
+        layout->measure = {Axis::Fill(),Axis::Fixed(104)};
+        group->SetLayout(layout);
+        strip->onSelectionChanged = [this](int i) {
+            if (syncing) return;
+            syncing = true;
+            for (auto *sample : samples) sample->Select(i);
+            syncing = false;
+        };
+    }
     void Build() {
         set_main_window(false);
         tabs = new TabStrip;
@@ -182,14 +227,44 @@ struct TabsDemo : Window {
         filter->onSelectionChanged(0);
         Open(L"下载", glyph::kDownload);
         Open(L"文档", glyph::kDocument);
+        auto *compare = pages->AddPage(new ScrollView);
+        const int compareIndex = tabs->AddTab(L"动画对比",glyph::kPlay,false);
+        views.insert(views.begin()+compareIndex,Entry{compare,nullptr,nullptr});
+        compare->Add(new Heading(L"标签动画"));
+        compare->Add(new Card(L"标题栏与概览",L"选择一种效果，再切换顶部标签。"))
+            ->Set(new Segmented({L"无",L"平移",L"拉伸",L"上浮"},0,[this,filter](int i) {
+                const auto effect = static_cast<TabMotion>(i);
+                tabs->SetMotion(effect);
+                filter->SetMotion(effect);
+            }));
+        compare->Add(new Card(L"滚动边界",L"点击右侧半露的标签，再点左侧半露的标签。"))
+            ->Set(new Segmented({L"全宽",L"半露",L"两端固定"},viewportMode,[this](int mode) {
+                viewportMode = mode;
+                for (auto *sample : samples) {
+                    sample->keepFixedVisible = mode == 2;
+                    sample->fixedPrefix = sample->fixedSuffix = mode == 2 ? 1 : 0;
+                    sample->fixedTabWidth = 84;
+                    sample->Select(mode == 2 ? 1 : 0);
+                    sample->InvalidateLayout();
+                }
+                Invalidate();
+            }));
+        compare->Add(new Card(L"慢放",L"点下方任一标签，三行同步切换。"))
+            ->Set(new ToggleSwitch(L"",false,[this,filter](bool slow) {
+                tabs->transitionSeconds = filter->transitionSeconds = slow ? 0.85f : motion::kNormal;
+                for (auto *sample : samples) sample->transitionSeconds = tabs->transitionSeconds;
+            }));
+        AddSample(compare,TabMotion::Slide,L"01   平移",L"选中轮廓整体滑向目标，文字保持原位。");
+        AddSample(compare,TabMotion::Stretch,L"02   拉伸",L"前缘先到，后缘随后收拢。");
+        AddSample(compare,TabMotion::Rise,L"03   上浮",L"旧标签沉入页面，新标签同时向上展开。");
         auto *settings = pages->AddPage(new ScrollView);
         settings->Add(new Heading(L"标签设置"));
         const int settingsIndex = tabs->AddTab(L"标签设置",glyph::kSettings,false);
         views.insert(views.begin()+settingsIndex,Entry{settings,nullptr,nullptr});
-        tabs->fixedSuffix = 1;
+        tabs->fixedSuffix = 2;
         tabs->fixedIconOnly = true;
         tabs->keepFixedVisible = true;
-        settings->Add(new Card(L"固定标签宽度",L"概览和设置固定在两端。"))
+        settings->Add(new Card(L"固定标签宽度",L"概览固定在左侧，动画对比和设置固定在右侧。"))
             ->Set(new Segmented({L"仅图标",L"紧凑",L"标准"},0,[this](int mode) {
                 tabs->fixedIconOnly = mode == 0;
                 tabs->fixedTabWidth = mode == 1 ? 116.f : 0.f;
@@ -223,7 +298,7 @@ struct TabsDemo : Window {
                 nav->pane->scrim = dim;
                 Invalidate();
             }));
-        tabs->Select(0);
+        tabs->Select(compareIndex);
     }
 };
 }
@@ -231,5 +306,5 @@ struct TabsDemo : Window {
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t *,int) {
     TabsDemo window;
     window.Build();
-    return window.Create(1020,590,true,nullptr) ? window.Run() : 1;
+    return window.Create(940,704,true,nullptr) ? window.Run() : 1;
 }

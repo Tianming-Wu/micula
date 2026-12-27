@@ -439,6 +439,23 @@ silently. Select(i) reveals the item. Removing the active item selects its succe
 or the previous last item. The callback also runs when removal shifts the selected
 index, and receives -1 when the last tab goes away. Update the page mapping first.
 
+Choose a selection effect per strip with `tabs->SetMotion(TabMotion::Slide)`.
+Read it with `tabs->Motion()`. The setting applies to caption and page strips alike.
+
+| TabMotion | Selection feedback |
+|---|---|
+| `None` (default) | Switch immediately, with no hover fade. |
+| `Slide` | Move the outline as a unit. |
+| `Stretch` | Move the leading edge first, then bring the trailing edge across. |
+| `Rise` | Lower the previous outline and raise the new one at fixed widths. |
+
+Selection, callbacks and hit targets update immediately. The three animated modes
+also fade hover feedback. Set `transitionSeconds` to adjust the selection duration
+(default 0.25 seconds). Global `Animations(false)` disables these effects.
+Selecting a partly visible tab scrolls it into view. Across pinned boundaries or
+offscreen destinations the outline rises locally to avoid crossing scroll buttons.
+`TabMotion::None` preserves the existing smooth scrolling and touch inertia.
+
 * AddTab(title, icon, true) allows closing. Set onCloseRequested to handle the close
   button, middle click and Delete. Call RemoveTab(i) to accept. Set onAddRequested
   to expose the plus button and Insert. Arrow keys, Home and End move selection.

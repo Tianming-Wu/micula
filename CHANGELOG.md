@@ -13,6 +13,9 @@ library can be: a minor version may break.
 
 ### Added
 
+- Windows `TabStrip::SetMotion` offers slide, stretch and rise transitions with
+  hover fades. The default `TabMotion::None` keeps selection immediate.
+
 - Chart series can share a `ChartDataContainer` or query a `ChartDataSource` by
   visible range and plot width. `ChartDataSampler` reduces ordered range replies.
   Rolling traces keep their own edge samples for scrolling.
