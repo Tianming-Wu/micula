@@ -37,6 +37,27 @@ struct FocusProbe : micula::Widget {
     void Paint(const micula::Painter &)override{}
     void OnBlur()override{++blurs;}
 };
+bool CheckPickerLayout(){
+    using namespace micula;
+    Surface host;
+    auto *button=host.content->Add(new ColorPickerButton(Rgb(0),true,
+        ColorPickerVariant::WithInputs,ColorPickerLayout::WheelTriangle));
+    button->rect=Rect(32,32,64,32);
+    host.clientW=400;host.clientH=800;
+    host.ArrangeTree();
+    button->SetOpen(true);
+    host.ArrangeTree();
+    auto *fly=static_cast<Flyout *>(host.TopLayer());
+    if(!fly||!fly->panel)return false;
+    const auto narrow=fly->panel->rect;
+    host.clientW=1280;host.clientH=720;
+    host.ArrangeTree();
+    const auto wide=fly->panel->rect;
+    host.clientW=400;host.clientH=300;
+    host.ArrangeTree();
+    return Width(narrow)<Width(wide)&&Height(narrow)>Height(wide)
+        &&Height(fly->panel->rect)==Height(wide);
+}
 bool CheckBlankFocus(){
     using namespace micula;
     Surface host;host.clientW=400;host.clientH=300;
@@ -108,7 +129,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_LayerProbeChecks_status(JNI
     // Cleanup runs after Application::Tick. Observe it without forcing extra UI
     // frames: an idle tree should be allowed to stop on the final fade frame.
     if(result=="WAIT: removal"&&probeHost&&!probeHost->TopLayer())
-        result=!painted?"FAIL: paragraph drawing or translation":CheckBlankFocus()
+        result=!painted?"FAIL: paragraph drawing or translation":
+            !CheckPickerLayout()?"FAIL: adaptive picker layout":CheckBlankFocus()
             ?"PASS: paragraph geometry and paint, translation, opacity, reveal frames, backdrop gate, removal and focus"
             :"FAIL: opt-in blank focus";
     return env->NewStringUTF(result.c_str());

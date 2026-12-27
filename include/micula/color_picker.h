@@ -979,7 +979,17 @@ private:
                 const auto bounds = s->DrawnBox(button);
                 const auto page = s->DrawnBox(fly->parent);
                 auto *editor = static_cast<ColorPicker *>(fly->panel);
-                const float available = (std::max)(0.f, Width(box) - 2 * gap);
+                float available = (std::max)(0.f, Width(box) - 2 * gap);
+#ifdef __ANDROID__
+                // Stack the editors before shrinking the color plane, if the taller panel fits.
+                if (button->variant_ == ColorPickerVariant::WithInputs &&
+                    Height(box) - 2 * gap >= editor->preferredHeight + ColorPicker::kBottom) {
+                    const auto metrics = editor->Inputs(room.fonts);
+                    const float hidden = editor->AlphaEnabled() ? 0.f : ColorPicker::kBarSlot;
+                    if (available < editor->NaturalWidth(metrics) + hidden)
+                        available = (std::min)(available, editor->BelowWidth(metrics) + hidden);
+                }
+#endif
                 // Fit the larger variant once so the plane stays put even near the right edge.
                 const auto size = Fit(*editor, *room.fonts, available);
                 const float left = (std::min)(bounds.left - page.left, box.right - gap - size.full);
