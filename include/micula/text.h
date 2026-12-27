@@ -63,9 +63,13 @@ public:
             last_.width != width || last_.text != text) {
             last_ = {fmt, f->formatGeneration, wrap, width,
                      wrap ? f->WrappedHeight(fmt, text, width) : f->Measure(fmt, text), text};
+            // labelH is a body line. Reserve a full subtitle line even when the
+            // current title has no descenders, so changing it cannot move the row.
+            if (!wrap && role == TextRole::Subtitle)
+                last_.lineHeight = f->WrappedHeight(fmt, L"Ag", 1000.f);
         }
         if (wrap) return micula::Want(Axis::Fill(), Axis::Content(last_.size));
-        return micula::Want(Axis::Content(last_.size), Axis::Fixed(room.spec->labelH));
+        return micula::Want(Axis::Content(last_.size), Axis::Fixed((std::max)(room.spec->labelH, last_.lineHeight)));
     }
 
     void Paint(const Painter &p) override {
@@ -101,6 +105,7 @@ private:
         bool wrap = false;
         float width = 0, size = 0;
         std::wstring text;
+        float lineHeight = 0;
     };
     mutable Measurement last_;
 

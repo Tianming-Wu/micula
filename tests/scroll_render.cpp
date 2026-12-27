@@ -168,6 +168,14 @@ static void TextMetrics(Host &window) {
     label.wrap = false;
     label.role = TextRole::Subtitle;
     CHECK(label.Measure(room).w.size == window.fonts.Measure(window.fonts.subtitle, label.GetText()));
+    label.SetText(L"spring");
+    const auto subtitle = label.Measure(room);
+    const auto line = window.fonts.WrappedHeight(window.fonts.subtitle, L"spring", room.width);
+    CHECK(subtitle.h.size >= line);
+    room.width = 12;
+    CHECK(label.Measure(room).h.size == subtitle.h.size);
+    label.role = TextRole::Body;
+    CHECK(label.Measure(room).h.size == room.spec->labelH);
 }
 
 static void Cache(Host &window) {
