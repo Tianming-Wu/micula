@@ -141,6 +141,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         edit.clearFocus();requestFocus()
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(token,0)
     }
+    internal fun pickerOpen(id:Int):Boolean {
+        checkOpen()
+        return Native.pickerOpen(surface,id)
+    }
     internal fun nodeBounds(id: Int): RectF {
         checkOpen();val b=Native.bounds(surface,id);val d=resources.displayMetrics.density
         return RectF(b[0]*d+paddingLeft,b[1]*d+paddingTop,b[2]*d+paddingLeft,b[3]*d+paddingTop)
@@ -218,7 +222,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
             if(!afterDraw)placeField(id,edit)
             else if(id !in paintedFields){
                 if(edit.hasFocus())dismissKeyboard()
-                edit.visibility=INVISIBLE
+                if(edit is CppEditText && !Native.hasEditor(surface,id)){
+                    fields.remove(id)
+                    removeView(edit)
+                } else edit.visibility=INVISIBLE
             }
         }
     }

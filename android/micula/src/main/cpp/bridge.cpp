@@ -26,22 +26,33 @@ ColorF Argb(const std::wstring &hex) {
 struct Host : Surface {
     std::unique_ptr<android::Application> application;
     std::function<void()> wake;
-    std::unordered_map<Widget *,int> appIds;
+    std::unordered_map<int,int> dynamicIds; // Widget UID -> Android node ID
     bool painting=false;
     ~Host()override {dispatch.Close();CancelCapture();SetFocusTo(nullptr);if(application)application->Close();}
     void OnTick(float dt)override {if(application)application->Tick(dt);}
     bool AnimationWanted()const override{return application&&application->WantsFrame();}
-    void IndexApplication(){
-        if(!application||painting)return;
-        std::unordered_map<Widget *,int> current;
-        nodes.clear();nodes[1]=content.get();
-        std::function<void(Widget *)> visit=[&](Widget *w){
-            auto it=appIds.find(w);int id=it==appIds.end()?next++:it->second;
-            current[w]=id;nodes[id]=w;
+    void IndexDynamicNodes(){
+        if(painting)return;
+        // C++ owns the entire tree in an application, but just the temporary
+        // picker layers in a Kotlin page. Keep the IDs of the DSL nodes intact.
+        for(const auto &[uid,id]:dynamicIds)nodes.erase(id);
+        std::unordered_map<int,int> current;
+        auto visit=[&](auto &self, Widget *w)->void {
+            auto it=dynamicIds.find(w->uid);
+            int id=it==dynamicIds.end()?next++:it->second;
+            current[w->uid]=id;nodes[id]=w;
             if(auto *field=dynamic_cast<TextBox *>(w))field->nativeId=id;
-            for(auto &child:w->children)visit(child.get());
+            for(auto &child:w->children)self(self,child.get());
         };
-        visit(content.get());appIds=std::move(current);
+        if(application){
+            nodes[1]=content.get();
+            visit(visit,content.get());
+        }else{
+            for(auto &child:content->children)
+                if(auto *fly=dynamic_cast<Flyout *>(child.get());fly&&dynamic_cast<ColorPicker *>(fly->panel))
+                    visit(visit,fly);
+        }
+        dynamicIds=std::move(current);
     }
     float fontScale=1;
     int next=2;
@@ -55,7 +66,7 @@ struct Host : Surface {
     void Reset() {
         dispatch.Reset();dispatch.SetWake(wake);
         CancelCapture(); SetFocusTo(nullptr); hovered=panning=nullptr; isPanning=false;
-        if(application)application->Close();application.reset();appIds.clear();
+        if(application)application->Close();application.reset();dynamicIds.clear();
         // A DropDown destructor may detach its flyout. The host is tearing down
         // the entire old tree, so its children must not erase their siblings.
         tearingDown=true; content.reset(); tearingDown=false;
@@ -159,7 +170,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_mount(JNIEnv *e,jclass,
     for(int i=0;i<4;i++){auto p=static_cast<jstring>(e->GetObjectArrayElement(paths,i));*values[i]=narrow(android::String(e,p));e->DeleteLocalRef(p);}
     h->Reset();h->content->children.clear();h->nodes.clear();h->nodes[1]=h->content.get();
     h->application=it->second();
-    try{h->application->Build(*h,env);if(h->resumed)h->application->Resume();h->IndexApplication();}
+    try{h->application->Build(*h,env);if(h->resumed)h->application->Resume();h->IndexDynamicNodes();}
     catch(const std::exception &ex){h->Reset();e->ThrowNew(e->FindClass("java/lang/IllegalStateException"),ex.what());}
     h->layoutDirty=true;h->Invalidate();
 }
@@ -268,6 +279,13 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_add(JNIEnv *e,jclass,jl
         tree->onCollapsed=[h,id](TreeNode &n){h->Event(id,9,n.id-1);};
         w=tree.release();break;
     }
+    case 23: {
+        auto *button=new ColorPickerButton(Argb(s),min!=0,max!=0?ColorPickerVariant::WithInputs:ColorPickerVariant::Compact,
+                                           ColorPickerLayout(int(value)));
+        button->onChange=[h,id](ColorF c){h->Event(id,10,android::Color(c));};
+        button->onCommit=[h,id](ColorF c){h->Event(id,11,android::Color(c));};
+        w=button;break;
+    }
     case 22: {
         auto *picker=new ColorPicker(Argb(s),min!=0,max!=0?ColorPickerVariant::WithInputs:ColorPickerVariant::Compact,
                                      ColorPickerLayout(int(value)));
@@ -309,7 +327,13 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_update(JNIEnv *e,jclass
     case 12:if(auto *l=dynamic_cast<StackLayout *>(w->layout.get()))l->maxWidth=value;break;
     case 13:if(auto *l=dynamic_cast<RowLayout *>(w->layout.get()))l->align=static_cast<RowLayout::Align>(int(value));break;
     case 14:if(w->layout)w->layout->spec.rowGap=value;break;
-    case 50:if(auto *v=dynamic_cast<ColorPicker *>(w))v->SetColor(Argb(android::String(e,text)));break;
+    case 50:{
+        auto color=Argb(android::String(e,text));
+        if(auto *v=dynamic_cast<ColorPicker *>(w))v->SetColor(color);
+        else if(auto *button=dynamic_cast<ColorPickerButton *>(w))button->SetColor(color);
+        break;
+    }
+    case 52:if(auto *v=dynamic_cast<ColorPickerButton *>(w))v->SetOpen(value!=0);break;
     case 51:if(auto *v=dynamic_cast<ListView *>(w)){
         auto notify=std::move(v->onSelectionChanged);
         v->onSelectionChanged=nullptr;
@@ -347,7 +371,7 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_draw(JNIEnv *e,jclass,j
         ++h->fonts.formatGeneration;h->fontScale=scale;h->layoutDirty=true;
     }
     const int delay=h->Frame(std::clamp(dt,0.0f,.05f));
-    h->IndexApplication();
+    h->IndexDynamicNodes();
     Painter p{canvas,&h->fonts,&h->pal};
     p.Fill(Rect(0,0,width,height),h->pal.windowBg);
     struct PaintScope {Host *host;PaintScope(Host *h):host(h){host->painting=true;}~PaintScope(){host->painting=false;}} scope(h);
@@ -365,7 +389,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_hover(JNIEnv *e,jclass,
     if(auto *h=Get(e,token))h->Hover(active,x,y);
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_fieldFocus(JNIEnv *e,jclass,jlong token,jint id,jboolean focused) {
-    auto *h=Get(e,token);if(!h)return;h->IndexApplication();
+    auto *h=Get(e,token);if(!h)return;h->IndexDynamicNodes();
     auto *w=h->Node(id);
     if(!w||(!dynamic_cast<Field *>(w)&&!dynamic_cast<TextBox *>(w)))return;
     ++h->dispatchDepth;
@@ -434,8 +458,17 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_events(JNIEnv *
     if(out)e->SetDoubleArrayRegion(out,0,static_cast<jsize>(h->events.size()),h->events.data());
     h->events.clear();return out;
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_hasEditor(JNIEnv *e,jclass,jlong token,jint id) {
+    auto *h=Get(e,token);
+    return h && dynamic_cast<TextBox *>(h->Node(id));
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_pickerOpen(JNIEnv *e,jclass,jlong token,jint id) {
+    auto *h=Get(e,token);if(!h)return false;
+    auto *button=dynamic_cast<ColorPickerButton *>(Node(e,h,id));
+    return button && button->AccessibleExpanded()==1;
+}
 extern "C" JNIEXPORT jfloatArray JNICALL Java_dev_micula_Native_bounds(JNIEnv *e,jclass,jlong token,jint id) {
-    auto *h=Get(e,token);if(!h)return nullptr;h->IndexApplication();
+    auto *h=Get(e,token);if(!h)return nullptr;h->IndexDynamicNodes();
     auto *w=h->Node(id);
     if(!w&&h->application){auto out=e->NewFloatArray(9);return out;}
     if(!w){Node(e,h,id);return nullptr;}
@@ -562,8 +595,12 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_Native_attribute(JNIEnv *e,
     auto *w=h->Node(id);if(!Exposed(w))return nullptr;
     if(key==0)return e->NewStringUTF(AndroidClass(w->GetAccessibleRole()));
     if(key==1){auto *label=w->AccessibleLabel();return label?android::String(e,label):nullptr;}
-    if(key==4)return nullptr;
-    if(key==3&&w->GetAccessibleDescription().empty()&&dynamic_cast<ColorPicker *>(w)){
+    if(key==4){
+        if(auto *button=dynamic_cast<ColorPickerButton *>(w))
+            return e->NewStringUTF(button->AccessibleExpanded()?"1":"0");
+        return nullptr;
+    }
+    if(key==3&&w->GetAccessibleDescription().empty()&&(dynamic_cast<ColorPicker *>(w)||dynamic_cast<ColorPickerButton *>(w))){
         std::wstring value;
         if(w->AccessibleValue(value))return android::String(e,value);
     }
@@ -596,6 +633,8 @@ extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_accessAction(JNIEnv
             if(it->second.index<0){pane->Toggle();ok=true;}
             else ok=pane->AccessibleSelect(it->second.index);
         }
+    } else if((action==4||action==5)&&dynamic_cast<ColorPickerButton *>(w)) {
+        ok=w->AccessibleSetExpanded(action==4);
     } else if(action==0&&(w->AccessibleActionable()||w->AccessibleToggle()>=0)) {
         h->SetFocusTo(w);w->OnActivate();ok=true;
     } else if(w->AccessibleWritable()) {

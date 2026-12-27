@@ -171,7 +171,12 @@ private:
 
 enum class ColorPickerVariant { Compact, WithInputs };
 enum class ColorPickerLayout { HueSaturation, SaturationValue, WheelTriangle, WheelSquare };
-enum class ColorPickerHost { Layer, Popup };
+enum class ColorPickerHost {
+    Layer,
+#ifdef _WIN32
+    Popup,
+#endif
+};
 
 struct ColorPicker : Widget {
     std::function<void(ColorF)> onChange, onCommit;
@@ -696,8 +701,7 @@ private:
     }
 };
 
-// A swatch can open the same editor inside the page or in its own popup.
-#ifdef _WIN32
+// A swatch opens a page layer. Windows also supports a separate native popup.
 struct ColorPickerButton : ColorPreview {
     std::function<void(ColorF)> onChange, onCommit;
 
@@ -708,14 +712,19 @@ struct ColorPickerButton : ColorPreview {
         : ColorPreview(color), alpha_(alphaEnabled), variant_(variant), kind_(layoutKind), presentation_(presentation) {
         if (!alpha_) SetColor(color);
     }
+#ifdef _WIN32
     ~ColorPickerButton() override {
         // A notification from the popup can remove the swatch on the other surface.
         // Keep the popup alive through the rest of its native message.
         if (popup_ && popup_->dispatchDepth && popup_->ownerWindow)
             Post(popup_->ownerWindow, [hold = popup_] {});
     }
+#endif
     bool Focusable() const override { return true; }
     AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
+#ifdef __ANDROID__
+    bool AccessibleActionable() const override { return true; }
+#endif
     int AccessibleExpanded() const override { return Editor() ? 1 : 0; }
     bool AccessibleSetExpanded(bool open) override {
         SetOpen(open);
@@ -738,7 +747,9 @@ struct ColorPickerButton : ColorPreview {
         alpha_ = enable;
         if (auto *editor = Editor()) editor->SetAlphaEnabled(enable);
         SetColor(Color());
+#ifdef _WIN32
         if (popup_ && popup_->Shown()) popup_->Position(*this);
+#endif
     }
     void SetColor(ColorF color) override {
         if (!alpha_) color.a = 1;
@@ -749,26 +760,34 @@ struct ColorPickerButton : ColorPreview {
     void SetOpen(bool open) {
         if (auto *editor = Editor()) {
             if (!open) {
+#ifdef _WIN32
                 if (presentation_ == ColorPickerHost::Popup) {
                     auto popup = popup_;
                     popup->Dismiss();
                 }
-                else editor->parent->AsLayer()->Close();
+                else
+#endif
+                    editor->parent->AsLayer()->Close();
             }
             return;
         }
         auto *s = surface();
         if (!open || !enabled || !s || !parent) return;
-        const bool native = presentation_ == ColorPickerHost::Popup;
-        if (native && !s->hwnd) return;
-        if (native && !popup_) popup_ = std::make_shared<PickerPopup>();
-        auto *fly = native ? nullptr : new PickerFlyout();
-        if (fly) fly->SetLayout(new Placement(uid));
-        auto *editor = native ? popup_->editor : nullptr;
-        if (!editor) {
-            editor = new ColorPicker(Color(), alpha_, variant_, kind_);
-            if (native) popup_->editor = popup_->Add(editor);
-            else fly->Add(editor);
+        PickerFlyout *fly = nullptr;
+        ColorPicker *editor = nullptr;
+#ifdef _WIN32
+        if (presentation_ == ColorPickerHost::Popup) {
+            if (!s->hwnd) return;
+            if (!popup_) popup_ = std::make_shared<PickerPopup>();
+            if (!popup_->editor)
+                popup_->editor = popup_->Add(new ColorPicker(Color(), alpha_, variant_, kind_));
+            editor = popup_->editor;
+        } else
+#endif
+        {
+            fly = new PickerFlyout();
+            fly->SetLayout(new Placement(uid));
+            editor = fly->Add(new ColorPicker(Color(), alpha_, variant_, kind_));
         }
         editor->SetAlphaEnabled(alpha_);
         editor->SetColor(Color());
@@ -791,11 +810,13 @@ struct ColorPickerButton : ColorPreview {
                 if (auto notify = button->onCommit) notify(color);
             }
         };
-        if (native) {
+#ifdef _WIN32
+        if (!fly) {
             auto popup = popup_;
             popup->Position(*this);
             return;
         }
+#endif
         fly->onClose = [owner, s] {
             if (auto *button = owner()) {
                 button->editorId_ = 0;
@@ -815,6 +836,7 @@ private:
         const auto want = editor.Measure({&fonts, &PlatformSpec(), (std::max)(1.f, available - hidden), 0});
         return {want.w.size, want.h.size, want.w.size + hidden};
     }
+#ifdef _WIN32
     struct PickerPopup : Popup {
         ColorPicker *editor = nullptr;
         Window *ownerWindow = nullptr;
@@ -916,6 +938,7 @@ private:
             return false;
         }
     };
+#endif
     struct PickerFlyout : Flyout {
         PickerFlyout() : Flyout({}) {}
         std::vector<Widget *> FocusRing() override {
@@ -928,12 +951,16 @@ private:
     ColorPickerVariant variant_;
     ColorPickerLayout kind_;
     ColorPickerHost presentation_;
+#ifdef _WIN32
     std::shared_ptr<PickerPopup> popup_;
+#endif
     bool followHue_ = false;
     int editorId_ = 0;
     ColorPicker *Editor() const {
+#ifdef _WIN32
         if (presentation_ == ColorPickerHost::Popup)
             return popup_ && popup_->Shown() ? popup_->editor : nullptr;
+#endif
         auto *s = surface();
         return editorId_ && s ? static_cast<ColorPicker *>(s->FindUid(s->content.get(), editorId_)) : nullptr;
     }
@@ -970,5 +997,4 @@ private:
     };
 };
 
-#endif
 } // namespace micula

@@ -1,8 +1,15 @@
 #include <micula/micula.h>
 #include <micula/backend/android/application.h>
 #include <jni.h>
+#include <type_traits>
 
 namespace {
+template<class T,class=void> struct HasPopup : std::false_type {};
+template<class T> struct HasPopup<T,std::void_t<decltype(T::Popup)>> : std::true_type {};
+static_assert(!HasPopup<micula::ColorPickerHost>::value);
+static_assert(std::is_constructible_v<micula::ColorPickerButton,micula::ColorF,bool,
+              micula::ColorPickerVariant,micula::ColorPickerLayout,micula::ColorPickerHost>);
+
 std::string result="WAIT: application not mounted";
 micula::Surface *probeHost=nullptr;
 bool painted=false;

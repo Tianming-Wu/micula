@@ -6331,14 +6331,6 @@ inline Widget *Surface::UiaFind(int uid) const {
     return AccessibilityTree::Visible(w) ? w : nullptr;
 }
 
-inline Widget *Surface::FindUid(Widget *w, int uid) const {
-    if (!w) return nullptr;
-    if (w->uid == uid) return w;
-    for (const auto &child : w->children)
-        if (Widget *hit = FindUid(child.get(), uid)) return hit;
-    return nullptr;
-}
-
 // Told to a client that is listening that the keyboard focus moved: the one event a screen reader
 // cannot work without, because it is how it follows the Tab key.
 inline void Surface::UiaFocusChanged() {

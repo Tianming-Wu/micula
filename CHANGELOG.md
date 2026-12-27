@@ -8,6 +8,9 @@ library can be: a minor version may break.
 
 ### Added
 
+- Android ColorPickerButton opens a Flyout in the current surface. Kotlin exposes
+  `colorPickerButton` with color and open state, optional editors and change and commit callbacks.
+  The separate `ColorPickerHost::Popup` window remains Windows-only.
 - Android ListView and TreeView support touch selection, scrolling and virtual accessibility rows.
   Kotlin pages can add lists and expandable trees with selection callbacks.
 - Android inline ColorPicker supports four layouts, optional alpha and HEX, RGB and HSV inputs.

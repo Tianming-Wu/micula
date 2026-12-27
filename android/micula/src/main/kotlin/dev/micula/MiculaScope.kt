@@ -54,7 +54,7 @@ class MiculaList internal constructor(view: MiculaView,id: Int,private val count
     internal fun changed(index:Int) { current=index }
 }
 
-class MiculaColorPicker internal constructor(view: MiculaView,id: Int,initial:Int,val alphaEnabled:Boolean) : MiculaNode(view,id) {
+open class MiculaColorPicker internal constructor(view: MiculaView,id: Int,initial:Int,val alphaEnabled:Boolean) : MiculaNode(view,id) {
     private var current=normalize(initial)
     private fun normalize(c:Int)=if(alphaEnabled)c else c or 0xff000000.toInt()
     var color: Int
@@ -64,6 +64,13 @@ class MiculaColorPicker internal constructor(view: MiculaView,id: Int,initial:In
             current=normalize(value)
         }
     internal fun changed(value:Int) { current=value }
+}
+
+class MiculaColorPickerButton internal constructor(view:MiculaView,id:Int,initial:Int,alphaEnabled:Boolean)
+    : MiculaColorPicker(view,id,initial,alphaEnabled) {
+    var isOpen:Boolean
+        get()=view.pickerOpen(id)
+        set(value) { view.update(id,52,value=if(value)1f else 0f) }
 }
 
 enum class ButtonStyle { Accent, Standard, Subtle, Link }
@@ -203,6 +210,16 @@ class MiculaScope internal constructor(view: MiculaView,id: Int) : MiculaNode(vi
         val key=view.add(id,22,text=color.toUInt().toString(16),value=layout.ordinal.toFloat(),
             min=if(alphaEnabled)1f else 0f,max=if(withInputs)1f else 0f)
         val node=MiculaColorPicker(view,key,color,alphaEnabled)
+        view.listenColor(key){kind,v -> node.changed(v); if(kind==10)onChange(v) else onCommit(v)}
+        return node
+    }
+    /** Opens the editor in the current Micula surface. Colors use Android ARGB. */
+    fun colorPickerButton(color:Int=android.graphics.Color.RED,alphaEnabled:Boolean=false,
+                          layout:ColorPickerLayout=ColorPickerLayout.HueSaturation,withInputs:Boolean=false,
+                          onCommit:(Int)->Unit={},onChange:(Int)->Unit={}):MiculaColorPickerButton {
+        val key=view.add(id,23,text=color.toUInt().toString(16),value=layout.ordinal.toFloat(),
+            min=if(alphaEnabled)1f else 0f,max=if(withInputs)1f else 0f)
+        val node=MiculaColorPickerButton(view,key,color,alphaEnabled)
         view.listenColor(key){kind,v -> node.changed(v); if(kind==10)onChange(v) else onCommit(v)}
         return node
     }

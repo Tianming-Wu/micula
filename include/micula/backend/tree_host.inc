@@ -514,3 +514,11 @@ inline void Surface::LanguageChanged() {
     if (content && LanguageContext() == current && !content->language_)
         content->NotifyLanguage(current);
 }
+
+inline Widget *Surface::FindUid(Widget *w, int uid) const {
+    if (!w) return nullptr;
+    if (w->uid == uid) return w;
+    for (const auto &child : w->children)
+        if (Widget *hit = FindUid(child.get(), uid)) return hit;
+    return nullptr;
+}

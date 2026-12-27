@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private var desktop=false
     private var screenshots=true
     private var expanded=false
+    private var swatch=0xff0078d4.toInt()
     private var selectedRow=-1
     private val colors=IntArray(ColorPickerLayout.entries.size){0xff0078d4.toInt()}
     private var scrollChoice=0
@@ -70,6 +71,7 @@ class MainActivity : Activity() {
             downloads=it.getBoolean("downloads",true);desktop=it.getBoolean("desktop")
             screenshots=it.getBoolean("screenshots",true);expanded=it.getBoolean("expanded")
             status=it.getString("status",status)
+            swatch=it.getInt("swatch",swatch)
             selectedRow=it.getInt("selectedRow",-1)
             it.getIntArray("colors")?.takeIf{saved->saved.size==colors.size}?.copyInto(colors)
             scrollChoice=it.getInt("scrollChoice")
@@ -225,6 +227,13 @@ class MainActivity : Activity() {
 
     private fun MiculaScope.colorsPage() {
         pageTitle("颜色")
+        card("弹层取色", "点击色块编辑颜色") {
+            colorPickerButton(swatch,alphaEnabled=true,layout=ColorPickerLayout.WheelTriangle,
+                withInputs=true,onChange={swatch=it}).apply {
+                automationId="picker_button"
+                accessibleName="弹层取色"
+            }
+        }
         ColorPickerLayout.entries.forEach { layout ->
             heading(layout.name)
             card {
@@ -242,7 +251,7 @@ class MainActivity : Activity() {
 
     private fun MiculaScope.aboutPage() {
         pageTitle("关于")
-        setting("Micula","Android 平板示例 · 0.8",false)
+        setting("Micula","Android 平板示例 · 0.8.1",false)
         card {label("参照原库 settings 示例：以导航组织页面，以卡片包裹设置项。")}
         card {button("C++ 页面与彩色日志") {
             startActivity(android.content.Intent(this@MainActivity,CppDemoActivity::class.java))
@@ -321,6 +330,7 @@ class MainActivity : Activity() {
         out.putString("archive",archive);out.putInt("theme",theme);out.putInt("when",whenToRun);out.putInt("hour",hour)
         out.putBoolean("battery",onBattery);out.putBoolean("downloads",downloads);out.putBoolean("desktop",desktop)
         out.putBoolean("screenshots",screenshots);out.putBoolean("expanded",expanded);out.putString("status",status)
+        out.putInt("swatch",swatch)
         out.putInt("selectedRow",selectedRow)
         out.putIntArray("colors",colors)
         out.putInt("scrollChoice",scrollChoice);out.putBooleanArray("scrollChecks",scrollChecks)

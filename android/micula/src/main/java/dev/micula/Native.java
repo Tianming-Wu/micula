@@ -20,6 +20,8 @@ final class Native {
     static native boolean wheel(long surface, float x, float y, float notches, boolean shift);
     static native boolean key(long surface, int key, boolean shift, boolean ctrl, boolean alt);
     static native double[] events(long surface);
+    static native boolean hasEditor(long surface, int node);
+    static native boolean pickerOpen(long surface, int node);
     static native float[] bounds(long surface, int node);
     static native double[] semantics(long surface);
     static native String attribute(long surface, int node, int key);

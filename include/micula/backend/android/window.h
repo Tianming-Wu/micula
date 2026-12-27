@@ -79,6 +79,7 @@ struct Surface {
     virtual bool AnimationWanted() const { return false; }
     virtual void OnTick(float) {}
     PointF OriginOf(const Widget *) const;
+    Widget *FindUid(Widget *, int) const;
     Widget *HitTest(float,float);
     Widget *HitTestIn(Widget *,float,float,bool for_hover = false,const Widget *skip=nullptr);
     Layer *LeavingLayer();

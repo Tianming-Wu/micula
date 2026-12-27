@@ -19,11 +19,11 @@ C++ 页面可通过 `Surface::SetLanguage` 或控件的 `SetLanguage` 覆盖语�
 从旧版 Android C++ 代码迁移时，按钮使用 `GetLabel()/SetLabel()`，标签和标题使用
 `GetText()/SetText()`，下拉框使用 `Options()/SetOptions()`。Kotlin 属性仍可直接读写。
 Windows 标题栏、全局热键和 OLE 拖放仅在 Windows 上提供。Android 聚合头暂未提供
-TabStrip、SortableStack、ColorPickerButton、ImageView、RichLabel、CodeBlock 和 Markdown。
+TabStrip、SortableStack、ImageView、RichLabel、CodeBlock 和 Markdown。
 
 ## 运行平板示例
 
-安装 `demo/build/outputs/apk/debug/demo-debug.apk`。0.8 示例参照原库 `examples/settings`：NavigationView 左侧导航，右侧是常规、计划、文件夹、滚动测试、列表与树、颜色和关于页面，设置项放在卡片/卡片组中。关于页可打开由 C++ 构建的页面和 2000 行彩色日志样例。每页独立滚动，切换页面保留原来的控件树和输入内容。
+安装 `demo/build/outputs/apk/debug/demo-debug.apk`。0.8.1 示例参照原库 `examples/settings`：NavigationView 左侧导航，右侧是常规、计划、文件夹、滚动测试、列表与树、颜色和关于页面，设置项放在卡片/卡片组中。关于页可打开由 C++ 构建的页面和 2000 行彩色日志样例。每页独立滚动，切换页面保留原来的控件树和输入内容。
 
 0.7.1 让 Kotlin 和 C++ 输入框都由共享 Painter 绘制底色、1dp 半透明描边及底线，替换原生 EditText 的临时实色边框；焦点与笔/鼠标悬停同步到共享状态。C++ `showAccentUnderline=false` 的只读日志保留普通底线，选择文本时不显示蓝色强调线。Windows 绘制保持原实现。
 
@@ -133,6 +133,28 @@ micula.setContent {
 页内颜色选择器提供 HueSaturation、SaturationValue、WheelTriangle 和 WheelSquare。
 Kotlin 颜色值为 Android ARGB 整数。HEX 编辑框和复制按钮沿用主库的 #RRGGBB 或 #RRGGBBAA。
 拖动期间触发 onChange，确认更改时触发 onCommit。代码设置 color 或 selected 不回调。
+
+要节省页面空间，可以在卡片中使用色块按钮。点击按钮打开取色器，点击外部或按返回键关闭。
+在 0.8.1 示例的“颜色”页顶部可以试用。
+
+```kotlin
+micula.setContent {
+    card("强调色") {
+        val picker = colorPickerButton(
+            color = 0xff0078d4.toInt(),
+            alphaEnabled = true,
+            layout = ColorPickerLayout.WheelTriangle,
+            withInputs = true,
+            onCommit = { color -> android.util.Log.d("Demo", "#%08X".format(color)) }
+        )
+        picker.accessibleName = "强调色"
+        // 也可以在事件中读写 picker.color 和 picker.isOpen。
+    }
+}
+```
+
+C++ 继续使用 `ColorPickerButton` 和 `SetOpen(bool)`。Android 的 `ColorPickerHost` 只提供
+`Layer`，编辑器和按钮共用一个 Surface。只有 Windows 能选择独立窗口 `ColorPickerHost::Popup`。
 
 在 android 目录下运行新增控件测试。使用 1280×720、160 dpi 的模拟器，测试中包含按像素定位的触摸事件。
 

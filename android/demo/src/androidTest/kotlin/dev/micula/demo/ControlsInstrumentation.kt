@@ -122,7 +122,58 @@ class ControlsInstrumentation : Instrumentation() {
                 val clip=activity.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
                 check(clip?.getItemAt(0)?.text.toString()=="#ABCDEF7F"){"Unexpected clipboard value"}
             }
-            finish(Activity.RESULT_OK,Bundle().apply{putString("result","PASS: 10k rows, touch pan, tree selection, virtual actions, four picker layouts, native HEX edit and clipboard")})
+            lateinit var button:MiculaColorPickerButton
+            var commits=0
+            runOnMainSync {
+                view!!.setContent {
+                    button=colorPickerButton(0x7fabcdef,true,ColorPickerLayout.WheelTriangle,true,
+                        onCommit={commits++}).apply { accessibleName="Swatch" }
+                }
+            }
+            settle()
+            gesture(button,28f,16f)
+            runOnMainSync {
+                check(button.isOpen && view!!.childCount==5){"Layer did not open: "+view!!.childCount}
+                val hex=(0 until view!!.childCount).map{view!!.getChildAt(it)}.filterIsInstance<android.widget.EditText>()
+                    .first{it.text.startsWith("#")}
+                check(hex.text.toString()=="#ABCDEF7F")
+                check(hex.requestFocus())
+                hex.setText("#11223388")
+                view!!.requestFocus()
+            }
+            settle()
+            check(button.color==0x88112233.toInt() && commits==1){"Layer HEX change was lost"}
+            gesture(button,600f,20f)
+            fun assertClosed() {
+                runOnMainSync { check(!button.isOpen && view!!.childCount==0){"Layer still has "+view!!.childCount+" editors"} }
+            }
+            assertClosed()
+            check(find("Swatch")?.performAction(AccessibilityNodeInfo.ACTION_EXPAND)==true){"Swatch expand action"}
+            settle()
+            runOnMainSync {
+                check(button.isOpen && view!!.childCount==5)
+                button.color=0x55667788
+            }
+            settle()
+            check(find("#66778855")!=null && commits==1){"Programmatic update did not reach the open editor"}
+            runOnMainSync {
+                val back=android.view.KeyEvent.KEYCODE_BACK
+                check(view!!.onKeyDown(back,android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,back)))
+            }
+            settle()
+            assertClosed()
+            runOnMainSync {button.isOpen=true}
+            settle()
+            runOnMainSync {check(button.isOpen);button.isOpen=false}
+            settle()
+            assertClosed()
+            runOnMainSync {view!!.setContent {button=colorPickerButton()}}
+            settle()
+            gesture(button,28f,16f)
+            runOnMainSync {check(button.isOpen && view!!.childCount==0);view!!.setContent{label("Replaced")}}
+            settle()
+            check(find("Replaced")!=null)
+            finish(Activity.RESULT_OK,Bundle().apply{putString("result","PASS: 10k rows, touch pan, tree selection, virtual actions, four picker layouts, native HEX edit, clipboard, swatch layer lifecycle and Back")})
         } catch(e:Throwable) {
             finish(Activity.RESULT_CANCELED,Bundle().apply{putString("error",e.stackTraceToString())})
         } finally {
