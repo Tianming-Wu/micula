@@ -206,7 +206,7 @@ struct Card : Widget {
 
     // A row of a page is a group of things: the words, the control, and what the control is set to.
     const wchar_t *AccessibleName() const override { return text.empty() ? nullptr : text.c_str(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
 };
 
 inline RectF CardLayout::Content(const RectF &box) const {

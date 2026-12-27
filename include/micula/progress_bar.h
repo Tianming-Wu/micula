@@ -65,7 +65,7 @@ struct ProgressBar : Widget {
     // indeterminate one. A bar that is not reporting progress has no number to report, and 0% is a
     // value that was never there -- so there is a value pattern and no value, which is a thing a
     // client handles and a made-up number is not.
-    int AccessibleType() const override { return UIA_ProgressBarControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ProgressBar; }
     bool AccessibleValue(std::wstring &out) const override {
         if (indeterminate) return false;
         out = std::to_wstring((int)(std::clamp(value, 0.0f, 1.0f) * 100.0f + 0.5f)) + L"%";

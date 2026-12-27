@@ -496,7 +496,7 @@ struct TextBox : Widget {
     // about the format and not a label -- a client reading "C:\Path\to\folder" out as the name of
     // the field is worse than reading nothing -- so the page names the field with `accessibleName`,
     // which is what the words beside it are for. See the Accessibility section of docs/window.md.
-    int AccessibleType() const override { return UIA_EditControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Edit; }
     // **What typing into it is.** The text goes in through `onChange` and is committed, because a field
     // a client has just filled in is a field that has been filled in -- a page that only listens for a
     // commit would otherwise never hear about it -- and the caret goes to the end, as it does after a
@@ -1642,7 +1642,7 @@ struct TextBox : Widget {
 struct ClearButton : Widget {
     TextBox *field = nullptr;
 
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
     // The glyph says nothing out loud, so the field's `clearLabel` is what it is called.
     const wchar_t *AccessibleName() const override {

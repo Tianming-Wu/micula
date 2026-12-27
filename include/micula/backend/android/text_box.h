@@ -46,7 +46,7 @@ struct TextBox : Widget {
     TextBox()=default;
     explicit TextBox(std::wstring value){SetTextRaw(value);}
     bool Focusable()const override{return true;}
-    int AccessibleType()const override{return UIA_EditControlTypeId;}
+    AccessibleRole DescribeRole() const override{return AccessibleRole::Edit;}
     bool AccessibleWritable()const override{return !readOnly;}
     const wchar_t *AccessibleName()const override{return placeholder.empty()?nullptr:placeholder.c_str();}
     TextFormat *TextFont(const Fonts &f)const{return font.TextFormat(f);}

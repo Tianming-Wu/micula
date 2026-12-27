@@ -11,7 +11,7 @@
 #include "layout.h"
 #include "theme.h"                  // Fonts, and motion for the glide
 
-// Semantic role IDs are provided by platform.h.
+#include "accessibility.h"
 
 #include <algorithm>
 #include <cmath>
@@ -391,6 +391,17 @@ struct Widget {
     // What the page calls this widget, for the times the page knows a name the widget does not. The
     // words beside a switch are page text and are not part of it. Set, and it wins over the virtual.
     std::wstring accessibleName;
+    const std::wstring &GetAccessibleName() const { return accessibleName; }
+    void SetAccessibleName(std::wstring value) { accessibleName = std::move(value); }
+    const std::wstring &GetAutomationId() const { return automationId_; }
+    void SetAutomationId(std::wstring id) { automationId_ = std::move(id); }
+    const std::wstring &GetAccessibleDescription() const {
+        return accessibleDescription_.empty() ? tips : accessibleDescription_;
+    }
+    void SetAccessibleDescription(std::wstring value) { accessibleDescription_ = std::move(value); }
+private:
+    std::wstring accessibleDescription_, automationId_;
+public:
     // A subtree may still be painting its closing animation after it has logically collapsed.
     // Its elements leave the automation tree immediately, without destroying the widgets.
     virtual bool AccessibleVisible() const { return visible; }
@@ -402,7 +413,13 @@ struct Widget {
     }
     // Custom rather than Pane: a widget that has not said what it is has not said it is a container
     // either, and a client guessing from Custom guesses less wrong.
-    virtual int AccessibleType() const { return UIA_CustomControlTypeId; }
+    virtual AccessibleRole DescribeRole() const { return AccessibleRole::Custom; }
+    virtual int AccessibleType() const { return detail::LegacyControlType(DescribeRole()); }
+    AccessibleRole GetAccessibleRole() const {
+        const auto role = DescribeRole();
+        const int type = AccessibleType();
+        return detail::LegacyControlType(role) == type ? role : detail::RoleFromControlType(type);
+    }
     // -1 when this is not a switch; otherwise 0 off, 1 on, 2 indeterminate.
     virtual int AccessibleToggle() const { return -1; }
     // False when there is no value worth reading. True fills `out` with what a screen reader should
@@ -424,7 +441,14 @@ struct Widget {
     // from zero, and neither of those is the place.
     struct Item {
         const wchar_t *name = nullptr;   // what a screen reader reads out
-        int type = UIA_ListItemControlTypeId;
+        int type = detail::LegacyControlType(AccessibleRole::ListItem);
+        AccessibleRole GetAccessibleRole() const {
+            return detail::LegacyControlType(semanticRole) == type ? semanticRole : detail::RoleFromControlType(type);
+        }
+        void SetRole(AccessibleRole role) {
+            semanticRole = role;
+            type = detail::LegacyControlType(role);
+        }
         int index = -1;                  // the page's own number for it, when it has one
         bool selected = false;
         // Where it is drawn **in the space this widget's `rect` is measured in** -- the space a pointer hook
@@ -435,6 +459,7 @@ struct Widget {
         // a widget that got that wrong reports a row somewhere the row is not.
         RectF box = {};
         bool onscreen = false;
+        AccessibleRole semanticRole = AccessibleRole::ListItem;
     };
     // How many things this widget is made of. Zero -- the default -- is a widget that is one thing, and
     // then a client's children of it are its child widgets, which is the tree the page built.

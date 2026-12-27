@@ -57,7 +57,7 @@ struct Button : Widget {
     // this. A second `accessibleName` field here would have shadowed the base one, and a name set
     // through a Widget* (or read through AccessibleLabel) would have gone missing.
     const wchar_t *AccessibleName() const override { return label.empty() ? nullptr : label.c_str(); }
-    int AccessibleType() const override { return UIA_ButtonControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Button; }
     bool AccessibleActionable() const override { return true; }
 
     void Paint(const Painter &p) override {

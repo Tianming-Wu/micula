@@ -4,6 +4,16 @@ import android.widget.EditText
 import android.graphics.RectF
 
 open class MiculaNode internal constructor(internal val view: MiculaView, internal val id: Int) {
+    /** Stable, unlocalized resource entry name for accessibility and UI automation. */
+    var automationId: String = ""
+        set(value) {
+            require(value.isEmpty() || value.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]*")))
+            view.update(id,40,text=value); field=value
+        }
+    var accessibleName: String = ""
+        set(value) { view.update(id,41,text=value); field=value }
+    var accessibleDescription: String = ""
+        set(value) { view.update(id,42,text=value); field=value }
     /** Current visual bounds in Android view pixels, after the next layout frame. */
     val bounds: RectF get() = view.nodeBounds(id)
     var enabled: Boolean = true

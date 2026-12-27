@@ -21,7 +21,7 @@ final class Native {
     static native double[] events(long surface);
     static native float[] bounds(long surface, int node);
     static native double[] semantics(long surface);
-    static native String label(long surface, int node);
-    static native void activate(long surface, int node);
+    static native String attribute(long surface, int node, int key);
+    static native boolean accessAction(long surface, int node, int action, float value);
     static native int hitField(long surface, float x, float y);
 }

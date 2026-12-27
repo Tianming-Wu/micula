@@ -206,6 +206,44 @@ C++ TextBox 当前覆盖多行彩色/粗体 Run、选择/复制、内部滚动�
 
 ## 集成验证
 
+C++ 的 `TextLayout(fonts, format, text, width)` 使用系统 StaticLayout，提供
+`Extent()`、`Hit(point)`、`PaintSelection()` 和 `Paint()`。请在 UI 线程调用。
+命中坐标相对于段落左上角，选区为左闭右开的 UTF-16 区间。Android 的
+`std::wstring` 通常采用 UTF-32，含补充平面字符时不能直接使用其下标。
+此接口目前支持单一格式段落。弹层专项测试同时检查段落测量、命中和选区像素。
+
+### 无障碍和自动化
+
+`MiculaNode` 可以设置稳定标识、名称和说明。标识使用字母或下划线开头，后续可含数字，
+同一界面内应保持唯一。切换语言或更新可见文字时保留标识。
+
+```kotlin
+toggle("同步") { enabled -> saveSyncSetting(enabled) }.apply {
+    automationId = "sync_enabled"
+    accessibleName = "自动同步"
+    accessibleDescription = "联网后自动更新"
+}
+```
+
+系统节点的 `viewIdResourceName` 为 `应用包名:id/sync_enabled`。这是虚拟节点的标识，
+不会生成 `R.id`。使用 `UiAutomation` 时启用 `FLAG_REPORT_VIEW_IDS`，从
+`rootInActiveWindow` 遍历子节点并匹配 `viewIdResourceName`。在 API 36 模拟器上，
+直接调用 `findAccessibilityNodeInfosByViewId` 未返回该虚拟节点。
+
+原生输入框由系统导出。可调滑块支持设置进度和按步长调节，可滚动容器支持前后翻页。
+自绘控件仅导出可见区域。完整 TalkBack 触摸探索和所有虚拟列表项的操作仍待完善。
+
+```powershell
+.\gradlew.bat :demo:assembleDebug :demo:assembleDebugAndroidTest '-Pmicula.testRunner=dev.micula.demo.SemanticsInstrumentation'
+adb install -r demo/build/outputs/apk/debug/demo-debug.apk
+adb install -r demo/build/outputs/apk/androidTest/debug/demo-debug-androidTest.apk
+adb shell am instrument -w dev.micula.demo.test/dev.micula.demo.SemanticsInstrumentation
+```
+
+### 交互回归
+
+重新使用默认 runner 构建测试 APK 后执行以下命令。
+
 测试使用系统 Instrumentation，无 AndroidX/JUnit 运行依赖：
 
 ```powershell

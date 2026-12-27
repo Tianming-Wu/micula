@@ -8,6 +8,11 @@ library can be: a minor version may break.
 
 ### Added
 
+- Android virtual accessibility nodes expose control roles, automation IDs, labels, descriptions,
+  slider ranges and scroll actions. Kotlin nodes accept accessibility metadata.
+- Android `TextLayout` uses StaticLayout for wrapped text, UTF-16 hit testing and selection drawing.
+  Painter exposes translation in surface DIPs and bounded opacity groups.
+
 - Optional Android debug icon-font input through `micula.iconFont`; default APKs,
   release builds and the library AAR do not contain the private font asset.
 - Android C++ application factories, lifecycle hooks and weak cross-thread UI dispatch;

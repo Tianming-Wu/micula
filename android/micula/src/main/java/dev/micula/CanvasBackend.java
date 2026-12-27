@@ -41,6 +41,51 @@ final class CanvasBackend {
         paint.setStrokeWidth(stroke); paint.setStrokeCap(Paint.Cap.BUTT);
         return paint;
     }
+    float[] translation() {
+        Matrix inverse=new Matrix();
+        float[] point={0,0};
+        if (base.invert(inverse)) {
+            canvas.getMatrix().mapPoints(point);
+            inverse.mapPoints(point);
+        }
+        return point;
+    }
+    void boundedOpacity(float l,float t,float r,float b,float alpha) {
+        canvas.saveLayerAlpha(l,t,r,b,Math.round(Math.max(0,Math.min(1,alpha))*255));
+    }
+    static StaticLayout paragraph(String s,float size,int weight,boolean italic,String family,String file,float width) {
+        return layout(s,font(new TextPaint(),size,weight,italic,family,file),width,false);
+    }
+    static float[] extent(StaticLayout layout) {
+        float width=0;
+        for(int i=0;i<layout.getLineCount();++i) width=Math.max(width,layout.getLineMax(i));
+        return new float[]{width,layout.getHeight()};
+    }
+    static int[] hit(StaticLayout layout,float x,float y) {
+        int line=layout.getLineForVertical((int)y);
+        int caret=layout.getOffsetForHorizontal(line,x);
+        boolean inside=y>=0 && y<layout.getHeight() && x>=layout.getLineLeft(line) && x<layout.getLineRight(line);
+        int at=caret;
+        if (caret>layout.getLineStart(line)) {
+            int before=android.text.TextUtils.getOffsetBefore(layout.getText(),caret);
+            float edge=layout.getPrimaryHorizontal(caret);
+            if ((x<edge)!=layout.isRtlCharAt(before)) at=before;
+        }
+        return new int[]{caret,at,inside?1:0};
+    }
+    void drawParagraph(StaticLayout layout,float x,float y,int color) {
+        int state=canvas.save();
+        try { canvas.translate(x,y); layout.getPaint().setColor(color); layout.draw(canvas); }
+        finally { canvas.restoreToCount(state); }
+    }
+    void selection(StaticLayout layout,float x,float y,int first,int last,int color) {
+        int length=layout.getText().length();
+        if (first>=length) return;
+        Path path=new Path();
+        layout.getSelectionPath(first,Math.min(last,length),path);
+        path.offset(x,y);
+        canvas.drawPath(path,ink(color,0));
+    }
     int save() { return canvas.save(); }
     void restore(int state) { canvas.restoreToCount(state); }
     void origin(float x, float y) { canvas.setMatrix(base); canvas.translate(x, y); }

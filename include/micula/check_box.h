@@ -60,7 +60,7 @@ struct CheckBox : Widget {
     // rather than the animated fill, so a client is told what was decided and not what is still
     // crossing -- see the UIA section of window.h.
     const wchar_t *AccessibleName() const override { return label.c_str(); }
-    int AccessibleType() const override { return UIA_CheckBoxControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::CheckBox; }
     int AccessibleToggle() const override { return checked ? 1 : 0; }
     // Whether a client may press it, which is the one question the Toggle pattern asks before it
     // acts: a read-only box is refused rather than told yes, called, and left where it was.

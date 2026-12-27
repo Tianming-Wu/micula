@@ -67,10 +67,18 @@ inline jint Color(const ColorF &c) {
     return static_cast<jint>((byte(c.a) << 24) | (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b));
 }
 struct Methods {
+    jmethodID paragraph, extent, hit, drawParagraph, selection, translation, boundedOpacity;
     jmethodID save, restore, origin, rotate, scale, clip, pop, opacity;
     jmethodID fill, round, ellipse, line, arc, panel, text, measure, nativeView,nativeText;
     bool Init(JNIEnv *e, jclass cls) {
         canvasClass = static_cast<jclass>(e->NewGlobalRef(cls));
+        paragraph = e->GetStaticMethodID(cls,"paragraph","(Ljava/lang/String;FIZLjava/lang/String;Ljava/lang/String;F)Landroid/text/StaticLayout;");
+        extent = e->GetStaticMethodID(cls,"extent","(Landroid/text/StaticLayout;)[F");
+        hit = e->GetStaticMethodID(cls,"hit","(Landroid/text/StaticLayout;FF)[I");
+        drawParagraph = e->GetMethodID(cls,"drawParagraph","(Landroid/text/StaticLayout;FFI)V");
+        selection = e->GetMethodID(cls,"selection","(Landroid/text/StaticLayout;FFIII)V");
+        translation = e->GetMethodID(cls,"translation","()[F");
+        boundedOpacity = e->GetMethodID(cls,"boundedOpacity","(FFFFF)V");
         save = e->GetMethodID(cls, "save", "()I");
         restore = e->GetMethodID(cls, "restore", "(I)V");
         origin = e->GetMethodID(cls, "origin", "(FF)V");

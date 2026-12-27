@@ -70,7 +70,7 @@ struct Slider : Widget {
     // A slider to a screen reader: a slider, and what it is set to. The percentage is formed here
     // rather than by the client, because this is the only side that knows what the number means --
     // the same 0.4 is 40% on one control and a fourth of a scale on the next.
-    int AccessibleType() const override { return UIA_SliderControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Slider; }
     bool AccessibleValue(std::wstring &out) const override {
         if (hi <= lo) return false;
         out = std::to_wstring((int)(Frac() * 100.0f + 0.5f)) + L"%";

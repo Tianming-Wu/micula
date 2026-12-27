@@ -119,12 +119,12 @@ struct Segmented : Widget {
     // **A segmented control is a set of cells, and a client reads them one at a time** -- "Entrance, 3
     // of 3, selected" -- which is exactly what WinUI's own RadioButtons report. The control's own name
     // is the page's to give it, and the words beside it are page text: what `Card::Set` puts on it.
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
     int AccessibleItems() const override { return (int)options.size(); }
     bool AccessibleItem(int i, Item &out) const override {
         if (i < 0 || i >= (int)options.size()) return false;
         out.name = options[i].c_str();
-        out.type = UIA_RadioButtonControlTypeId;
+        out.SetRole(AccessibleRole::RadioButton);
         out.index = i;
         out.selected = (i == selected);
         const float x = rect.left + CellW() * (float)i;

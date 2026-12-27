@@ -41,7 +41,9 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     private var dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private var followsSystemTheme = true
     private var accessibilityFocus = View.NO_ID
-    private var semanticCache = emptyList<DoubleArray>()
+    private var semanticCache = DoubleArray(0)
+    private val offsets get() = semanticCache.indices step 15
+    private fun offsetOf(id: Int) = offsets.firstOrNull { semanticCache[it].toInt()==id }
     /** UI-thread draw completion observer: start time and CPU draw duration in
      * nanoseconds. Counts actual Micula draws, not display refreshes/GPU presents.
      * Observing frames does not request additional frames.
@@ -60,15 +62,15 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     fun setContent(build: MiculaScope.() -> Unit) {
         checkOpen(); removeCallbacks(frame); velocity?.recycle(); velocity = null; pointer = -1
         dismissKeyboard()
-        listeners.clear(); fields.clear(); semanticCache=emptyList(); accessibilityFocus=View.NO_ID
+        listeners.clear(); fields.clear(); semanticCache=DoubleArray(0); accessibilityFocus=View.NO_ID
         removeAllViews(); Native.clear(surface)
         MiculaScope(this, 1).build(); lastFrame = 0; invalidate()
-        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        notifySemanticChange()
     }
     /** Mount a C++ Application registered by the app's native sources. */
     fun setApplication(name: String, resourceDirectory: File = context.filesDir) {
         checkOpen();dismissKeyboard();removeCallbacks(frame)
-        listeners.clear();fields.clear();removeAllViews();semanticCache=emptyList()
+        listeners.clear();fields.clear();removeAllViews();semanticCache=DoubleArray(0);accessibilityFocus=View.NO_ID
         val locale=resources.configuration.locales[0].toLanguageTag()
         Native.mount(surface,name,arrayOf(context.filesDir.absolutePath,context.cacheDir.absolutePath,
             resourceDirectory.absolutePath,locale))
@@ -111,6 +113,7 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
     internal fun update(id: Int, property: Int, text: String = "", value: Float = 0f) {
         checkOpen(); require(value.isFinite()); Native.update(surface, id, property, text, value); invalidate()
+        if(property==2 || property in 40..42) notifySemanticChange()
     }
     internal fun listen(id: Int, callback: (Int, Float) -> Unit) { listeners[id] = callback }
     /** End editing and ask the active IME to hide, including hardware-keyboard candidate UI. */
@@ -234,7 +237,10 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         fieldBoxes.clear()
         placeFields(afterDraw=true)
         val flat = Native.semantics(surface)
-        semanticCache = flat.asList().chunked(10).map { it.toDoubleArray() }
+        val previous = semanticCache
+        semanticCache = flat
+        if(accessibilityFocus!=View.NO_ID && offsetOf(accessibilityFocus)==null) clearVirtualFocus()
+        if(!previous.contentEquals(flat)) notifySemanticChange()
         deliverEvents(); removeCallbacks(frame)
         if (surface != 0L && delay >= 0 && isShown) {
             // Animation follows vsync. Waiting another 16ms after the CPU draw
@@ -358,42 +364,120 @@ class MiculaView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         removeCallbacks(frame); velocity?.recycle(); velocity = null
         Native.destroy(surface); surface = 0
         onFrameRendered=null
-        listeners.clear(); fields.clear(); semanticCache = emptyList(); removeAllViews()
+        listeners.clear(); fields.clear(); semanticCache = DoubleArray(0); removeAllViews()
+    }
+    private fun notifySemanticChange() {
+        if(!isAttachedToWindow || !context.getSystemService(android.view.accessibility.AccessibilityManager::class.java).isEnabled) return
+        val event=AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        event.contentChangeTypes=AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE
+        sendAccessibilityEventUnchecked(event)
+    }
+    private fun virtualEvent(id: Int, type: Int) {
+        val event=AccessibilityEvent.obtain(type)
+        event.setSource(this,id)
+        event.packageName=context.packageName
+        parent?.requestSendAccessibilityEvent(this,event)
+    }
+    private fun clearVirtualFocus() {
+        val old=accessibilityFocus
+        accessibilityFocus=View.NO_ID
+        if(old!=View.NO_ID) virtualEvent(old,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
+    }
+    private fun AccessibilityNodeInfo.addVirtualChildren(id: Int) {
+        for(i in offsets) if(semanticCache[i+1].toInt()==id)
+            addChild(this@MiculaView,semanticCache[i].toInt())
     }
     private val provider = object : AccessibilityNodeProvider() {
+        override fun findFocus(focus: Int): AccessibilityNodeInfo? =
+            if(focus==AccessibilityNodeInfo.FOCUS_ACCESSIBILITY && accessibilityFocus!=View.NO_ID)
+                createAccessibilityNodeInfo(accessibilityFocus) else null
+
         override fun createAccessibilityNodeInfo(id: Int): AccessibilityNodeInfo? {
-            if (surface == 0L) return null
-            if (id == View.NO_ID) return AccessibilityNodeInfo.obtain(this@MiculaView).also {
+            if(surface==0L) return null
+            if(id==View.NO_ID) return AccessibilityNodeInfo.obtain(this@MiculaView).also {
                 this@MiculaView.onInitializeAccessibilityNodeInfo(it)
-                fields.values.filter {it.visibility==VISIBLE}.forEach { edit -> it.addChild(edit) }
-                semanticCache.forEach { node -> it.addChild(this@MiculaView,node[0].toInt()) }
+                fields.values.filter { edit -> edit.visibility==VISIBLE }.forEach { edit -> it.addChild(edit) }
+                it.addVirtualChildren(id)
             }
-            val node = semanticCache.find { it[0].toInt() == id } ?: return null
+            val i=offsetOf(id) ?: return null
+            val a=semanticCache
+            val role=Native.attribute(surface,id,0) ?: return null
             return AccessibilityNodeInfo.obtain().apply {
-                setSource(this@MiculaView,id); setParent(this@MiculaView); packageName = context.packageName
-                className = when(node[1].toInt()) { 50000 -> "android.widget.Button"; 50002 -> "android.widget.CheckBox"; 50007 -> "android.widget.RadioButton"; 50015 -> "android.widget.SeekBar"; else -> "android.view.View" }
-                text = Native.label(surface,id); isEnabled = node[6] != 0.0; isVisibleToUser = true; isFocusable = true
-                isCheckable = node[8] >= 0; isChecked = node[8] > 0; isAccessibilityFocused = accessibilityFocus == id
-                isSelected = node[1].toInt()==50007 && node[9]>0
-                val d = resources.displayMetrics.density
-                val box = Rect((node[2]*d).toInt()+paddingLeft,(node[3]*d).toInt()+paddingTop,(node[4]*d).toInt()+paddingLeft,(node[5]*d).toInt()+paddingTop)
-                setBoundsInParent(box); val location = IntArray(2); getLocationOnScreen(location); box.offset(location[0],location[1]); setBoundsInScreen(box)
-                if (node[7] != 0.0 || isCheckable) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
-                addAction(if(isAccessibilityFocused) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
+                setSource(this@MiculaView,id)
+                val parentId=a[i+1].toInt()
+                if(parentId==View.NO_ID) setParent(this@MiculaView) else setParent(this@MiculaView,parentId)
+                addVirtualChildren(id)
+                packageName=context.packageName
+                className=role
+                text=Native.attribute(surface,id,1)
+                Native.attribute(surface,id,2)?.let { viewIdResourceName=context.packageName+":id/"+it }
+                val description=Native.attribute(surface,id,3)
+                if(text.isNullOrEmpty()) contentDescription=description else hintText=description
+                isEnabled=a[i+6]!=0.0
+                isVisibleToUser=true
+                isClickable=a[i+7]!=0.0
+                isCheckable=a[i+8]>=0
+                isChecked=a[i+8]==1.0
+                isSelected=a[i+9]!=0.0
+                isAccessibilityFocused=accessibilityFocus==id
+                val d=resources.displayMetrics.density
+                val box=Rect((a[i+2]*d).toInt()+paddingLeft,(a[i+3]*d).toInt()+paddingTop,
+                    (a[i+4]*d).toInt()+paddingLeft,(a[i+5]*d).toInt()+paddingTop)
+                val local=Rect(box)
+                offsetOf(parentId)?.let { local.offset(-(a[it+2]*d).toInt()-paddingLeft,-(a[it+3]*d).toInt()-paddingTop) }
+                setBoundsInParent(local)
+                val location=IntArray(2)
+                getLocationOnScreen(location)
+                box.offset(location[0],location[1])
+                setBoundsInScreen(box)
+                val range=a[i+11]>a[i+10]
+                val writable=a[i+13]!=0.0
+                if(range) rangeInfo=AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT,
+                    a[i+10].toFloat(),a[i+11].toFloat(),a[i+12].toFloat())
+                isScrollable=a[i+14]>=0
+                isFocusable=isClickable || isScrollable || (range && writable)
+                if(isEnabled) {
+                    if(isClickable) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                    if(range && writable) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
+                    if(writable && (isScrollable || range)) {
+                        val pos=if(isScrollable) a[i+14] else (a[i+12]-a[i+10])/(a[i+11]-a[i+10])
+                        if(pos<1) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                        if(pos>0) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+                    }
+                }
+                addAction(if(isAccessibilityFocused) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+                    else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
             }
         }
         override fun performAction(id: Int, action: Int, args: Bundle?): Boolean {
-            if (surface == 0L || semanticCache.none { it[0].toInt() == id }) return false
+            if(surface==0L || offsetOf(id)==null) return false
             when(action) {
-                AccessibilityNodeInfo.ACTION_CLICK -> { Native.activate(surface,id); deliverEvents(); invalidate() }
-                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> accessibilityFocus = id
-                AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> accessibilityFocus = View.NO_ID
+                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> {
+                    if(accessibilityFocus==id) return false
+                    clearVirtualFocus()
+                    accessibilityFocus=id
+                    virtualEvent(id,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
+                    return true
+                }
+                AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> {
+                    if(accessibilityFocus!=id) return false
+                    clearVirtualFocus()
+                    return true
+                }
+            }
+            val command=when(action) {
+                AccessibilityNodeInfo.ACTION_CLICK -> 0
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id -> 1
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> 2
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> 3
                 else -> return false
             }
-            val event = AccessibilityEvent.obtain(if(action == AccessibilityNodeInfo.ACTION_CLICK) AccessibilityEvent.TYPE_VIEW_CLICKED else
-                if(action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED else AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED)
-            event.setSource(this@MiculaView,id); event.packageName = context.packageName
-            parent?.requestSendAccessibilityEvent(this@MiculaView,event); return true
+            val value=if(command==1) args?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,Float.NaN) ?: return false else 0f
+            if(!Native.accessAction(surface,id,command,value)) return false
+            virtualEvent(id,if(command==0) AccessibilityEvent.TYPE_VIEW_CLICKED else AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            deliverEvents()
+            invalidate()
+            return true
         }
     }
     override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = provider

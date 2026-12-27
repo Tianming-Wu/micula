@@ -269,7 +269,7 @@ struct Dialog : Layer {
 
     // A question is a group of things: what it asks, and how to answer it.
     const wchar_t *AccessibleName() const override { return title.empty() ? nullptr : title.c_str(); }
-    int AccessibleType() const override { return UIA_GroupControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Group; }
 
 private:
     bool tookFocus = false;

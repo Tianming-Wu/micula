@@ -11,6 +11,17 @@ struct Painter {
     void NativeView(int id) const { android::Env()->CallVoidMethod(canvas,android::methods.nativeView,id); }
     int Save() const { return android::Env()->CallIntMethod(canvas, android::methods.save); }
     void Restore(int state) const { android::Env()->CallVoidMethod(canvas, android::methods.restore, state); }
+    PointF Translation() const {
+        auto *e=android::Env();
+        auto a=static_cast<jfloatArray>(e->CallObjectMethod(canvas,android::methods.translation));
+        if (!a) return {};
+        jfloat v[2]; e->GetFloatArrayRegion(a,0,2,v); e->DeleteLocalRef(a);
+        return Point(v[0],v[1]);
+    }
+    void PushOpacity(const RectF &r,float alpha) const {
+        android::Env()->CallVoidMethod(canvas,android::methods.boundedOpacity,r.left,r.top,r.right,r.bottom,alpha);
+    }
+    void PopOpacity() const { android::Env()->CallVoidMethod(canvas,android::methods.pop); }
     void Origin(float x, float y) const { android::Env()->CallVoidMethod(canvas, android::methods.origin, x, y); }
     void Rotate(float degrees, float x, float y) const { android::Env()->CallVoidMethod(canvas, android::methods.rotate, degrees, x, y); }
     void Scale(float x, float y, float cx, float cy) const { android::Env()->CallVoidMethod(canvas, android::methods.scale, x, y, cx, cy); }

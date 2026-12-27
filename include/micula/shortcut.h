@@ -214,8 +214,8 @@ struct ShortcutButton : Button {
     const std::wstring &Warning() const { return warning; }
     bool Focusable() const override { return bool(onClick); }
     bool AccessibleActionable() const override { return bool(onClick); }
-    int AccessibleType() const override {
-        return onClick ? UIA_ButtonControlTypeId : UIA_TextControlTypeId;
+    AccessibleRole DescribeRole() const override {
+        return onClick ? AccessibleRole::Button : AccessibleRole::Text;
     }
     const wchar_t *AccessibleName() const override {
         spoken = onClick ? label + L": " : L"";

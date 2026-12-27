@@ -87,7 +87,7 @@ struct ProgressRing : Widget {
     // A progress ring to a screen reader is a progress bar: the same fact, the same control type.
     // The percentage too, unless it is the indeterminate one, which has no number to report and 0%
     // is a value that was never there.
-    int AccessibleType() const override { return UIA_ProgressBarControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::ProgressBar; }
     bool AccessibleValue(std::wstring &out) const override {
         if (indeterminate) return false;
         out = std::to_wstring((int)(std::clamp(value, 0.0f, 1.0f) * 100.0f + 0.5f)) + L"%";

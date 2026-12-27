@@ -100,7 +100,7 @@ struct MenuPanel : Widget {
     void OnRelease() override;
     // The rows are what this widget *is*, rather than widgets it has: see `Widget::Item`, which is the
     // same answer a list of countries gives. One element per row, and no widget per row.
-    int AccessibleType() const override { return UIA_MenuControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Menu; }
     int AccessibleItems() const override;
     bool AccessibleItem(int i, Item &out) const override;
 };
@@ -1276,7 +1276,7 @@ inline bool MenuPanel::AccessibleItem(int i, Item &out) const {
     if (!menu || i < 0 || i >= (int)menu->rows.size()) return false;
     const Menu::Row &r = menu->rows[i];
     out.name = r.text.c_str();
-    out.type = r.kind == Menu::Row::Kind::Separator ? UIA_SeparatorControlTypeId : UIA_MenuItemControlTypeId;
+    out.SetRole(r.kind == Menu::Row::Kind::Separator ? AccessibleRole::Separator : AccessibleRole::MenuItem);
     out.index = i;
     out.selected = r.checked;
     // The row's box in the space the panel's own `rect` is in, which is the space a widget's items are

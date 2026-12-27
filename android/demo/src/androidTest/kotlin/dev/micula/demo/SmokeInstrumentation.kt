@@ -103,7 +103,9 @@ class SmokeInstrumentation : Instrumentation() {
             var navigations=0
             runOnMainSync {
                 view!!.setContent {
-                    navigation=navigationView(paneOpen=false,onSelect={navigations++}) {
+                    // The retention check below needs a visible editor even on a 320dp screen.
+                    val paneWidth=(view!!.width / view!!.resources.displayMetrics.density * .4f).coerceIn(48f,320f)
+                    navigation=navigationView(paneOpen=false,openPaneWidth=paneWidth,onSelect={navigations++}) {
                         page("First",NavigationIcon.Settings) {card {retainedField=textField("Retained")}}
                         page("Second",NavigationIcon.Calendar) {card {label("Second page")}}
                         page("About",NavigationIcon.Info,footer=true) {label("Footer")}

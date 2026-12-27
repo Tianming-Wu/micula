@@ -11,7 +11,7 @@ struct Field : Widget {
     explicit Field(int id):id(id) {}
     micula::Want Measure(const Room &r) const override { return {Axis::Fill(),Axis::Fixed(r.spec->controlH)}; }
     void Paint(const Painter &p) override { android::PaintTextFieldFrame(p,*this);p.NativeView(id); }
-    int AccessibleType() const override { return UIA_EditControlTypeId; }
+    AccessibleRole DescribeRole() const override { return AccessibleRole::Edit; }
 };
 struct Host : Surface {
     std::unique_ptr<android::Application> application;
@@ -243,6 +243,9 @@ extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_update(JNIEnv *e,jclass
         for(auto &fmt:h->fonts.formats) if(fmt.family==L"micula-icons")fmt.file=file;
         break;
     }
+    case 40:w->SetAutomationId(android::String(e,text));return;
+    case 41:w->SetAccessibleName(android::String(e,text));return;
+    case 42:w->SetAccessibleDescription(android::String(e,text));return;
     case 30:if(auto *nav=dynamic_cast<NavigationView *>(w))nav->pane->style=static_cast<PaneStyle>(int(value));break;
     case 31:if(auto *nav=dynamic_cast<NavigationView *>(w)) {
         // Property setters do not echo user callbacks.
@@ -349,59 +352,128 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_dev_micula_Native_bounds(JNIEnv *e
         clip.left+o.x,clip.top+o.y,clip.right+o.x,clip.bottom+o.y,seen?1.0f:0.0f};
     auto out=e->NewFloatArray(9);if(out)e->SetFloatArrayRegion(out,0,9,values);return out;
 }
+namespace {
+bool Exposed(const Widget *w) {
+    for(auto *p=w;p;p=p->parent)if(!p->AccessibleVisible()||p->opacity<=0)return false;
+    return w && w->AccessibleControlElement();
+}
+bool Enabled(const Widget *w) {
+    for(auto *p=w;p;p=p->parent)if(!p->enabled)return false;
+    return true;
+}
+const char *AndroidClass(AccessibleRole role) {
+    switch(role) {
+    case AccessibleRole::Button:return "android.widget.Button";
+    case AccessibleRole::CheckBox:return "android.widget.CheckBox";
+    case AccessibleRole::Switch:return "android.widget.Switch";
+    case AccessibleRole::RadioButton:return "android.widget.RadioButton";
+    case AccessibleRole::Slider:return "android.widget.SeekBar";
+    case AccessibleRole::ProgressBar:return "android.widget.ProgressBar";
+    case AccessibleRole::ComboBox:return "android.widget.Spinner";
+    case AccessibleRole::ScrollView:return "android.widget.ScrollView";
+    case AccessibleRole::List:return "android.widget.ListView";
+    case AccessibleRole::Text:return "android.widget.TextView";
+    case AccessibleRole::Image:return "android.widget.ImageView";
+    case AccessibleRole::Group:return "android.view.ViewGroup";
+    default:return "android.view.View";
+    }
+}
+}
+// Each row contains id, parent, bounds, enabled, clickable, toggle, selected,
+// range min/max/value, writable, scroll position (-1 if not scrollable).
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_dev_micula_Native_semantics(JNIEnv *e,jclass,jlong token) {
-    auto *h=Get(e,token);if(!h)return nullptr;std::vector<double> values;
-    // SideNav rows are semantic items, not child Widgets. Export them explicitly.
+    auto *h=Get(e,token);if(!h)return nullptr;
+    std::vector<double> values;
+    std::unordered_map<const Widget *,int> exposed;
+    std::vector<const Widget *> parents;
+    auto append=[&](int id,Widget *w,RectF box,bool click,int toggle,bool selected,bool item) {
+        const auto clip=w->VisibleArea();const auto origin=h->OriginOf(w);
+        box={std::max(box.left,clip.left),std::max(box.top,clip.top),std::min(box.right,clip.right),std::min(box.bottom,clip.bottom)};
+        if(box.right<=box.left||box.bottom<=box.top)return;
+        float v=0,lo=0,hi=0,step=0,at=0,view=0;bool can=false;
+        if(!item) {
+            w->AccessibleRange(v,lo,hi,step);
+            w->AccessibleScroll(at,view,can);
+            exposed[w]=id;
+        }
+        parents.push_back(item?w:w->parent);
+        values.insert(values.end(),{double(id),-1.0,box.left+origin.x,box.top+origin.y,box.right+origin.x,box.bottom+origin.y,
+            double(Enabled(w)),double(click),double(toggle),double(selected),lo,hi,v,double(!item&&w->AccessibleWritable()),can?at:-1.0});
+    };
     for(auto &[id,action]:h->navActions) {
         auto *pane=action.nav->pane;
-        if(!SeenInTree(pane))continue;
-        RectF box;bool selected=false;
-        if(action.index<0) {if(!pane->ShowsToggle())continue;box=pane->ToggleBox();}
-        else {
+        if(!Exposed(pane))continue;
+        if(action.index<0) {
+            if(pane->ShowsToggle())append(id,pane,pane->ToggleBox(),true,-1,false,true);
+        } else {
             Widget::Item item;
-            if(!pane->AccessibleItem(action.index,item)||!item.onscreen)continue;
-            box=item.box;selected=item.selected;
+            if(pane->AccessibleItem(action.index,item)&&item.onscreen)
+                append(id,pane,item.box,true,-1,item.selected,true);
         }
-        const auto clip=pane->VisibleArea();const auto origin=h->OriginOf(pane);
-        box={std::max(box.left,clip.left),std::max(box.top,clip.top),std::min(box.right,clip.right),std::min(box.bottom,clip.bottom)};
-        if(box.right<=box.left||box.bottom<=box.top)continue;
-        values.insert(values.end(),{double(id),double(action.index<0?UIA_ButtonControlTypeId:UIA_ListItemControlTypeId),
-            box.left+origin.x,box.top+origin.y,box.right+origin.x,box.bottom+origin.y,
-            action.nav->enabled&&pane->enabled?1.0:0.0,1.0,-1.0,selected?1.0:0.0});
     }
     std::vector<int> ids;
-    for(auto &[id,w]:h->nodes) ids.push_back(id);
+    for(auto &[id,w]:h->nodes)if(!h->application||id!=1)ids.push_back(id);
     std::sort(ids.begin(),ids.end());
-    for(auto id:ids) { auto *w=h->nodes.at(id);
-        if(!SeenInTree(w)||dynamic_cast<Field *>(w)||dynamic_cast<TextBox *>(w)||!w->AccessibleControlElement())continue;
-        if(!w->AccessibleLabel()&&!w->Focusable())continue;
-        auto r=w->placed?w->drawn:w->rect;auto o=h->OriginOf(w);auto clip=w->VisibleArea();
-        r={std::max(r.left,clip.left),std::max(r.top,clip.top),std::min(r.right,clip.right),std::min(r.bottom,clip.bottom)};
-        if(r.right<=r.left||r.bottom<=r.top)continue;
-        double value=0;float v=0,min=0,max=0,step=0;
-        if(w->AccessibleRange(v,min,max,step))value=v;
-        values.insert(values.end(),{double(id),double(w->AccessibleType()),r.left+o.x,r.top+o.y,r.right+o.x,r.bottom+o.y,
-            w->enabled?1.0:0.0,w->AccessibleActionable()?1.0:0.0,double(w->AccessibleToggle()),value});
+    for(auto id:ids) {
+        auto *w=h->nodes.at(id);
+        if(!Exposed(w)||dynamic_cast<Field *>(w)||dynamic_cast<TextBox *>(w))continue;
+        if(!w->AccessibleLabel()&&!w->Focusable()&&w->GetAutomationId().empty()&&w->GetAccessibleDescription().empty()) {
+            float at,view;bool can;
+            if(!w->AccessibleScroll(at,view,can)||!can)continue;
+        }
+        int toggle=w->AccessibleToggle();
+        append(id,w,w->placed?w->drawn:w->rect,w->AccessibleActionable()||toggle>=0,toggle,false,false);
+    }
+    for(size_t i=0;i<parents.size();++i)for(auto *p=parents[i];p;p=p->parent) {
+        auto found=exposed.find(p);
+        if(found!=exposed.end()){values[i*15+1]=found->second;break;}
     }
     auto out=e->NewDoubleArray(static_cast<jsize>(values.size()));if(out)e->SetDoubleArrayRegion(out,0,static_cast<jsize>(values.size()),values.data());return out;
 }
-extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_Native_label(JNIEnv *e,jclass,jlong token,jint id) {
+extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_Native_attribute(JNIEnv *e,jclass,jlong token,jint id,jint key) {
     auto *h=Get(e,token);if(!h)return nullptr;
-    if(auto it=h->navActions.find(id);it!=h->navActions.end())return android::String(e,it->second.label);
-    auto *w=Node(e,h,id);if(!w)return nullptr;
-    return android::String(e,w->AccessibleLabel()?w->AccessibleLabel():L"");
-}
-extern "C" JNIEXPORT void JNICALL Java_dev_micula_Native_activate(JNIEnv *e,jclass,jlong token,jint id) {
-    auto *h=Get(e,token);if(!h)return;
     if(auto it=h->navActions.find(id);it!=h->navActions.end()) {
-        auto *nav=it->second.nav;auto *pane=nav->pane;
-        if(!nav->enabled||!pane->enabled||!SeenInTree(pane))return;
-        ++h->dispatchDepth;h->SetFocusTo(pane);
-        if(it->second.index<0)pane->Toggle();else pane->AccessibleSelect(it->second.index);
-        --h->dispatchDepth;h->retired.clear();h->Invalidate();return;
+        if(key==0)return e->NewStringUTF(AndroidClass(it->second.index<0?AccessibleRole::Button:AccessibleRole::ListItem));
+        return key==1?android::String(e,it->second.label):nullptr;
     }
-    auto *w=Node(e,h,id);if(!w||!w->enabled)return;
-    ++h->dispatchDepth;h->SetFocusTo(w);w->OnActivate();--h->dispatchDepth;h->retired.clear();h->Invalidate();
+    auto *w=h->Node(id);if(!Exposed(w))return nullptr;
+    if(key==0)return e->NewStringUTF(AndroidClass(w->GetAccessibleRole()));
+    if(key==1){auto *label=w->AccessibleLabel();return label?android::String(e,label):nullptr;}
+    const auto &s=key==2?w->GetAutomationId():w->GetAccessibleDescription();
+    return s.empty()?nullptr:android::String(e,s);
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_micula_Native_accessAction(JNIEnv *e,jclass,jlong token,jint id,jint action,jfloat value) {
+    auto *h=Get(e,token);if(!h||!std::isfinite(value))return false;
+    auto it=h->navActions.find(id);
+    auto *w=it==h->navActions.end()?h->Node(id):it->second.nav->pane;
+    if(!Exposed(w)||!Enabled(w))return false;
+    ++h->dispatchDepth;
+    bool ok=false;
+    if(it!=h->navActions.end()) {
+        if(action==0) {
+            auto *pane=it->second.nav->pane;
+            h->SetFocusTo(pane);
+            if(it->second.index<0){pane->Toggle();ok=true;}
+            else ok=pane->AccessibleSelect(it->second.index);
+        }
+    } else if(action==0&&(w->AccessibleActionable()||w->AccessibleToggle()>=0)) {
+        h->SetFocusTo(w);w->OnActivate();ok=true;
+    } else if(w->AccessibleWritable()) {
+        float v,lo,hi,step,at,view;bool can;
+        if(w->AccessibleRange(v,lo,hi,step)&&hi>lo) {
+            if(action==1)ok=w->AccessibleSetRange(value);
+            else if(action==2||action==3) {
+                auto amount=step>0?step:(hi-lo)/20;
+                auto next=std::clamp(v+(action==2?amount:-amount),lo,hi);
+                ok=next!=v&&w->AccessibleSetRange(next);
+            }
+        } else if((action==2||action==3)&&w->AccessibleScroll(at,view,can)&&can) {
+            auto page=view/std::max(0.001f,1-view);
+            auto next=std::clamp(at+(action==2?page:-page),0.f,1.f);
+            ok=next!=at&&w->AccessibleSetScroll(next);
+        }
+    }
+    --h->dispatchDepth;h->retired.clear();h->Invalidate();return ok;
 }
 extern "C" JNIEXPORT jint JNICALL Java_dev_micula_Native_hitField(JNIEnv *e,jclass,jlong token,jfloat x,jfloat y) {
     auto *h=Get(e,token);if(!h)return 0;

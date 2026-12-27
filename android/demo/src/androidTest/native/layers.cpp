@@ -5,6 +5,25 @@
 namespace {
 std::string result="WAIT: application not mounted";
 micula::Surface *probeHost=nullptr;
+bool painted=false;
+struct ParagraphProbe : micula::Widget {
+    micula::Want Measure(const micula::Room &) const override {
+        return {micula::Axis::Fill(), micula::Axis::Fixed(48)};
+    }
+    void Paint(const micula::Painter &p) override {
+        using namespace micula;
+        const auto state=p.Save();
+        p.Origin(12,16);
+        auto offset=p.Translation();
+        TextLayout layout(*p.font,p.font->body,L"Selection \U0001f600",240);
+        p.PushOpacity(Rect(0,0,240,40),.75f);
+        layout.PaintSelection(p,Point(0,0),0,9,Rgb(0x00ff00));
+        layout.Paint(p,Point(0,0),Rgb(0));
+        p.PopOpacity();
+        p.Restore(state);
+        painted=std::abs(offset.x-12)<.01f && std::abs(offset.y-16)<.01f;
+    }
+};
 struct FocusProbe : micula::Widget {
     int blurs=0;
     bool Focusable()const override{return true;}
@@ -31,8 +50,15 @@ struct LayerProbe : micula::android::Application {
     void Build(micula::Surface &surface,const micula::android::Environment &)override{
         using namespace micula;
         result="WAIT: initial layout";probeHost=host=&surface;Animations(true);
+        TextLayout wide(surface.fonts,surface.fonts.body,L"A\U0001f600B",400);
+        TextLayout lines(surface.fonts,surface.fonts.body,L"A\nB",400);
+        if(!wide || lines.Extent().height<=wide.Extent().height || wide.Hit(Point(500,2)).caret!=4 ||
+           wide.Hit(Point(500,2)).inside || !wide.Hit(Point(1,5)).inside){
+            result="FAIL: Android paragraph geometry";phase=9;return;
+        }
         auto *root=host->EnsureContent();root->SetLayout(new StackLayout());
-        root->Add(new Label(L"Layer transition regression"));
+        painted=false;
+        root->Add(new ParagraphProbe());
         choice=root->Add(new DropDown({L"Home",L"Settings",L"Folder"},0,[](int){}));
         choice->optionIcons={Icon(glyph::kHome),Icon(glyph::kSettings),Icon(glyph::kFolder)};
     }
@@ -62,8 +88,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_micula_LayerProbeChecks_status(JNI
     // Cleanup runs after Application::Tick. Observe it without forcing extra UI
     // frames: an idle tree should be allowed to stop on the final fade frame.
     if(result=="WAIT: removal"&&probeHost&&!probeHost->TopLayer())
-        result=CheckBlankFocus()
-            ?"PASS: natural reveal frames, backdrop gate, close removal, dropdown icons, opt-in blank focus"
+        result=!painted?"FAIL: paragraph drawing or translation":CheckBlankFocus()
+            ?"PASS: paragraph geometry and paint, translation, opacity, reveal frames, backdrop gate, removal and focus"
             :"FAIL: opt-in blank focus";
     return env->NewStringUTF(result.c_str());
 }
