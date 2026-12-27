@@ -94,7 +94,9 @@ inline std::optional<ChartMarker> Chart::Hit(const Ranges &r, PointF point, bool
             auto v = s.Plotted(i);
             if (selected && v.x != x) return;
             if (v.x < map.x.min || v.x > map.x.max || v.y < map.y.min || v.y > map.y.max) return;
-            const auto pt = map.ToPoint(v);
+            const auto pt = Project(map, s, v);
+            if (!selected && animation.appear == ChartAppear::Reveal && CanAnimate() &&
+                pt.x > box.left + Width(box) * entrance_.value) return;
             const double d = std::hypot(pt.x - point.x, pt.y - point.y);
             if (best && d >= distance) return;
             distance = d;
@@ -166,8 +168,9 @@ inline void Chart::DrawOverlay(const Painter &p, const Ranges &r) const {
         p.Line(pt.x, box.top, pt.x, box.bottom, p.pal->controlStrong, 1, StrokePattern::Dash);
         p.Line(box.left, pt.y, box.right, pt.y, p.pal->controlStrong, 1, StrokePattern::Dash);
     }
-    p.FillEllipse(pt.x, pt.y, 5, 5, hit->series.color.value_or(p.pal->accent));
-    p.StrokeEllipse(pt.x, pt.y, 5, 5, p.pal->windowBg, 1.5f);
+    const float radius = animation.highlight && CanAnimate() ? 2 + 3*hoverT : 5;
+    p.FillEllipse(pt.x, pt.y, radius, radius, hit->series.color.value_or(p.pal->accent));
+    p.StrokeEllipse(pt.x, pt.y, radius, radius, p.pal->windowBg, 1.5f);
     if (!interaction.tooltip || Width(box) < 32 || Height(box) < 30) return;
     const auto &axis = hit->series.useRightAxis ? rightAxis : yAxis;
     auto text = xAxis.Label(hit->value.x) + L"   " + hit->series.name + L"  " + axis.Label(hit->value.y);

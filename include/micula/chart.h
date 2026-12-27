@@ -95,11 +95,13 @@ struct ChartGuide {
 
 enum class ChartType { Line, Area, Scatter, Bar };
 enum class ChartInterpolation { Linear, Monotone };
-enum class ChartAppear { None, Reveal, Fade };
+enum class ChartAppear { None, Reveal, Fade, Grow };
 
 struct ChartAnimation {
     ChartAppear appear = ChartAppear::None;
     bool morph = false;                  // SetData, matching X coordinates
+    bool visibility = false;             // SetVisible
+    bool highlight = false;              // pointer entry
     bool range = false;                  // zoom or reset
     bool scroll = false;                 // ScrollTo, shared by all series
     float duration = motion::kNormal;     // seconds
@@ -156,6 +158,9 @@ public:
     double baseline = 0;
     ChartInterpolation interpolation = ChartInterpolation::Linear;
     bool visible = true;
+    bool pulseOnPush = false;
+    void SetVisible(bool show, std::optional<bool> animate = {});
+    float Opacity() const;
     std::optional<bool> morph;           // unset inherits Chart::animation.morph
 
     ChartSeries(const ChartSeries &) = delete;
@@ -197,7 +202,7 @@ private:
     size_t capacity_ = 0;
     std::deque<ChartPoint> data_;
     std::vector<double> from_;
-    motion::Track blend_{1};
+    motion::Track blend_{1}, opacity_{1}, pulse_{1};
 
     void Finish() {
         blend_.Set(1);
@@ -258,26 +263,34 @@ struct Chart : Widget {
         zoom_.Set(1);
         scroll_.Set(1);
         entrance_.Set(1);
-        for (auto &s : series_) s->Finish();
+        for (auto &s : series_) {
+            s->Finish();
+            s->opacity_.Set(s->visible ? 1.f : 0.f);
+            s->pulse_.Set(1);
+        }
         Invalidate();
     }
 
     bool Animating() const override {
         if (zoom_.Moving() || entrance_.Moving() || scroll_.Moving() || Widget::Animating()) return true;
-        for (const auto &s : series_) if (s->blend_.Moving()) return true;
+        for (const auto &s : series_)
+            if (s->blend_.Moving() || s->opacity_.Moving() || s->pulse_.Moving()) return true;
         return false;
     }
 
     void Tick(float dt) override {
         Widget::Tick(dt);
         const auto step = [&](motion::Track &track, bool active) {
-            if (!active || !CanAnimate()) track.Set(1);
+            if (!track.Moving()) return;
+            if (!active || !CanAnimate()) track.Set(track.to);
             else track.Step(dt, animation.duration, animation.easing ? animation.easing : motion::Decel);
         };
         step(entrance_, animation.appear != ChartAppear::None);
         step(zoom_, animation.range);
         step(scroll_, xAxis.range.Fixed());
         for (auto &s : series_) {
+            step(s->opacity_, s->opacity_.to == (s->visible ? 1.f : 0.f));
+            step(s->pulse_, s->visible && s->pulseOnPush);
             if (!s->blend_.Moving()) continue;
             step(s->blend_, s->visible);
             if (!s->blend_.Moving()) s->from_.clear();
@@ -363,6 +376,15 @@ private:
     }
     bool Header() const { return legendVisible || !title.empty(); }
     void DrawAxes(const Painter &p, const ChartTransform &map, ChartRange rightY) const;
+    PointF Project(const ChartTransform &map, const ChartSeries &s, ChartPoint value) const {
+        auto pt = map.ToPoint(value);
+        if (animation.appear == ChartAppear::Grow && entrance_.Moving() && CanAnimate()) {
+            const double y = std::clamp(s.baseline, map.y.min, map.y.max);
+            const float base = map.ToPoint({value.x, y}).y;
+            pt.y = base + (pt.y - base) * entrance_.value;
+        }
+        return pt;
+    }
     void DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
     void DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
 };
@@ -383,6 +405,7 @@ inline bool ChartSeries::Push(double x, double y) {
     reduced_.width = 0;
     data_.push_back({x, y});
     if (capacity_ && data_.size() > capacity_) data_.pop_front();
+    owner_.Start(pulse_, visible && pulseOnPush);
     owner_.Changed(true);
     return true;
 }
@@ -410,6 +433,7 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
         play = changed;
     }
     if (!play) from_.clear();
+    pulse_.Set(1);
     owner_.Start(blend_, play);
     reduced_.width = 0;
     data_.assign(begin, points.end());
@@ -462,7 +486,7 @@ inline Chart::Ranges Chart::BaseRanges() const {
         }
     } x, left, right;
     for (const auto &s : series_) {
-        if (!s->visible || s->data_.empty()) continue;
+        if ((!s->visible && s->Opacity() == 0) || s->data_.empty()) continue;
         if (!r.x.Fixed()) {
             const auto half = s->kind_ == ChartType::Bar ? std::abs(s->barWidth) / 2 : 0;
             x.Add(s->data_.front().x - half);

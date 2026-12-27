@@ -22,8 +22,8 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         if (!(half > 0 && std::isfinite(half))) return;
         for (size_t i = firstAt(map.x.min - half); i < data.size() && data[i].x - half <= map.x.max; ++i) {
             const auto v = s.Plotted(i);
-            const auto a = map.ToPoint({v.x - half, v.y});
-            const auto b = map.ToPoint({v.x + half, s.Bottom(i)});
+            const auto a = Project(map, s, {v.x - half, v.y});
+            const auto b = Project(map, s, {v.x + half, s.Bottom(i)});
             p.Fill({a.x, (std::min)(a.y, b.y), b.x, (std::max)(a.y, b.y)}, s.fill.value_or(stroke));
         }
         return;
@@ -35,7 +35,7 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     const float width = (std::max)(0.f, s.thickness);
     if (data.size() == 1) {
         if (s.markerRadius > 0 || s.drawPoint) return;
-        const auto pt = map.ToPoint(s.Plotted(0));
+        const auto pt = Project(map, s, s.Plotted(0));
         p.FillEllipse(pt.x, pt.y, width, width, stroke);
         return;
     }
@@ -50,7 +50,7 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     const auto *indices = reduce ? &s.Reduce(map, first, last) : nullptr;
     const auto count = indices ? indices->size() : last - first + 1;
     auto a = s.Plotted(first);
-    Painter::Path path(p, map.ToPoint(a));
+    Painter::Path path(p, Project(map, s, a));
     for (size_t j = 1; j < count; ++j) {
         const auto i = indices ? (*indices)[j] : first + j;
         const auto b = s.Plotted(i);
@@ -58,21 +58,21 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
             const double dx = b.x - a.x, slope = (b.y - a.y) / dx;
             const double left = i >= 2 ? detail::ChartSlope(s.Plotted(i - 2), a, b) : slope;
             const double right = i + 1 < data.size() ? detail::ChartSlope(a, b, s.Plotted(i + 1)) : slope;
-            path.CubicTo(map.ToPoint({a.x + dx/3, a.y + left*dx/3}),
-                         map.ToPoint({b.x - dx/3, b.y - right*dx/3}), map.ToPoint(b));
+            path.CubicTo(Project(map, s, {a.x + dx/3, a.y + left*dx/3}),
+                         Project(map, s, {b.x - dx/3, b.y - right*dx/3}), Project(map, s, b));
         } else {
-            path.LineTo(map.ToPoint(b));
+            path.LineTo(Project(map, s, b));
         }
         a = b;
     }
     if (fill.a > 0) {
         if (s.lower_) {
             for (size_t i = last + 1; i > first; --i)
-                path.UnstrokedLineTo(map.ToPoint({data[i-1].x, s.Bottom(i-1)}));
+                path.UnstrokedLineTo(Project(map, s, {data[i-1].x, s.Bottom(i-1)}));
         } else {
             const double y = std::clamp(s.baseline, map.y.min, map.y.max);
-            path.UnstrokedLineTo(map.ToPoint({data[last].x, y}));
-            path.UnstrokedLineTo(map.ToPoint({data[first].x, y}));
+            path.UnstrokedLineTo(Project(map, s, {data[last].x, y}));
+            path.UnstrokedLineTo(Project(map, s, {data[first].x, y}));
         }
     }
     path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
@@ -166,15 +166,23 @@ inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map, ChartRa
 }
 
 inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const {
-    if (!s.drawPoint && s.markerRadius <= 0 && !s.labelsVisible) return;
     const auto ink = s.color.value_or(p.pal->accent);
     const auto &data = s.data_;
+    if (s.pulse_.Moving() && CanAnimate() && !data.empty()) {
+        const auto pt = Project(map, s, s.Plotted(data.size() - 1));
+        const float t = std::clamp(s.pulse_.value, 0.f, 1.f);
+        auto pulse = ink;
+        pulse.a *= 1 - t;
+        const float radius = 3 + 9*t;
+        p.StrokeEllipse(pt.x, pt.y, radius, radius, pulse, 2);
+    }
+    if (!s.drawPoint && s.markerRadius <= 0 && !s.labelsVisible) return;
     const auto first = std::lower_bound(data.begin(), data.end(), map.x.min,
         [](ChartPoint pt, double x) { return pt.x < x; });
     for (size_t i = size_t(first - data.begin()); i < data.size() && data[i].x <= map.x.max; ++i) {
         const auto v = s.Plotted(i);
         if (v.y < map.y.min || v.y > map.y.max) continue;
-        const auto pt = map.ToPoint(v);
+        const auto pt = Project(map, s, v);
         if (s.drawPoint) s.drawPoint(p, {s, i, v, pt, ink});
         else if (s.markerRadius > 0) p.FillEllipse(pt.x, pt.y, s.markerRadius, s.markerRadius, ink);
         if (s.labelsVisible) {
@@ -205,8 +213,15 @@ inline void Chart::Paint(const Painter &p) {
         if (animation.appear == ChartAppear::Reveal) clip.right = box.left + Width(box) * t;
         p.PushClip(clip);
         if (fade) p.PushOpacity(box, t);
-        for (const auto &s : series_) if (s->visible) DrawSeries(p, s->useRightAxis ? right : map, *s);
-        for (const auto &s : series_) if (s->visible) DrawMarkers(p, s->useRightAxis ? right : map, *s);
+        for (const auto &s : series_) {
+            const float seriesOpacity = s->Opacity();
+            if (seriesOpacity <= 0) continue;
+            const auto &axes = s->useRightAxis ? right : map;
+            if (seriesOpacity < 1) p.PushOpacity(box, seriesOpacity);
+            DrawSeries(p, axes, *s);
+            DrawMarkers(p, axes, *s);
+            if (seriesOpacity < 1) p.PopOpacity();
+        }
         if (fade) p.PopOpacity();
         p.PopClip();
         p.PushClip(box);

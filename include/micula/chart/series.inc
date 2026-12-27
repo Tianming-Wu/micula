@@ -1,8 +1,29 @@
+inline float ChartSeries::Opacity() const {
+    const float goal = visible ? 1.f : 0.f;
+    if (opacity_.Moving() && opacity_.to == goal && owner_.CanAnimate())
+        return std::clamp(opacity_.value, 0.f, 1.f);
+    return goal;
+}
+
+inline void ChartSeries::SetVisible(bool show, std::optional<bool> animate) {
+    const float start = Opacity();
+    visible = show;
+    const float goal = show ? 1.f : 0.f;
+    const bool play = animate.value_or(owner_.animation.visibility) && owner_.CanAnimate();
+    opacity_.Set(play ? start : goal);
+    if (start != goal) opacity_.To(goal);
+    owner_.Invalidate();
+}
+
 // Bind only to an earlier series. This also keeps the dependency graph acyclic.
 inline bool ChartSeries::Bind(const ChartSeries &lower, bool stack) {
     if (&owner_ != &lower.owner_ || useRightAxis != lower.useRightAxis) return false;
-    if (stack ? (kind_ != lower.kind_ || (kind_ != ChartType::Area && kind_ != ChartType::Bar))
-              : (kind_ != ChartType::Area || (lower.kind_ != ChartType::Area && lower.kind_ != ChartType::Line))) return false;
+    if (stack) {
+        if (kind_ != lower.kind_ || (kind_ != ChartType::Area && kind_ != ChartType::Bar)) return false;
+    } else {
+        if (kind_ != ChartType::Area) return false;
+        if (lower.kind_ != ChartType::Area && lower.kind_ != ChartType::Line) return false;
+    }
     for (const auto &s : owner_.series_) {
         if (s.get() == this) return false;
         if (s.get() == &lower) {

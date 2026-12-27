@@ -149,6 +149,10 @@ The shared `animation.duration` is in seconds and defaults to `motion::kNormal`.
 | Operation | Opt in | Behaviour |
 |---|---|---|
 | First data or `Replay()` | `animation.appear = ChartAppear::Reveal` or `Fade` | Wipe from the left or fade all series together. The grid stays still. |
+| Grow from baseline | `animation.appear = ChartAppear::Grow` | Expand the geometry in screen space. Use the same baseline for all stack layers. |
+| Series visibility | `animation.visibility = true` | `series.SetVisible(show)` fades a series. Pass a second boolean to override once. |
+| Hover | `animation.highlight = true` | Grow the highlight on pointer entry when tooltip or crosshair is active. |
+| New sample | `series.pulseOnPush = true` | A short ring marks the latest append, then stops. |
 | Replace data | `animation.morph = true` | Interpolate Y only when every X still matches. Retarget from the displayed values. |
 | Wheel, box zoom or reset | `animation.range = true` | Transition both Y ranges and X together. Drag panning tracks the hand directly. |
 | Shift a fixed X range | `animation.scroll = true` | Move all series together without changing any sample. |
@@ -180,5 +184,6 @@ viewport until the transition ends. For a 60-sample view, 62 keeps two extra sam
 A fixed Y range keeps the scale stable during scrolling.
 
 Build `micula-chart-demo` for [the interactive example](../examples/chart/chart.cpp).
-It uses synthetic data. Build `micula-chart-test` with `MICULA_BUILD_TESTS=ON` for
+The four pages use synthetic data for live monitoring, hourly inspection,
+stacked plots with a second scale and a 100,000-point waveform. Build `micula-chart-test` with `MICULA_BUILD_TESTS=ON` for
 the data, transition and Direct2D rendering checks.

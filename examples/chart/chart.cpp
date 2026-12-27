@@ -28,6 +28,7 @@ struct ChartDemo : Window {
 
     Timer clock;
     PageHost *pages = nullptr;
+    Chart *totals = nullptr, *layers = nullptr;
     View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr;
     Chart *network = nullptr, *gpu = nullptr;
     ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
@@ -43,6 +44,7 @@ struct ChartDemo : Window {
         network->animation.morph = on;
         gpu->animation.appear = on ? ChartAppear::Fade : ChartAppear::None;
         gpu->animation.scroll = on;
+        usage->pulseOnPush = on;
         if (!on) {
             network->FinishAnimations();
             gpu->FinishAnimations();
@@ -81,6 +83,10 @@ struct ChartDemo : Window {
         Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样"}, 0, [this](int index) {
             View *targets[] = {monitor, daily, weekly, dense};
             pages->Show(targets[index], PageTransition::None);
+            if (targets[index] == weekly) {
+                totals->Replay();
+                layers->Replay();
+            }
         }));
         pages = Add(new PageHost);
         monitor = pages->AddPage(new View);
@@ -151,6 +157,7 @@ struct ChartDemo : Window {
         auto *chart = daily->Add(new Chart);
         chart->interaction = {true, true, true, true, ChartDrag::Pan};
         chart->animation.range = true;
+        chart->animation.visibility = chart->animation.highlight = true;
         chart->guides.push_back({90, Rgb(0xb76a14), L"目标"});
         bar->Add(new Segmented({L"平移", L"框选"}, 0, [chart](int mode) {
             chart->interaction.drag = mode ? ChartDrag::BoxZoom : ChartDrag::Pan;
@@ -168,8 +175,8 @@ struct ChartDemo : Window {
         chart->xAxis.ticksVisible = chart->yAxis.ticksVisible = true;
         chart->yAxis.title = L"MB";
         chart->xAxis.format = [](double hour) {
-            const int minutes = int(std::round(hour * 60));
-            const int part = std::abs(minutes % 60);
+            const int minutes = int(std::round(std::fmod(hour, 24.) * 60) + 1440) % 1440;
+            const int part = minutes % 60;
             return std::to_wstring(minutes/60) + (part < 10 ? L":0" : L":") + std::to_wstring(part);
         };
         auto &received = chart->AddArea();
@@ -182,6 +189,7 @@ struct ChartDemo : Window {
         sent.name = L"上传";
         sent.color = Rgb(0xdc811b);
         sent.markerRadius = 3;
+        bar->Add(new ToggleSwitch(L"上传", true, [&sent](bool show) { sent.SetVisible(show); }));
         const int amounts[] = {18, 14, 40, 76, 56, 83, 104, 71};
         for (int i = 0; i < 8; ++i) {
             received.Push(1.5 + 3*i, amounts[i]);
@@ -192,9 +200,11 @@ struct ChartDemo : Window {
         weekLayout->padX = 0;
         weekLayout->spec.gap = 18;
         weekly->SetLayout(weekLayout);
-        auto *totals = weekly->Add(new Chart);
+        totals = weekly->Add(new Chart);
         totals->SetAccessibleName(L"本周传输量与平均延迟");
         totals->height = 0;
+        totals->animation.appear = ChartAppear::Grow;
+        totals->animation.duration = .45f;
         totals->title = L"传输量与延迟";
         totals->legendVisible = true;
         totals->interaction.tooltip = true;
@@ -217,8 +227,10 @@ struct ChartDemo : Window {
         latency.useRightAxis = true;
         latency.color = Rgb(0xe57715);
         latency.markerRadius = 4;
-        auto *layers = weekly->Add(new Chart);
+        layers = weekly->Add(new Chart);
         layers->height = 0;
+        layers->animation.appear = ChartAppear::Grow;
+        layers->animation.duration = .45f;
         layers->SetAccessibleName(L"本周流量构成");
         layers->title = L"流量构成 (GB)";
         layers->legendVisible = true;

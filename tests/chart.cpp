@@ -94,6 +94,21 @@ static void Transitions() {
     CHECK(chart.Animating());
     chart.FinishAnimations();
     CHECK(!chart.Animating());
+    chart.animation.visibility = true;
+    a.SetVisible(false);
+    chart.Tick(.1f);
+    CHECK(a.Opacity() == .5f);
+    a.SetVisible(true);
+    CHECK(a.Opacity() == .5f);
+    chart.Tick(.1f);
+    CHECK(a.Opacity() == .75f);
+    chart.FinishAnimations();
+    CHECK(a.Opacity() == 1 && !chart.Animating());
+    a.pulseOnPush = true;
+    a.Push(20);
+    CHECK(chart.Animating());
+    chart.Tick(.2f);
+    CHECK(!chart.Animating());
 }
 
 static void Interaction() {
@@ -292,6 +307,14 @@ static void Render() {
     CHECK(alpha(60, 55) > 0 && alpha(60, 80) > 0 && alpha(60, 45) == 0);
     CHECK(alpha(20, 30) > 0 && alpha(60, 30) == 0);
     read->Unmap();
+    chart.animation.appear = ChartAppear::Grow;
+    chart.Replay();
+    chart.Tick(chart.animation.duration / 2);
+    render();
+    CHECK(alpha(60, 65) == 0 && alpha(60, 85) > 0 && alpha(60, 100) > 0);
+    read->Unmap();
+    CHECK(top.Data()[0].y == 20 && top.Plotted(0).y == 60);
+    chart.FinishAnimations();
     bars.visible = top.visible = dots.visible = false;
     auto &base = chart.AddLine();
     base.SetData({{10, 35}, {90, 35}});
