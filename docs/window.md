@@ -907,3 +907,20 @@ Use `KeyDown(Key::Shift)`, `KeyDown(Key::Control)` and `KeyDown(Key::Alt)` durin
 Windows defaults to the current message queue state. Hosts and tests may install a
 `platform::InputScope` for the duration of an event. Nested scopes restore the previous modifiers.
 Use differences of `ControlMilliseconds()` for control timeouts. Frame intervals come from the host.
+
+## Accessibility tree
+
+`AccessibilityTree::Navigate({widget, item}, direction)` follows the raw tree, including structural
+panels. Start at `{surface.content.get()}`. A missing neighbor has a null widget. An item of -1
+identifies the widget itself. Hierarchical lists use item keys and can provide embedded controls.
+The returned pointer is borrowed until the next tree mutation. Keep the widget UID and item key
+across callbacks. Use `Visible` for logical visibility, `Bounds` for clipped surface DIPs and
+`Hit` for the current pointer target. Offscreen rows can still be reached through navigation.
+
+## Surface frames
+
+A host supplies elapsed seconds to `Surface::AdvanceFrame(dt)`. The tree clamps the
+interval to 0–100 ms, arranges dirty content, refreshes hover, advances the controls
+and page, then removes dismissed layers. Windows `Frame()` samples the performance
+counter and calls this method. Call only one of the two entry points for a frame.
+Host code owns the message loop, IME, gesture recognizer and presentation.

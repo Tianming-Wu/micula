@@ -83,6 +83,18 @@ int main(){
     (void)paint;
     Animations(true);
     {
+        struct Probe : Surface {
+            std::vector<float> steps;
+            void OnTick(float dt) override { steps.push_back(dt); }
+        } host;
+        host.scrollPending = true;
+        host.AdvanceFrame(-1);
+        Check(!host.scrollPending, "frame consumes pending scroll");
+        host.AdvanceFrame(.02f);
+        host.AdvanceFrame(.5f);
+        Check(host.steps == std::vector<float>{0, .02f, .1f}, "frame timing and clamp");
+    }
+    {
         // A status row disappears in a small window, then returns after a resize.
         Surface window;
         window.content = std::make_unique<View>();
@@ -172,6 +184,16 @@ int main(){
     ArrangeSubtree(listRoot, listWindow.fonts);
     Check(SameRect(firstRow->FocusRingBox(firstRow->rect), firstRow->rect),
           "focus ring at the top of a viewport must fit inside the first row");
+    using Dir = AccessibleDirection;
+    auto next = AccessibilityTree::Navigate({firstRow}, Dir::NextSibling);
+    Check(next.widget == secondRow && next.item == -1, "accessible next sibling");
+    auto bounds = AccessibilityTree::Bounds(listWindow, *firstRow);
+    Check(AccessibilityTree::Hit(listWindow, Point(bounds.left+5, bounds.top+5)).widget == firstRow,
+          "accessible bounds and hit agree");
+    secondRow->visible = false;
+    Check(!AccessibilityTree::Visible(secondRow) &&
+          !AccessibilityTree::Navigate({firstRow}, Dir::NextSibling).widget, "hidden sibling skipped");
+    secondRow->visible = true;
     const auto secondRing = secondRow->FocusRingBox(secondRow->rect);
     Check(secondRing.top == secondRow->rect.top - 2 && secondRing.bottom == secondRow->rect.bottom + 2,
           "focus ring should extend outside a row when the viewport has room");
