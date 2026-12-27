@@ -107,6 +107,25 @@ int main() {
     paintAt(trace,2);
     CHECK(at(90,60));
 
+    // Activity retracts and redraws one open contour. A new dash must not
+    // leave a round cap at (15,4) while the leading stroke is still far away.
+    for (float side : {16.f, 24.f, 120.f}) {
+        auto activity=vi::Layers(16,{vi::Layer<icons::steps>({},[](vi::LayerFrame &f,float t) {
+            f.style.duty=std::abs(2*t-1);
+        })},side);
+        auto endpoint=[&](float t) {
+            draw([&]{activity.PaintProgress(p,{0,0,side,side},Rgb(0xffffff),nullptr,t);});
+            const int x=int(side*15/16), y=int(side/4);
+            return (at(x,y)|at(x-1,y)|at(x,y-1)|at(x-1,y-1))>>24;
+        };
+        CHECK(endpoint(0)>0 && endpoint(1)>0);
+        for (int i=10;i<=90;++i) {
+            const auto alpha=endpoint(i/100.f);
+            if (alpha) std::fprintf(stderr,"side %.0f phase %d endpoint alpha %u\n",side,i,alpha);
+            CHECK(alpha==0);
+        }
+    }
+
     // A caller can build and reuse paths directly, without a path literal or icon.
     Painter::Path path;
     CHECK(!path.Ready(p) && path.Begin(p));

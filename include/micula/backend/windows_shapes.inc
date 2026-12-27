@@ -102,7 +102,11 @@
                     if (!(length_>0)) return;
                     const float period=length_/f.width/f.repeat;
                     pattern[0]=period*f.duty;
-                    pattern[1]=period*(1-f.duty);
+                    // A single stroke from the origin is a reveal. Keep the next
+                    // dash beyond the endpoint, where Direct2D would otherwise
+                    // draw its round cap even for a zero-length intersection.
+                    const bool reveal = f.repeat == 1 && f.start == std::floor(f.start);
+                    pattern[1] = reveal ? period + 1.f : period*(1-f.duty);
                     props.dashStyle=D2D1_DASH_STYLE_CUSTOM;
                     props.dashOffset=(std::ceil(f.start)-f.start)*period*f.repeat;
                 }
