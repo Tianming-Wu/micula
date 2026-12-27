@@ -145,7 +145,18 @@ struct ChartDemo : Window {
         auto *layout = new StackLayout;
         layout->padX = 0;
         daily->SetLayout(layout);
+        auto *bar = daily->Add(new View);
+        bar->SetLayout(new RowLayout);
         auto *chart = daily->Add(new Chart);
+        chart->interaction = {true, true, true, true, ChartDrag::Pan};
+        chart->animation.range = true;
+        chart->guides.push_back({90, Rgb(0xb76a14), L"目标"});
+        bar->Add(new Segmented({L"平移", L"框选"}, 0, [chart](int mode) {
+            chart->interaction.drag = mode ? ChartDrag::BoxZoom : ChartDrag::Pan;
+        }));
+        bar->Add(new View);
+        bar->Add(new Label(L"滚轮缩放，单击选点，双击复位", TextRole::Caption));
+        bar->Add(new Button(L"复位", ButtonStyle::Standard, [chart] { chart->ResetZoom(); }));
         chart->height = 0;
         chart->title = L"每小时流量";
         chart->SetAccessibleName(L"每小时下载与上传流量");
@@ -155,7 +166,11 @@ struct ChartDemo : Window {
         chart->xAxis.labelsVisible = chart->yAxis.labelsVisible = true;
         chart->xAxis.ticksVisible = chart->yAxis.ticksVisible = true;
         chart->yAxis.title = L"MB";
-        chart->xAxis.format = [](double hour) { return std::to_wstring(int(hour)) + L":00"; };
+        chart->xAxis.format = [](double hour) {
+            const int minutes = int(std::round(hour * 60));
+            const int part = std::abs(minutes % 60);
+            return std::to_wstring(minutes/60) + (part < 10 ? L":0" : L":") + std::to_wstring(part);
+        };
         auto &received = chart->AddArea();
         received.name = L"下载";
         received.color = Rgb(0x1384df);

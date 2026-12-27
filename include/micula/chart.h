@@ -41,12 +41,31 @@ struct ChartAxis {
     }
 };
 
+enum class ChartDrag { None, Pan, BoxZoom };
+
+struct ChartInteraction {
+    bool tooltip = false;
+    bool crosshair = false;
+    bool selectable = false;
+    bool wheelZoom = false;
+    ChartDrag drag = ChartDrag::None;
+};
+
+struct ChartGuide {
+    double value;
+    ColorF color;
+    std::wstring label;
+    bool vertical = false;
+    bool useRightAxis = false;
+};
+
 enum class ChartInterpolation { Linear, Monotone };
 enum class ChartAppear { None, Reveal, Fade };
 
 struct ChartAnimation {
     ChartAppear appear = ChartAppear::None;
     bool morph = false;                  // SetData, matching X coordinates
+    bool range = false;                  // zoom or reset
     bool scroll = false;                 // ScrollTo, shared by all series
     float duration = motion::kNormal;     // seconds
     float (*easing)(float) = motion::Decel;
@@ -82,6 +101,7 @@ class ChartSeries {
 public:
     std::optional<ColorF> color, fill;   // palette accent and translucent stroke by default
     std::wstring name;
+    bool useRightAxis = false;
     float markerRadius = 0;
     bool labelsVisible = false;
     std::function<void(const Painter &, const ChartMarker &)> drawPoint;
@@ -126,7 +146,10 @@ private:
 };
 
 struct Chart : Widget {
-    ChartAxis xAxis{{}, 10}, yAxis;
+    ChartAxis xAxis{{}, 10}, yAxis, rightAxis{{}, 4, false};
+    ChartInteraction interaction;
+    std::vector<ChartGuide> guides;
+    std::function<void(const ChartMarker &)> onSelect;
     ChartAnimation animation;
     float height = 160;
     bool borderVisible = false;
@@ -137,6 +160,9 @@ struct Chart : Widget {
     ChartSeries &AddLine() { return AddSeries(false); }
     ChartSeries &AddArea() { return AddSeries(true); }
     void ClearSeries() {
+        selection_ = nullptr;
+        view_.reset();
+        OnPressCanceled();
         series_.clear();
         started_ = false;
         FinishAnimations();
@@ -167,6 +193,7 @@ struct Chart : Widget {
     }
 
     void FinishAnimations() {
+        zoom_.Set(1);
         scroll_.Set(1);
         entrance_.Set(1);
         for (auto &s : series_) s->Finish();
@@ -174,7 +201,7 @@ struct Chart : Widget {
     }
 
     bool Animating() const override {
-        if (entrance_.Moving() || scroll_.Moving() || Widget::Animating()) return true;
+        if (zoom_.Moving() || entrance_.Moving() || scroll_.Moving() || Widget::Animating()) return true;
         for (const auto &s : series_) if (s->blend_.Moving()) return true;
         return false;
     }
@@ -186,6 +213,7 @@ struct Chart : Widget {
             else track.Step(dt, animation.duration, animation.easing ? animation.easing : motion::Decel);
         };
         step(entrance_, animation.appear != ChartAppear::None);
+        step(zoom_, animation.range);
         step(scroll_, xAxis.range.Fixed());
         for (auto &s : series_) {
             if (!s->blend_.Moving()) continue;
@@ -195,11 +223,49 @@ struct Chart : Widget {
     }
 
     RectF PlotArea() const;
-    ChartTransform Transform() const;
+    ChartTransform Transform(bool right = false) const { return Map(DisplayRanges(), right); }
+    std::optional<ChartMarker> Nearest(PointF point) const;
+    std::optional<ChartMarker> Selection() const;
+    void ClearSelection() { selection_ = nullptr; Invalidate(); }
+    void ResetZoom();
+    bool Zoomed() const { return view_.has_value(); }
+    bool TracksPointer() const override {
+        return interaction.tooltip || interaction.crosshair || Dragging();
+    }
+    bool Dragging() const override { return gesture_ != ChartDrag::None; }
+    void OnPointerMove(float x, float y) override { pointer_ = Point(x, y); }
+    bool OnWheel(float x, float y, float notches) override;
+    void OnPress(float x, float y) override;
+    void OnDrag(float x, float y) override;
+    void OnRelease() override;
+    void OnPressCanceled() override { gesture_ = ChartDrag::None; moved_ = false; }
+    void OnClick() override;
+    void OnDoubleClick() override {
+        if (interaction.wheelZoom || interaction.drag != ChartDrag::None) ResetZoom();
+        else OnClick();
+    }
     void Paint(const Painter &p) override;
 
 private:
     friend class ChartSeries;
+    struct Ranges { ChartRange x, y, right; };
+    Ranges BaseRanges() const;
+    Ranges DisplayRanges() const;
+    ChartTransform Map(const Ranges &r, bool right = false) const {
+        return {PlotArea(), r.x, right ? r.right : r.y};
+    }
+    void ChangeView(const Ranges &base, double x0, double x1, double y0, double y1, bool animate);
+    std::optional<Ranges> view_;
+    Ranges source_{}, dragStart_{};
+    motion::Track zoom_{1};
+    ChartDrag gesture_ = ChartDrag::None;
+    PointF anchor_{}, pointer_{};
+    bool moved_ = false;
+    const ChartSeries *selection_ = nullptr;
+    double selectedX_ = 0;
+    std::optional<ChartMarker> Hit(const Ranges &r, PointF point, bool selected) const;
+    void DrawOverlay(const Painter &p, const Ranges &r) const;
+    void DrawGuides(const Painter &p, const Ranges &r) const;
     std::vector<std::unique_ptr<ChartSeries>> series_;
     motion::Track entrance_{1}, scroll_{1};
     double scrollStart_ = 0;
@@ -234,7 +300,7 @@ private:
         Invalidate();
     }
     bool Header() const { return legendVisible || !title.empty(); }
-    void DrawAxes(const Painter &p, const ChartTransform &map) const;
+    void DrawAxes(const Painter &p, const ChartTransform &map, ChartRange rightY) const;
     void DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
     void DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
 };
@@ -291,8 +357,11 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
 inline RectF Chart::PlotArea() const {
     auto box = rect;
     if (Header()) box.top += 30;
-    if (yAxis.labelsVisible) {
-        box.left += (std::max)(0.f, yAxis.labelWidth) + 4;
+    if (yAxis.labelsVisible) box.left += (std::max)(0.f, yAxis.labelWidth) + 4;
+    if (rightAxis.labelsVisible) box.right -= (std::max)(0.f, rightAxis.labelWidth) + 4;
+    if (!rightAxis.title.empty()) box.right -= 22;
+    if (rightAxis.ticksVisible) box.right -= 5;
+    if (yAxis.labelsVisible || rightAxis.labelsVisible) {
         box.top += 9;
         box.bottom -= 9;
     }
@@ -308,220 +377,49 @@ inline RectF Chart::PlotArea() const {
     return box;
 }
 
-inline ChartTransform Chart::Transform() const {
-    auto x = DisplayX(), y = yAxis.range;
-    const bool fitX = !x.Fixed(), fitY = !y.Fixed();
-    bool any = false;
-    if (!fitX && !fitY) return {PlotArea(), x, y};
+inline Chart::Ranges Chart::BaseRanges() const {
+    Ranges r{DisplayX(), yAxis.range, rightAxis.range};
+    if (r.x.Fixed() && r.y.Fixed() && r.right.Fixed()) return r;
+    struct Extent {
+        bool any = false;
+        ChartRange bounds{};
+        void Add(double v) {
+            if (!any) bounds = {v, v};
+            else { bounds.min = (std::min)(bounds.min, v); bounds.max = (std::max)(bounds.max, v); }
+            any = true;
+        }
+        ChartRange Resolve(ChartRange fixed) const {
+            if (fixed.Fixed()) return fixed;
+            if (!any) return {0, 1};
+            if (bounds.Fixed()) return bounds;
+            const double pad = (std::max)(0.5, std::abs(bounds.min) * 1e-12);
+            return {bounds.min - pad, bounds.min + pad};
+        }
+    } x, left, right;
     for (const auto &s : series_) {
         if (!s->visible || s->data_.empty()) continue;
-        if (fitX) {
-            const double first = s->data_.front().x, last = s->data_.back().x;
-            x = any ? ChartRange{(std::min)(x.min, first), (std::max)(x.max, last)}
-                    : ChartRange{first, last};
+        if (!r.x.Fixed()) {
+            x.Add(s->data_.front().x);
+            x.Add(s->data_.back().x);
         }
-        if (fitY) {
-            if (!any) y.min = y.max = s->Displayed(0).y;
-            const auto include = [&](double v) {
-                y.min = (std::min)(y.min, v);
-                y.max = (std::max)(y.max, v);
-            };
-            if (s->area_) include(s->baseline);
-            for (size_t i = 0; i < s->data_.size(); ++i) include(s->Displayed(i).y);
-        }
-        any = true;
+        auto &y = s->useRightAxis ? right : left;
+        if ((s->useRightAxis ? r.right : r.y).Fixed()) continue;
+        if (s->area_) y.Add(s->baseline);
+        for (size_t k = 0; k < s->data_.size(); ++k) y.Add(s->Displayed(k).y);
     }
-    const auto resolve = [any](ChartRange r) {
-        if (r.Fixed()) return r;
-        if (!any) return ChartRange{0, 1};
-        const double pad = (std::max)(0.5, std::abs(r.min) * 1e-12);
-        return ChartRange{r.min - pad, r.min + pad};
+    return {x.Resolve(r.x), left.Resolve(r.y), right.Resolve(r.right)};
+}
+
+inline Chart::Ranges Chart::DisplayRanges() const {
+    const auto to = view_ ? *view_ : BaseRanges();
+    if (!zoom_.Moving() || !CanAnimate()) return to;
+    const auto mix = [t = zoom_.value](ChartRange a, ChartRange b) {
+        return ChartRange{a.min + (b.min - a.min)*t, a.max + (b.max - a.max)*t};
     };
-    return {PlotArea(), resolve(x), resolve(y)};
+    return {mix(source_.x, to.x), mix(source_.y, to.y), mix(source_.right, to.right)};
 }
 
-namespace detail {
-// A horizontal tangent at a turning point, a harmonic mean on a rising or
-// falling run. Each tangent is bounded by twice either adjacent secant.
-inline double ChartSlope(ChartPoint a, ChartPoint b, ChartPoint c) {
-    const double l = (b.y - a.y) / (b.x - a.x);
-    const double r = (c.y - b.y) / (c.x - b.x);
-    if (l == 0 || r == 0 || (l < 0) != (r < 0)) return 0;
-    return 2 / (1 / l + 1 / r);
-}
-} // namespace detail
-
-inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const {
-    const auto &data = s.data_;
-    if (data.empty() || data.front().x > map.x.max || data.back().x < map.x.min) return;
-    const auto stroke = s.color.value_or(p.pal->accent);
-    auto fill = stroke;
-    fill.a *= .18f;
-    fill = s.area_ ? s.fill.value_or(fill) : Rgb(0, 0);
-    const float width = (std::max)(0.f, s.thickness);
-    if (data.size() == 1) {
-        if (s.markerRadius > 0 || s.drawPoint) return;
-        const auto pt = map.ToPoint(s.Displayed(0));
-        p.FillEllipse(pt.x, pt.y, width, width, stroke);
-        return;
-    }
-
-    // Include the segment crossing the left clip and evaluate tangents with
-    // neighbours beyond both edges so a pan does not change the curve.
-    auto it = std::lower_bound(data.begin(), data.end(), map.x.min,
-        [](ChartPoint v, double x) { return v.x < x; });
-    size_t i = size_t(it - data.begin());
-    if (i) --i;
-    auto a = s.Displayed(i);
-    const auto first = map.ToPoint(a);
-    Painter::Path path(p, first);
-    for (; i + 1 < data.size() && a.x < map.x.max; ++i) {
-        const auto b = s.Displayed(i + 1);
-        if (s.interpolation == ChartInterpolation::Monotone) {
-            const double dx = b.x - a.x, slope = (b.y - a.y) / dx;
-            const double left = i ? detail::ChartSlope(s.Displayed(i - 1), a, b) : slope;
-            const double right = i + 2 < data.size() ? detail::ChartSlope(a, b, s.Displayed(i + 2)) : slope;
-            path.CubicTo(map.ToPoint({a.x + dx/3, a.y + left*dx/3}),
-                         map.ToPoint({b.x - dx/3, b.y - right*dx/3}), map.ToPoint(b));
-        } else {
-            path.LineTo(map.ToPoint(b));
-        }
-        a = b;
-    }
-    if (fill.a > 0) {
-        const auto bottom = map.ToPoint({a.x, std::clamp(s.baseline, map.y.min, map.y.max)});
-        path.UnstrokedLineTo(bottom);
-        path.UnstrokedLineTo(Point(first.x, bottom.y));
-    }
-    path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
-}
-
-namespace detail {
-inline void ChartText(const Painter &p, const std::wstring &text, RectF box, ColorF ink,
-                      TextAlign align = TextAlign::Center) {
-    if (text.empty() || Width(box) <= 0 || Height(box) <= 0) return;
-    const float extra = (std::max)(0.f, Width(box) - std::ceil(p.MeasureWidth(text, p.font->caption)));
-    if (align == TextAlign::Center) box.left += extra * .5f;
-    if (align == TextAlign::Right) box.left += extra;
-    p.Text(text, box, p.font->caption, ink);
-}
-} // namespace detail
-
-inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map) const {
-    const auto box = map.plot;
-    const auto ink = p.pal->textSecondary;
-    if (Header()) {
-        float right = rect.right;
-        const float limit = title.empty() ? rect.left :
-            rect.left + p.MeasureWidth(title, p.font->bodyStrong) + 12;
-        if (legendVisible) {
-            for (auto it = series_.rbegin(); it != series_.rend(); ++it) {
-                const auto &s = **it;
-                if (!s.visible || s.name.empty()) continue;
-                const float w = std::ceil(p.MeasureWidth(s.name, p.font->caption));
-                if (right - w - 20 < limit) break;
-                p.FillRound(Rect(right - w - 20, rect.top + 10, 14, 3), 1.5f, s.color.value_or(p.pal->accent));
-                p.Text(s.name, Rect(right - w, rect.top, w, 23), p.font->caption, ink);
-                right -= w + 34;
-            }
-        }
-        if (!title.empty()) p.Text(title, {rect.left, rect.top, right, rect.top + 23},
-                                    p.font->bodyStrong, p.pal->textPrimary);
-    }
-    if (Width(box) <= 0 || Height(box) <= 0) return;
-    const auto grid = gridColor.value_or(p.pal->controlStroke);
-    const auto axis = [&](const ChartAxis &a, ChartRange range, bool horizontal) {
-        const float span = horizontal ? Width(box) : Height(box);
-        if (a.divisions < 1 || a.divisions > span) return;
-        const float gap = a.ticksVisible ? 5.f : 0.f;
-        float edge = horizontal ? box.left : box.bottom;
-        for (int i = 0; i <= a.divisions; ++i) {
-            const double t = double(i) / a.divisions;
-            const float x = box.left + float(t) * Width(box);
-            const float y = box.bottom - float(t) * Height(box);
-            if (i && i < a.divisions && a.gridVisible) {
-                if (horizontal) p.Fill(Rect(std::floor(x), box.top, 1, Height(box)), grid);
-                else p.Fill(Rect(box.left, std::floor(y), Width(box), 1), grid);
-            }
-            if (a.ticksVisible) {
-                if (horizontal) p.Fill(Rect((std::min)(x, box.right - 1), box.bottom, 1, 4), ink);
-                else p.Fill(Rect(box.left - 4, (std::min)(y, box.bottom - 1), 4, 1), ink);
-            }
-            if (!a.labelsVisible) continue;
-            const auto text = a.Label(range.min + t * (range.max - range.min));
-            if (horizontal) {
-                const float w = (std::min)(Width(box), std::ceil(p.MeasureWidth(text, p.font->caption)) + 1);
-                const float left = std::clamp(x - w/2, box.left, (std::max)(box.left, box.right - w));
-                if (left < edge) continue;
-                p.Text(text, Rect(left, box.bottom + gap, w, 21), p.font->caption, ink);
-                edge = left + w + 4;
-            } else {
-                if (i && y + 18 > edge) continue;
-                detail::ChartText(p, text, Rect(box.left - gap - a.labelWidth - 4, y - 9,
-                                               a.labelWidth, 18), ink, TextAlign::Right);
-                edge = y;
-            }
-        }
-    };
-    axis(xAxis, map.x, true);
-    axis(yAxis, map.y, false);
-    if (!xAxis.title.empty())
-        detail::ChartText(p, xAxis.title, Rect(box.left, rect.bottom - 22, Width(box), 22), ink);
-    if (!yAxis.title.empty()) {
-        const float x = rect.left + 10, y = box.top + Height(box)/2;
-        const auto saved = p.Save();
-        p.Rotate(-90, x, y);
-        detail::ChartText(p, yAxis.title, Rect(x - Height(box)/2, y - 10, Height(box), 20), ink);
-        p.Restore(saved);
-    }
-}
-
-inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, const ChartSeries &s) const {
-    if (!s.drawPoint && s.markerRadius <= 0 && !s.labelsVisible) return;
-    const auto ink = s.color.value_or(p.pal->accent);
-    const auto &data = s.data_;
-    const auto first = std::lower_bound(data.begin(), data.end(), map.x.min,
-        [](ChartPoint pt, double x) { return pt.x < x; });
-    for (size_t i = size_t(first - data.begin()); i < data.size() && data[i].x <= map.x.max; ++i) {
-        const auto v = s.Displayed(i);
-        if (v.y < map.y.min || v.y > map.y.max) continue;
-        const auto pt = map.ToPoint(v);
-        if (s.drawPoint) s.drawPoint(p, {s, i, v, pt, ink});
-        else if (s.markerRadius > 0) p.FillEllipse(pt.x, pt.y, s.markerRadius, s.markerRadius, ink);
-        if (s.labelsVisible) {
-            const float gap = 3 + s.markerRadius;
-            float y = pt.y - gap - 18;
-            if (y < map.plot.top) y = pt.y + gap;
-            const auto label = yAxis.Label(v.y);
-            const float w = (std::min)(Width(map.plot), std::ceil(p.MeasureWidth(label, p.font->caption)) + 1);
-            const float x = (std::max)(map.plot.left, (std::min)(pt.x - w/2, map.plot.right - w));
-            p.Text(label, Rect(x, y, w, 18), p.font->caption, p.pal->textPrimary);
-        }
-    }
-}
-
-inline void Chart::Paint(const Painter &p) {
-    if (Width(rect) <= 0 || Height(rect) <= 0 || !p.IntersectsClip(rect)) return;
-    const auto map = Transform();
-    const auto box = map.plot;
-    p.PushClip(rect);
-    if (background) p.Fill(rect, *background);
-    DrawAxes(p, map);
-    if (Width(box) > 0 && Height(box) > 0) {
-        const float t = CanAnimate() ? entrance_.value : 1.f;
-        const bool fade = t < 1 && animation.appear == ChartAppear::Fade;
-        auto clip = box;
-        if (animation.appear == ChartAppear::Reveal) clip.right = box.left + Width(box) * t;
-        p.PushClip(clip);
-        if (fade) p.PushOpacity(box, t);
-        for (const auto &s : series_) if (s->visible) DrawSeries(p, map, *s);
-        for (const auto &s : series_) if (s->visible) DrawMarkers(p, map, *s);
-        if (fade) p.PopOpacity();
-        p.PopClip();
-        if (borderVisible && Width(box) >= 1 && Height(box) >= 1)
-            p.StrokeRound(box, 0, borderColor.value_or(p.pal->controlStrong));
-    }
-    p.PopClip();
-}
+#include "chart/drawing.inc"
+#include "chart/interaction.inc"
 
 } // namespace micula

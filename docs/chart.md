@@ -72,6 +72,36 @@ value being drawn at a valid index. `Clear()` empties the series.
 Zero means unlimited. Data changes invalidate the chart. After direct style changes,
 call `Invalidate()`, or `InvalidateLayout()` for a height change.
 
+## Interaction and a second scale
+
+```cpp
+chart->interaction = {true, true, true, true, ChartDrag::Pan};
+chart->animation.range = true;
+chart->guides.push_back({80, Rgb(0xe08b16), L"Limit"});
+chart->onSelect = [](const ChartMarker &m) { /* read m.value here */ };
+
+auto &temperature = chart->AddLine();
+temperature.useRightAxis = true;
+chart->rightAxis.range = {20, 90};
+chart->rightAxis.labelsVisible = true;
+chart->rightAxis.title = L"C";
+```
+
+All interaction options default to off. In order, they are `tooltip`, `crosshair`,
+`selectable`, `wheelZoom` and `drag` (None, Pan or BoxZoom). The wheel passes through
+to a parent outside the plot. Zoom is anchored at the pointer. Drag a rectangle in
+either direction to frame a region in BoxZoom mode. Double-click or call `ResetZoom()`
+to return to the configured ranges. While zoomed, the inspected window stays fixed
+even as the live ranges advance. Only the X scale is shared. `Transform(true)` maps
+the right scale. A guide can be vertical or use the right scale.
+
+`Nearest(point)` returns the closest visible sample in plot DIPs. Hover and selection
+use displayed positions and report original data values, including during a morph.
+Selection follows a series and X coordinate through rolling updates. `Selection()`
+returns an empty optional if that point is absent or outside the viewport.
+`ClearSelection()` drops the association. A marker borrows its series until
+`ClearSeries()` or chart destruction.
+
 ## Animation
 
 All chart transitions default to off and respect Micula's global `Animations()` setting.
@@ -82,6 +112,7 @@ The shared `animation.duration` is in seconds and defaults to `motion::kNormal`.
 |---|---|---|
 | First data or `Replay()` | `animation.appear = ChartAppear::Reveal` or `Fade` | Wipe from the left or fade all series together. The grid stays still. |
 | Replace data | `animation.morph = true` | Interpolate Y only when every X still matches. Retarget from the displayed values. |
+| Wheel, box zoom or reset | `animation.range = true` | Transition both Y ranges and X together. Drag panning tracks the hand directly. |
 | Shift a fixed X range | `animation.scroll = true` | Move all series together without changing any sample. |
 
 Set `line.morph` to override the chart default for that series. Pass a final boolean

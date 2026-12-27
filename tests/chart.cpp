@@ -96,6 +96,63 @@ static void Transitions() {
     CHECK(!chart.Animating());
 }
 
+static void Interaction() {
+    Chart c;
+    c.rect = Rect(10, 20, 200, 100);
+    auto &a = c.AddLine();
+    auto &b = c.AddLine();
+    a.SetData({{0, 0}, {5, 20}, {10, 100}});
+    b.useRightAxis = true;
+    b.SetData({{1, 1000}, {5, 1800}, {9, 2000}});
+    CHECK(c.Transform().y.max == 100 && c.Transform(true).y.min == 1000);
+    CHECK(c.Transform().x.min == c.Transform(true).x.min);
+    CHECK(!c.OnWheel(100, 60, 1) && !c.Nearest({0, 0}));
+    c.interaction = {true, true, true, true, ChartDrag::Pan};
+    const auto hit = c.Nearest({111, 41});
+    CHECK(hit && hit->index == 1 && &hit->series == &b);
+    int calls = 0;
+    c.onSelect = [&](const ChartMarker &m) { ++calls; CHECK(m.value.y == 1800); };
+    c.OnPress(111, 41);
+    c.OnRelease();
+    c.OnClick();
+    CHECK(calls == 1 && c.Selection()->index == 1);
+    c.OnPress(110, 70);
+    c.OnDrag(160, 95);
+    c.OnRelease();
+    c.OnClick();
+    CHECK(calls == 1 && c.Zoomed() && c.Transform().x.min == -2.5);
+    CHECK(c.Transform(true).y.min == 1250 && c.Transform().y.min == 25);
+    c.OnDoubleClick();
+    CHECK(!c.Zoomed() && c.Transform().x.min == 0);
+    c.interaction.drag = ChartDrag::BoxZoom;
+    c.OnPress(160, 95);
+    c.OnDrag(60, 45);
+    c.OnPressCanceled();
+    CHECK(!c.Zoomed() && !c.Dragging());
+    c.OnPress(160, 95);
+    c.OnDrag(60, 45);
+    c.OnRelease();
+    CHECK(c.Transform().x.min == 2.5 && c.Transform(true).y.max == 1750);
+    c.ResetZoom();
+    c.animation.range = true;
+    CHECK(!c.OnWheel(0, 0, 1));
+    CHECK(c.OnWheel(60, 45, 1) && c.Animating());
+    c.Tick(.05f);
+    const auto from = c.Transform().x.min;
+    CHECK(c.OnWheel(60, 45, 1) && c.Transform().x.min == from);
+    c.Tick(.4f);
+    CHECK(std::abs(c.Transform().x.min - .9) < .0001);
+    CHECK(std::abs(c.Transform().ToValue({60, 45}).x - 2.5) < .0001);
+    c.ResetZoom();
+    c.FinishAnimations();
+    b.SetCapacity(2);
+    CHECK(c.Selection()->index == 0);
+    b.Push(10, 1200);
+    CHECK(!c.Selection());
+    c.ClearSeries();
+    CHECK(!c.Nearest({111, 41}));
+}
+
 static void Render() {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
@@ -168,6 +225,15 @@ static void Render() {
     }
     read->Unmap();
 
+    chart.hover = true;
+    chart.interaction = {true, true, true, true, ChartDrag::Pan};
+    chart.OnPointerMove(34, 31);
+    chart.guides.push_back({50, Rgb(0xff7722), L""});
+    render();
+    CHECK(alpha(34, 30) > 0);
+    read->Unmap();
+    chart.hover = false;
+
     chart.title = L"Data";
     chart.legendVisible = true;
     chart.xAxis.labelsVisible = chart.yAxis.labelsVisible = true;
@@ -198,5 +264,6 @@ int main() {
     Animations(true);
     DataAndAxes();
     Transitions();
+    Interaction();
     Render();
 }
