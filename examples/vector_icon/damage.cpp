@@ -63,7 +63,7 @@ static void Slots() {
     auto *field=w.Add(new TextBox);
     field->showClearButton=true;
     field->clearButtonRequiresFocus=false;
-    field->clearGlyph=clear;
+    field->clearIcon=clear;
     field->SetText(L"Hello");
     w.ArrangeTree();
     PlaceSubtree(w.content.get());
@@ -227,7 +227,7 @@ int main() {
     auto *card=view->Add(new Card(glyph::kSettings,L"Status"));
     for (int i=0;i<60;++i) view->Add(new Label(L"Row"));
     auto icon=vector_icon::Animated<icons::ring>(24,icons::sweep);
-    b->glyph=icon;
+    b->icon=icon;
     auto arrange=[&] {
         w.ArrangeTree();
         PlaceSubtree(w.content.get());
@@ -267,7 +267,7 @@ int main() {
     CHECK(!w.Partial());
     w.Paint();
     CHECK(w.Partial() && Height(w.last)>25);
-    b->glyph=glyph::kSettings;
+    b->icon=glyph::kSettings;
     w.Invalidate();
     check(card,card->IconBox());
     Animations(false);

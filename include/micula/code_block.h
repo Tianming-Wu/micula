@@ -32,7 +32,7 @@ struct CodeBlock : Label {
             copy_ = Add(new Button(L"", ButtonStyle::Subtle, [this] {
                 if (auto *s = surface(); s && s->hwnd) SetClipboardText(s->hwnd, GetText());
             }));
-            copy_->glyph = glyph::kCopy;
+            copy_->icon = glyph::kCopy;
             copy_->SetAccessibleName(L"Copy code");
             copy_->SetTips(L"Copy code");
         } else {

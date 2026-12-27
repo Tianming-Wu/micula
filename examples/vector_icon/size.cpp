@@ -5,9 +5,9 @@
 int main() {
     micula::Button b(L"Probe",micula::ButtonStyle::Standard,[]{});
 #ifdef PROBE_used
-    b.glyph=micula::vector_icon::Animated<icons::ring>(24,icons::sweep);
+    b.icon=micula::vector_icon::Animated<icons::ring>(24,icons::sweep);
 #else
-    b.glyph=micula::glyph::kSettings;
+    b.icon=micula::glyph::kSettings;
 #endif
     return b.Animating() ? 1 : 0;
 }

@@ -20,7 +20,7 @@ int main() {
         try { (void)vi::CompilePath(input); CHECK(false); } catch (const char *) {}
     }
     Button b(L"test",ButtonStyle::Standard,[]{});
-    b.glyph=vi::Animated<icons::ring>(24,icons::sweep);
+    b.icon=vi::Animated<icons::ring>(24,icons::sweep);
     Animations(true);
     CHECK(b.Animating());
     Animations(false);

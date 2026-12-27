@@ -9,7 +9,7 @@
 // every time a pane opens.
 //
 // **A page with an icon of its own subclasses `IconShape`, not `Icon`.** An `Icon` is kept *by
-// value* -- `Card::icon`, `Button::glyph`, `NavItem::glyph`, a menu's row -- and a class with
+// value* -- `Card::icon`, `Button::icon`, `NavItem::icon`, a menu's row -- and a class with
 // virtual functions that is copied by value drops the override without a word: measured, MSVC
 // warns about nothing at `/W4`. `IconShape` sits behind a `shared_ptr` instead, so there is
 // nothing to slice and nothing to keep alive by hand.

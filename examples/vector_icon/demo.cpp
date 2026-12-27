@@ -54,7 +54,7 @@ struct Demo : Window {
         auto *field = liked->Add(new TextBox);
         field->showClearButton = true;
         field->clearButtonRequiresFocus = false;
-        field->clearGlyph = clear;
+        field->clearIcon = clear;
         field->SetText(L"Clear with a path icon");
         liked->Add(new Card(favorite,L"Vector icons",L"These tabs and the clear button use custom paths."));
 

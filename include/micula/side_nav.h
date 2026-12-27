@@ -54,7 +54,7 @@ struct IconMotion {
 //     pane->items = { { glyph::kSettings, L"General" }, NavItem::Heading(L"Pages"),
 //                     { kIconCalendar, L"Schedule" } };
 struct NavItem {
-    Icon glyph;
+    Icon icon;
     detail::ControlText label;
     bool header = false;
     IconMotion selectionMotion{};
@@ -759,7 +759,7 @@ public:
         if (Animations()) {
             Build();
             for (const auto &row : rows) {
-                if (row.index != i || !row.item->glyph) continue;
+                if (row.index != i || !row.item->icon) continue;
                 const auto &effect = row.item->selectionMotion;
                 if (effect.sample && effect.seconds > 0 && std::isfinite(effect.seconds)) {
                     playing_ = i;
@@ -881,7 +881,7 @@ public:
     // --- animation ------------------------------------------------------------------
     float IconLeft() const { return rect.left + (std::max)(12.f, (RailW()-20.f)/2); }
     RectF IconSlot(const Row &r, const Fonts &fonts) const {
-        return r.item->glyph.Centered(Rect(IconLeft(), r.top, 20, rowH), fonts, fonts.icon);
+        return r.item->icon.Centered(Rect(IconLeft(), r.top, 20, rowH), fonts, fonts.icon);
     }
     RectF MotionBox(const Row &r) const {
         const auto band = Band();
@@ -923,14 +923,14 @@ public:
         // MarkY above has refreshed rows for this pass, including footer offsets.
         const auto band = Band();
         for (const auto &r : rows) {
-            if (r.index < 0 || !r.item->glyph) continue;
+            if (r.index < 0 || !r.item->icon) continue;
             if (r.index == playing_ && IconPlaying() && r.item->selectionMotion.sample) {
                 const auto box = MotionBox(r);
                 if (Height(box) > 0 && micula::Width(box) > 0 && ContinuousAnimation(box)) return true;
             }
             const RectF clip = r.pinned ? RectF{band.left, band.bottom, band.right, rect.bottom} : band;
             if (r.top >= clip.bottom || r.top + rowH <= clip.top) continue;
-            if (r.item->glyph.AnimatingIn(*this, [&]{ return IconSlot(r,surface()->fonts); }, &clip))
+            if (r.item->icon.AnimatingIn(*this, [&]{ return IconSlot(r,surface()->fonts); }, &clip))
                 return true;
         }
         return false;
@@ -1245,7 +1245,7 @@ public:
                 p.FillRound({ rect.left + 4, top + 2, box.right - 4, top + rowH - 2 },
                             metric::kRadiusControl, Fade(back, fill));
             }
-            if (r.item->glyph) {
+            if (r.item->icon) {
                 // Centred in the icon's box by measuring, the way the button at the top of the
                 // rail is. The icon format is left-aligned like every other text format here,
                 // and the glyphs do not fill their advance, so drawn from the box's own edge
@@ -1263,11 +1263,11 @@ public:
                         p.Translate(pose.x, pose.y);
                         p.Rotate(pose.degrees, center.x, center.y);
                         p.Scale(pose.scale, pose.scale, center.x, center.y);
-                        r.item->glyph.Paint(p,slot,label,p.font->icon);
+                        r.item->icon.Paint(p,slot,label,p.font->icon);
                         p.Restore(saved);
                         p.PopClip();
                     }
-                } else r.item->glyph.Paint(p,slot,label,p.font->icon);
+                } else r.item->icon.Paint(p,slot,label,p.font->icon);
             }
             p.Text(r.item->label.Get(LanguageContext()),
                    { labelX, top - metric::kTextLift, box.right - 8,

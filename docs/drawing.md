@@ -326,7 +326,7 @@ plus an offset.
 card->icon = glyph::battery::Levels;                     // a slot that will move
 card->icon.Face(percent / 10);                          // six tenths of a battery
 
-button->glyph = glyph::align::Sides[glyph::align::Side::Center];   // a slot that will not
+button->icon = glyph::align::Sides[glyph::align::Side::Center];   // a slot that will not
 ```
 
 `Icon` is still 24 bytes: the index lives in the one allocation a set slot makes, and a slot
@@ -357,7 +357,7 @@ inline constexpr auto steps = vi::CompilePath("M1 13 H5 V9 H10 V4 H15");
 inline constexpr auto ring = vi::CompilePath("M12 2 A10 10 0 0 1 12 22 A10 10 0 0 1 12 2 Z");
 
 void SetIcons(micula::Button &button, micula::Card &card) {
-    button.glyph = vi::Static<steps>(16);
+    button.icon = vi::Static<steps>(16);
     card.icon = vi::Animated<ring>(24, [](double seconds, micula::ColorF) {
         vi::Frame f;
         f.start = float(std::fmod(seconds, 1.0));
@@ -372,8 +372,9 @@ Use [selection motion](controls.md#play-an-icon-once-when-a-page-is-selected) fo
 navigation effects. A continuous sampler requests frames as long as the icon remains visible
 and animations are enabled. See [path syntax and limits](../examples/vector_icon/README.md).
 
-`TabItem::icon`, `TabStrip::AddTab`, `CaptionButton::icon` and `TextBox::clearGlyph` now
-accept `Icon`. Existing glyph assignments work unchanged. Code reading these members
+Use `Button::icon`, `NavItem::icon` and `TextBox::clearIcon` for custom shapes and glyphs.
+`TabItem::icon`, `TabStrip::AddTab` and `CaptionButton::icon` also accept `Icon`.
+Assign `glyph::` constants directly. Code reading these members
 as raw glyphs must keep its own glyph value or use the icon's measurement and painting API.
 Rebuild consumers that exchange these structures across binary boundaries.
 

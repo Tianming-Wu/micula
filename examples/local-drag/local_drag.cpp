@@ -270,7 +270,7 @@ struct Demo : Window {
                     const auto from = rows->IndexOf(row);
                     if (!up || from) rows->Move(from, up ? from - 1 : from + 1);
                 }));
-                button->glyph = Glyph(up ? L"\uE74A" : L"\uE74B");
+                button->icon = Glyph(up ? L"\uE74A" : L"\uE74B");
                 button->SetAccessibleName(up ? L"Move up" : L"Move down");
                 return button;
             };

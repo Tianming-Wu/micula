@@ -66,7 +66,7 @@ struct TabsDemo : Window {
         tabs->onCloseRequested(i);
     }
 
-    View *Open(std::wstring title, Glyph icon, bool closable = true) {
+    View *Open(std::wstring title, Icon icon, bool closable = true) {
         auto *page = pages->AddPage(new View);
         page->SetLayout(new StackLayout);
         const int index = tabs->AddTab(title, icon, closable);

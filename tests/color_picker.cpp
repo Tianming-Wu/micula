@@ -323,7 +323,7 @@ static void CheckFields(Host &w) {
     auto *mode = static_cast<Segmented *>(ring[1]);
     auto field = [&](int i) { return static_cast<TextBox *>(ring[i ? 3 + i : 2]); };
     auto *copy = static_cast<Button *>(ring[3]);
-    CHECK(copy->onClick && !copy->glyph.empty());
+    CHECK(copy->onClick && !copy->icon.empty());
     CHECK(Width(field(0)->rect) == 120 && Width(copy->rect) == 32);
     CHECK(copy->rect.left == field(0)->rect.right + 4 && copy->rect.top == field(0)->rect.top);
     const auto copyBox = w.DrawnBox(copy);

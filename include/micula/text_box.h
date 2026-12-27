@@ -121,7 +121,7 @@ struct TextBox : Widget {
         Invalidate();
     }
     bool clearButtonRequiresFocus = true;
-    Icon clearGlyph = glyph::kClear;
+    Icon clearIcon = glyph::kClear;
     std::function<void()> onClear;
     // What a screen reader is told it is -- the glyph says nothing out loud -- and a library has no
     // language, so the page puts its own word here.
@@ -1866,9 +1866,9 @@ struct ClearButton : Widget {
     TextBox *field = nullptr;
 
     bool Animating() const override {
-        return Widget::Animating() || (field && field->clearGlyph.AnimatingIn(*this, [this] {
+        return Widget::Animating() || (field && field->clearIcon.AnimatingIn(*this, [this] {
             const auto &fonts = surface()->fonts;
-            return field->clearGlyph.Centered(rect, fonts, fonts.icon);
+            return field->clearIcon.Centered(rect, fonts, fonts.icon);
         }));
     }
 
@@ -1896,8 +1896,8 @@ struct ClearButton : Widget {
                         Fade(Mix(c.subtleHover, c.subtlePressed, pressT), hoverT));
         // Centred by measuring the glyph, because the icon format aligns leading like every other
         // format and a glyph is not a paragraph.
-        const auto &glyph = field->clearGlyph;
-        glyph.Paint(p, glyph.Centered(rect, *p.font, p.font->icon),
+        const auto &icon = field->clearIcon;
+        icon.Paint(p, icon.Centered(rect, *p.font, p.font->icon),
                     enabled ? (hoverT > 0.0f ? c.textPrimary : c.textSecondary) : c.textDisabled,
                     p.font->icon);
     }

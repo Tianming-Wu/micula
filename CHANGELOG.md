@@ -6,6 +6,11 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Rename `Button::glyph` and `NavItem::glyph` to `icon`, and `TextBox::clearGlyph` to
+  `clearIcon`. Update member access before rebuilding. `Glyph` and `glyph::` remain available.
+
 ### Added
 
 - Added optional C++17 vector path icons, time-sampled strokes and bounded icon repainting.

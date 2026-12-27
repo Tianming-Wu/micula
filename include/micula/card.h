@@ -96,8 +96,8 @@ public:
     // "Clean up" and whose line is "Every week" -- the first of two strings landing in the icon
     // slot -- and no arrangement of overloads can fix that, because the wrong call is an exact
     // match. A `Glyph` cannot be built from a string, so the wrong call is not a candidate.
-    Card(Icon glyph, micula::Text line, micula::Text under = std::wstring())
-        : icon(std::move(glyph)), text_(std::move(line)), detail_(std::move(under)) {
+    Card(Icon image, micula::Text line, micula::Text under = std::wstring())
+        : icon(std::move(image)), text_(std::move(line)), detail_(std::move(under)) {
         SetLayout(new CardLayout());
     }
 
