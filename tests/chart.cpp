@@ -206,6 +206,47 @@ static void SeriesTypes() {
     CHECK(!c.ScrollTo(120));
 }
 
+static void StreamingAndTicks() {
+    Chart c;
+    c.rect = Rect(0, 0, 300, 100);
+    CHECK(!c.StartScrolling());
+    c.xAxis.range = {0, 10};
+    CHECK(c.StartScrolling(2) && c.Animating());
+    Sleep(15);
+    c.Tick(0);
+    CHECK(c.Transform().x.min > 0 && c.Transform().x.max == c.Transform().x.min + 10);
+    c.StopScrolling();
+    CHECK(!c.Animating());
+    CHECK(c.StartScrolling() && c.ScrollTo(20) && !c.Scrolling());
+    Animations(false);
+    CHECK(!c.StartScrolling());
+    Animations(true);
+
+    ChartAxis a;
+    a.autoTicks = true;
+    CHECK(a.Ticks({-3, 9}, 360) == std::vector<double>({0, 5}));
+    CHECK(a.Ticks({1, 1000, true}, 360) == std::vector<double>({1, 10, 100, 1000}));
+    a.time = ChartTime::UtcDate;
+    auto months = a.Ticks({1704067200, 1711929600}, 288);
+    CHECK(months.size() == 4 && months[2] - months[1] == 29*86400);
+    CHECK(a.Label(months[2]) == L"2024-03-01");
+    a.time = ChartTime::UtcDateTime;
+    CHECK(a.Label(3600) == L"1970-01-01 01:00:00");
+
+    c.xAxis.range = {};
+    auto &dots = c.AddScatter();
+    CHECK(dots.SetData({{4, 10}, {1, 20}, {4, 30}, {8, 40}, {2, 0}}));
+    CHECK(c.Transform().x.min == 1 && c.Transform().x.max == 8);
+    c.interaction.selectable = true;
+    auto p = c.Transform().ToPoint({4, 30});
+    c.OnPress(p.x, p.y);
+    c.OnClick();
+    CHECK(c.Selection() && c.Selection()->index == 2);
+    dots.SetCapacity(4);
+    CHECK(dots.Push(0, 50) && c.Selection() && c.Selection()->index == 0);
+    CHECK(dots.Push(0, 60) && !c.Selection());
+}
+
 static void Render() {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID2D1DeviceContext> dc;
@@ -325,6 +366,15 @@ static void Render() {
     render();
     CHECK(alpha(60, 65) > 0 && alpha(60, 80) == 0);
     read->Unmap();
+    const auto builds = band.GeometryBuilds();
+    band.color = Rgb(0x00ffaa);
+    render();
+    CHECK(band.GeometryBuilds() == builds);
+    read->Unmap();
+    base.SetData({{10, 20}, {90, 20}});
+    render();
+    CHECK(band.GeometryBuilds() == builds + 1 && alpha(60, 80) > 0);
+    read->Unmap();
     band.visible = base.visible = false;
     line.visible = true;
 
@@ -369,5 +419,6 @@ int main() {
     Transitions();
     Interaction();
     SeriesTypes();
+    StreamingAndTicks();
     Render();
 }

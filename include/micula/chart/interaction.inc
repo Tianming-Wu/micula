@@ -88,8 +88,6 @@ inline std::optional<ChartMarker> Chart::Hit(const Ranges &r, PointF point, bool
         if (!s.visible || (selected && &s != selection_)) continue;
         const auto map = Map(r, s.useRightAxis);
         const auto &data = s.data_;
-        auto it = std::lower_bound(data.begin(), data.end(), x,
-            [](ChartPoint v, double key) { return v.x < key; });
         const auto consider = [&](size_t i) {
             auto v = s.Plotted(i);
             if (selected && v.x != x) return;
@@ -102,6 +100,16 @@ inline std::optional<ChartMarker> Chart::Hit(const Ranges &r, PointF point, bool
             distance = d;
             best.emplace(ChartMarker{s, i, s.data_[i], pt, s.color.value_or(CurrentPalette().accent)});
         };
+        if (s.kind_ == ChartType::Scatter) {
+            if (selected) {
+                if (selectedIndex_ < data.size()) consider(selectedIndex_);
+            } else {
+                for (size_t i = 0; i < data.size(); ++i) consider(i);
+            }
+            continue;
+        }
+        auto it = std::lower_bound(data.begin(), data.end(), x,
+            [](ChartPoint v, double key) { return v.x < key; });
         if (it != data.end()) consider(size_t(it - data.begin()));
         if (selected) continue;
         // Search outwards until X distance alone exceeds the best screen distance.
@@ -123,6 +131,7 @@ inline void Chart::OnClick() {
     if (!hit) { ClearSelection(); return; }
     selection_ = &hit->series;
     selectedX_ = hit->value.x;
+    selectedIndex_ = hit->index;
     Invalidate();
     if (onSelect) onSelect(*hit);
 }

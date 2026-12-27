@@ -51,8 +51,10 @@ b.SetData({{0, 12}, {1, 16}, {2, 10}});
 
 Category centers are integers starting at zero. The range includes a half category at
 either end. Bar widths are measured in X units (`barWidth`, default 0.7).
-Scatter uses the same strictly increasing X data contract as lines and starts with
-a marker radius of 3 DIPs.
+Scatter accepts finite points in any order, including repeated X coordinates.
+Markers default to a 3 DIP radius. Drawing, hit tests and capacity eviction follow
+insertion order. Selecting a scatter point tracks that sample across appends and
+front evictions. Replacing the entire scatter dataset clears its selection.
 
 `StackOn` adds a bar or area to an earlier series of the same type. `FillTo` uses an
 earlier line or area as the lower edge of an area without adding the values. Both
@@ -65,9 +67,15 @@ Stacking adds signed values in order, with no separate positive and negative tot
 
 For logarithmic spacing set a positive fixed range such as `{1, 1000, true}`.
 Use positive samples on that axis. `ScrollTo` requires a linear X axis. For numeric
-Unix seconds set `axis.time` to `ChartTime::UtcTime` or `ChartTime::UtcDate`.
-These format ticks in UTC between 1970 and 2999. Divisions stay equally spaced
-in seconds. Supply `format` for a local time zone or other units.
+Unix seconds set `axis.time` to `ChartTime::UtcTime`, `UtcDate` or `UtcDateTime`.
+These format ticks in UTC between 1970 and 2999 with up to one-second precision.
+Supply `format` for a local time zone or other units.
+
+Set `axis.autoTicks = true` to adapt spacing to plot size and zoom. Numeric ticks
+use multiples of 1, 2 and 5, logarithmic ticks use exponent space, and time ticks
+align to UTC intervals including calendar months and years. Categories take
+precedence. `axis.Ticks(range, spanInDIPs, spacingInDIPs)` returns tick values
+before text collision filtering. Leave automatic spacing off for fixed divisions.
 
 ## Titles, ticks and markers
 
@@ -96,8 +104,8 @@ position and color. Keep drawing callbacks read-only.
 
 Call series methods on the UI thread. `Push(y)` starts at X = 0 and advances by one.
 `Push(x, y)` uses an explicit coordinate. `SetData(points)` replaces the whole series.
-All three return false and preserve existing data for non-finite values or X coordinates
-that do not strictly increase. `Data()` exposes the current samples, `Displayed(i)` the
+All three reject non-finite values without changing the data. Lines, bars and areas
+also require strictly increasing X coordinates. `Data()` exposes the current samples, `Displayed(i)` the
 value being drawn at a valid index. `Clear()` empties the series.
 
 `SetCapacity(n)` retains the latest n samples, dropping old ones from the front.
@@ -109,6 +117,17 @@ the renderer keeps each column's first, minimum, maximum and last in sample orde
 It caches their indices until a data, width or X range change. This optimization
 skips smooth paths, bound areas and active value morphs. Hit testing, markers and
 labels still see every sample. Leave per-point decoration off on large traces.
+
+Line and area paths use a single-entry Direct2D geometry cache per series. Changing
+a brush or opacity reuses the path. Data, bound layers, ranges, plot geometry,
+interpolation and factory changes invalidate it. Morph and grow frames rebuild the
+path. Bars and scatter markers use direct primitives. Set `cacheGeometry = false`
+to opt out or inspect `GeometryBuilds()` to count path builds.
+
+With tests enabled, build the optional `micula-chart-benchmark` target in Release.
+It measures 100,000 retained points at 960 by 320 pixels, including synchronous
+pixel readback, after five warm-up frames. The stream case appends 1,000 samples
+and advances the window per frame. Compare p50 and p95 on the same machine.
 
 ## Interaction and a second scale
 
@@ -135,7 +154,7 @@ the right scale. A guide can be vertical or use the right scale.
 
 `Nearest(point)` returns the closest visible sample in plot DIPs. Hover and selection
 use displayed positions and report original data values, including during a morph.
-Selection follows a series and X coordinate through rolling updates. `Selection()`
+Outside scatter plots, selection follows a series and X coordinate through rolling updates. `Selection()`
 returns an empty optional if that point is absent or outside the viewport.
 `ClearSelection()` drops the association. A marker borrows its series until
 `ClearSeries()` or chart destruction.
@@ -161,6 +180,17 @@ Set `line.morph` to override the chart default for that series. Pass a final boo
 to `SetData(points, false)` or `ScrollTo(right, false)` for a single operation.
 An append finishes that series' pending morph. `FinishAnimations()` settles the entire
 chart immediately. No timer is needed to advance a transition.
+
+### Continuous scrolling
+
+`chart->StartScrolling(1.0)` moves a fixed linear X window by one unit per real
+second, using the monotonic clock independently of sample cadence. Negative rates
+reverse direction. The call returns false for an invalid range or rate and when
+global motion is disabled. `StopScrolling()` freezes the latest window.
+`ScrollTo()` and `FinishAnimations()` also stop continuous scrolling. Zoom holds
+the inspected window while the underlying time range advances. Reset to rejoin it.
+A hidden chart catches up when it next ticks. Stop it explicitly to pause elapsed
+time. The monitor demo pauses its clock on page changes.
 
 ### Rolling monitor
 

@@ -10,7 +10,8 @@ library can be: a minor version may break.
 
 - `Chart` draws line, area, scatter and bar series with optional stacking, point markers,
   labels, legends and guides. It supports linked dual-axis navigation, bounded histories,
-  opt-in animations and peak-preserving reduction of dense linear traces.
+  opt-in animations, continuous scrolling, adaptive numeric and UTC ticks, unordered scatter
+  points, cached paths and peak-preserving reduction of dense linear traces.
 - `TreeNode::SiblingIndex()` returns the zero-based position under the current parent or at the root.
 - Surface hosts share in-app drag gestures, drop target resolution and edge scrolling.
 - `Surface::AdvanceFrame` advances layout, hover, animation and layer cleanup using elapsed seconds.

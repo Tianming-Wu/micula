@@ -24,7 +24,7 @@ struct KeyLabel : Label {
 struct ChartDemo : Window {
     const wchar_t *ClassName() const override { return L"Micula.ChartDemo"; }
     const wchar_t *Title() const override { return L"Micula  ·  Chart"; }
-    void MinSize(int *w, int *h) const override { *w = 590; *h = 525; }
+    void MinSize(int *w, int *h) const override { *w = 680; *h = 525; }
 
     Timer clock;
     PageHost *pages = nullptr;
@@ -36,7 +36,14 @@ struct ChartDemo : Window {
     Button *replay = nullptr;
     std::mt19937 random{42};
     int second = 0;
-    bool running = true;
+    bool running = true, continuous = false;
+
+    void SyncWindow() {
+        if (usage->Data().empty()) return;
+        gpu->ScrollTo(usage->Data().back().x, false);
+        if (running && continuous && gpu->animation.scroll && pages->Current() == monitor)
+            gpu->StartScrolling();
+    }
 
     void Motion(bool on) {
         replay->enabled = on && Animations();
@@ -45,6 +52,7 @@ struct ChartDemo : Window {
         gpu->animation.appear = on ? ChartAppear::Fade : ChartAppear::None;
         gpu->animation.scroll = on;
         usage->pulseOnPush = on;
+        SyncWindow();
         if (!on) {
             network->FinishAnimations();
             gpu->FinishAnimations();
@@ -70,7 +78,9 @@ struct ChartDemo : Window {
             ? 94 : int(74 + 3 * std::cos(second * .41));
         if (cycle == 6 || cycle == 7) value = cycle == 6 ? 41 : 16;
         value += std::uniform_int_distribution<int>(-4, 4)(random);
-        usage->Push(second, value);
+        const auto &data = usage->Data();
+        const double stamp = data.empty() ? 0 : data.back().x + 1;
+        usage->Push(gpu->Scrolling() ? (std::max)(gpu->xAxis.range.max, data.back().x + .001) : stamp, value);
         reading->SetText(std::to_wstring(value) + L"%");
     }
 
@@ -83,6 +93,7 @@ struct ChartDemo : Window {
         Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样"}, 0, [this](int index) {
             View *targets[] = {monitor, daily, weekly, dense};
             pages->Show(targets[index], PageTransition::None);
+            SyncWindow();
             if (targets[index] == weekly) {
                 totals->Replay();
                 layers->Replay();
@@ -97,7 +108,8 @@ struct ChartDemo : Window {
         auto *tools = monitor->Add(new View);
         tools->SetLayout(new RowLayout);
         tools->Add(new ToggleSwitch(L"动画", true, [this](bool on) { Motion(on); }));
-        tools->Add(new ToggleSwitch(L"实时采样", true, [this](bool on) { running = on; }));
+        tools->Add(new ToggleSwitch(L"实时采样", true, [this](bool on) { running = on; SyncWindow(); }));
+        tools->Add(new ToggleSwitch(L"匀速", false, [this](bool on) { continuous = on; SyncWindow(); }));
         tools->Add(new View);
         replay = tools->Add(new Button(L"重播入场", ButtonStyle::Standard, [this] {
             network->Replay();
@@ -269,7 +281,9 @@ struct ChartDemo : Window {
         scope->title = L"100,000 个样本";
         scope->interaction = {true, true, true, true, ChartDrag::Pan};
         scope->xAxis = {{0, 100000}, 5};
+        scope->xAxis.autoTicks = true;
         scope->yAxis = {{-1.2, 1.2}, 6};
+        scope->yAxis.autoTicks = true;
         scope->xAxis.labelsVisible = scope->yAxis.labelsVisible = true;
         auto &signal = scope->AddLine();
         signal.downsample = true;
@@ -293,7 +307,8 @@ struct ChartDemo : Window {
         clock.Start(this, 1000, [this] {
             if (!running || pages->Current() != monitor) return;
             Sample();
-            gpu->ScrollTo(second++);
+            ++second;
+            if (!gpu->Scrolling()) gpu->ScrollTo(usage->Data().back().x);
         });
     }
 };

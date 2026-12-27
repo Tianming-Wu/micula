@@ -47,6 +47,46 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
     const bool smooth = s.interpolation == ChartInterpolation::Monotone;
     const bool reduce = s.downsample && !smooth && !s.lower_ && !s.blend_.Moving() &&
                         last - first > Width(map.plot) * 4;
+    // Direct2D geometries are factory resources. Reuse them across brush and
+    // opacity changes, never across a factory change or an active data tween.
+    auto &cache = s.geometry_;
+    bool reusable = s.cacheGeometry && !(animation.appear == ChartAppear::Grow && entrance_.Moving());
+    size_t depth = 0;
+    bool same = true;
+    for (auto *layer = &s; layer; layer = layer->lower_) {
+        if (layer->blend_.Moving()) reusable = false;
+        const auto key = std::make_tuple(layer, layer->revision_, layer->baseline,
+                                         layer->useRightAxis, layer->stacked_);
+        if (depth == cache.dependencies.size()) {
+            cache.dependencies.push_back(key);
+            same = false;
+        } else if (cache.dependencies[depth] != key) {
+            cache.dependencies[depth] = key;
+            same = false;
+        }
+        ++depth;
+    }
+    const auto equal = [](ChartRange a, ChartRange b) {
+        return a.min == b.min && a.max == b.max && a.logarithmic == b.logarithmic;
+    };
+    const auto &old = cache.map.plot;
+    if (reusable && same && depth == cache.dependencies.size() && cache.path &&
+        old.left == map.plot.left && old.top == map.plot.top &&
+        old.right == map.plot.right && old.bottom == map.plot.bottom &&
+        equal(cache.map.x, map.x) && equal(cache.map.y, map.y) &&
+        cache.smooth == smooth && cache.reduced == reduce && cache.filled == (fill.a > 0)) {
+        Microsoft::WRL::ComPtr<ID2D1Factory> source, destination;
+        cache.path->GetFactory(&source);
+        p.rt->GetFactory(&destination);
+        if (source.Get() == destination.Get()) {
+            if (fill.a > 0) p.rt->FillGeometry(cache.path.Get(), p.Brush(fill));
+            if (width > 0 && stroke.a > 0) p.rt->DrawGeometry(cache.path.Get(), p.Brush(stroke), width);
+            return;
+        }
+    }
+    cache.path.Reset();
+    cache.dependencies.resize(depth);
+    ++s.builds_;
     const auto *indices = reduce ? &s.Reduce(map, first, last) : nullptr;
     const auto count = indices ? indices->size() : last - first + 1;
     auto a = s.Plotted(first);
@@ -76,6 +116,13 @@ inline void Chart::DrawSeries(const Painter &p, const ChartTransform &map, const
         }
     }
     path.Paint(p, fill, width > 0 ? stroke : Rgb(0, 0), width);
+    if (reusable) {
+        cache.map = map;
+        cache.smooth = smooth;
+        cache.reduced = reduce;
+        cache.filled = fill.a > 0;
+        cache.path = std::move(path.geometry);
+    }
 }
 
 namespace detail {
@@ -114,13 +161,12 @@ inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map, ChartRa
     const auto grid = gridColor.value_or(p.pal->controlStroke);
     const auto axis = [&](const ChartAxis &a, ChartRange range, bool horizontal, bool rightSide = false) {
         const float span = horizontal ? Width(box) : Height(box);
-        const bool categories = !a.categories.empty();
-        if (!categories && (a.divisions < 1 || a.divisions > span)) return;
+        if (!a.gridVisible && !a.labelsVisible && !a.ticksVisible) return;
         const float gap = a.ticksVisible ? 5.f : 0.f;
         float edge = horizontal ? box.left : box.bottom;
-        const size_t count = categories ? a.categories.size() : size_t(a.divisions) + 1;
-        for (size_t i = 0; i < count; ++i) {
-            const double t = categories ? range.Fraction(double(i)) : double(i) / a.divisions;
+        const auto ticks = a.Ticks(range, span, horizontal ? 72.f : 32.f);
+        for (size_t i = 0; i < ticks.size(); ++i) {
+            const double t = range.Fraction(ticks[i]);
             if (t < 0 || t > 1) continue;
             const float x = box.left + float(t) * Width(box);
             const float y = box.bottom - float(t) * Height(box);
@@ -133,7 +179,7 @@ inline void Chart::DrawAxes(const Painter &p, const ChartTransform &map, ChartRa
                 else p.Fill(Rect(rightSide ? box.right : box.left - 4, (std::min)(y, box.bottom - 1), 4, 1), ink);
             }
             if (!a.labelsVisible) continue;
-            const auto text = a.Label(range.At(t));
+            const auto text = a.Label(ticks[i]);
             if (horizontal) {
                 const float w = (std::min)(Width(box), std::ceil(p.MeasureWidth(text, p.font->caption)) + 1);
                 const float left = std::clamp(x - w/2, box.left, (std::max)(box.left, box.right - w));
@@ -177,9 +223,12 @@ inline void Chart::DrawMarkers(const Painter &p, const ChartTransform &map, cons
         p.StrokeEllipse(pt.x, pt.y, radius, radius, pulse, 2);
     }
     if (!s.drawPoint && s.markerRadius <= 0 && !s.labelsVisible) return;
-    const auto first = std::lower_bound(data.begin(), data.end(), map.x.min,
+    const bool scatter = s.kind_ == ChartType::Scatter;
+    const auto first = scatter ? data.begin() : std::lower_bound(data.begin(), data.end(), map.x.min,
         [](ChartPoint pt, double x) { return pt.x < x; });
-    for (size_t i = size_t(first - data.begin()); i < data.size() && data[i].x <= map.x.max; ++i) {
+    for (size_t i = size_t(first - data.begin()); i < data.size(); ++i) {
+        if (!scatter && data[i].x > map.x.max) break;
+        if (data[i].x < map.x.min || data[i].x > map.x.max) continue;
         const auto v = s.Plotted(i);
         if (v.y < map.y.min || v.y > map.y.max) continue;
         const auto pt = Project(map, s, v);

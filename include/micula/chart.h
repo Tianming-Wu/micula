@@ -11,6 +11,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -36,7 +37,7 @@ struct ChartRange {
     }
 };
 
-enum class ChartTime { None, UtcTime, UtcDate };
+enum class ChartTime { None, UtcTime, UtcDate, UtcDateTime };
 
 struct ChartAxis {
     ChartRange range;                    // {} fits the series
@@ -48,6 +49,8 @@ struct ChartAxis {
     float labelWidth = 52;               // DIPs reserved for vertical-axis labels
     std::function<std::wstring(double)> format;
 
+    bool autoTicks = false;
+    std::vector<double> Ticks(ChartRange visible, float span, float spacing = 72) const;
     ChartTime time = ChartTime::None;
     std::vector<std::wstring> categories;
     void SetCategories(std::vector<std::wstring> names) {
@@ -67,7 +70,8 @@ struct ChartAxis {
             const auto stamp = static_cast<std::time_t>(value);
             std::tm utc{};
             if (gmtime_s(&utc, &stamp) == 0 &&
-                std::wcsftime(text, 48, time == ChartTime::UtcDate ? L"%Y-%m-%d" : L"%H:%M:%S", &utc))
+                std::wcsftime(text, 48, time == ChartTime::UtcDate ? L"%Y-%m-%d" :
+                             time == ChartTime::UtcDateTime ? L"%Y-%m-%d %H:%M:%S" : L"%H:%M:%S", &utc))
                 return text;
         }
         std::swprintf(text, 48, L"%.6g", value);
@@ -140,6 +144,8 @@ public:
     bool useRightAxis = false;
     float markerRadius = 0;
     double barWidth = .7;                // X units
+    bool cacheGeometry = true;
+    size_t GeometryBuilds() const { return builds_; }
     bool downsample = false;             // retain column extrema in dense linear traces
     ChartType Type() const { return kind_; }
     bool StackOn(const ChartSeries &lower) { return Bind(lower, true); }
@@ -198,6 +204,16 @@ private:
         std::vector<size_t> indices;
     };
     mutable Reduction reduced_;
+    mutable size_t builds_ = 0;
+    size_t revision_ = 0;
+    struct Geometry {
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        ChartTransform map{};
+        bool smooth = false, reduced = false, filled = false;
+        std::vector<std::tuple<const ChartSeries *, size_t, double, bool, bool>> dependencies;
+    };
+    mutable Geometry geometry_;
+    void DropFront();
     const std::vector<size_t> &Reduce(const ChartTransform &map, size_t first, size_t last) const;
     size_t capacity_ = 0;
     std::deque<ChartPoint> data_;
@@ -242,11 +258,26 @@ struct Chart : Widget {
 
     // Keep scrolling independent of sample arrival. Several feeds can append before
     // the caller advances their common time window once.
+    // Advance in X units per real second, independent of sampling and frame rate.
+    bool StartScrolling(double rate = 1) {
+        if (!std::isfinite(rate) || !rate || !xAxis.range.Fixed() || xAxis.range.logarithmic ||
+            !Animations()) return false;
+        scroll_.Set(1);
+        origin_ = xAxis.range;
+        startedAt_ = MonotonicSeconds();
+        rate_ = rate;
+        Invalidate();
+        return true;
+    }
+    void StopScrolling() { rate_ = 0; }
+    bool Scrolling() const { return rate_ != 0; }
+
     bool ScrollTo(double right, std::optional<bool> animate = {}) {
         const auto old = xAxis.range;
         if (!old.Fixed() || old.logarithmic) return false;
         const ChartRange next{right - (old.max - old.min), right};
         if (!next.Fixed()) return false;
+        StopScrolling();
         scrollStart_ = DisplayX().min;
         xAxis.range = next;
         Start(scroll_, animate.value_or(animation.scroll) && scrollStart_ != next.min);
@@ -260,6 +291,7 @@ struct Chart : Widget {
     }
 
     void FinishAnimations() {
+        StopScrolling();
         zoom_.Set(1);
         scroll_.Set(1);
         entrance_.Set(1);
@@ -272,6 +304,7 @@ struct Chart : Widget {
     }
 
     bool Animating() const override {
+        if (Scrolling() && !view_ && ContinuousAnimation(Width(rect), Height(rect))) return true;
         if (zoom_.Moving() || entrance_.Moving() || scroll_.Moving() || Widget::Animating()) return true;
         for (const auto &s : series_)
             if (s->blend_.Moving() || s->opacity_.Moving() || s->pulse_.Moving()) return true;
@@ -280,6 +313,12 @@ struct Chart : Widget {
 
     void Tick(float dt) override {
         Widget::Tick(dt);
+        if (Scrolling()) {
+            const double shift = rate_ * (MonotonicSeconds() - startedAt_);
+            const ChartRange next{origin_.min + shift, origin_.max + shift};
+            if (Animations() && next.Fixed()) xAxis.range = next;
+            else StopScrolling();
+        }
         const auto step = [&](motion::Track &track, bool active) {
             if (!track.Moving()) return;
             if (!active || !CanAnimate()) track.Set(track.to);
@@ -338,6 +377,9 @@ private:
     bool moved_ = false;
     const ChartSeries *selection_ = nullptr;
     double selectedX_ = 0;
+    size_t selectedIndex_ = 0;
+    ChartRange origin_{};
+    double startedAt_ = 0, rate_ = 0;
     std::optional<ChartMarker> Hit(const Ranges &r, PointF point, bool selected) const;
     void DrawOverlay(const Painter &p, const Ranges &r) const;
     void DrawGuides(const Painter &p, const Ranges &r) const;
@@ -389,22 +431,34 @@ private:
     void DrawSeries(const Painter &p, const ChartTransform &map, const ChartSeries &s) const;
 };
 
+inline void ChartSeries::DropFront() {
+    if (kind_ == ChartType::Scatter && owner_.selection_ == this) {
+        if (!owner_.selectedIndex_) owner_.selection_ = nullptr;
+        else --owner_.selectedIndex_;
+    }
+    data_.pop_front();
+}
+
 inline void ChartSeries::SetCapacity(size_t count) {
+    ++revision_;
+    geometry_.path.Reset();
     reduced_.width = 0;
     capacity_ = count;
     if (!count || data_.size() <= count) return;
     Finish();
-    while (data_.size() > count) data_.pop_front();
+    while (data_.size() > count) DropFront();
     owner_.Invalidate();
 }
 
 inline bool ChartSeries::Push(double x, double y) {
-    if (!std::isfinite(x) || !std::isfinite(y) || (!data_.empty() && x <= data_.back().x))
+    if (!std::isfinite(x) || !std::isfinite(y) || (kind_ != ChartType::Scatter && !data_.empty() && x <= data_.back().x))
         return false;
     Finish();
+    ++revision_;
+    geometry_.path.Reset();
     reduced_.width = 0;
     data_.push_back({x, y});
-    if (capacity_ && data_.size() > capacity_) data_.pop_front();
+    if (capacity_ && data_.size() > capacity_) DropFront();
     owner_.Start(pulse_, visible && pulseOnPush);
     owner_.Changed(true);
     return true;
@@ -413,7 +467,7 @@ inline bool ChartSeries::Push(double x, double y) {
 inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::optional<bool> animate) {
     for (size_t i = 0; i < points.size(); ++i) {
         const auto &v = points[i];
-        if (!std::isfinite(v.x) || !std::isfinite(v.y) || (i && v.x <= points[i-1].x))
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || (kind_ != ChartType::Scatter && i && v.x <= points[i-1].x))
             return false;
     }
     const auto count = capacity_ ? (std::min)(capacity_, points.size()) : points.size();
@@ -435,7 +489,10 @@ inline bool ChartSeries::SetData(const std::vector<ChartPoint> &points, std::opt
     if (!play) from_.clear();
     pulse_.Set(1);
     owner_.Start(blend_, play);
+    ++revision_;
+    geometry_.path.Reset();
     reduced_.width = 0;
+    if (kind_ == ChartType::Scatter && owner_.selection_ == this) owner_.selection_ = nullptr;
     data_.assign(begin, points.end());
     owner_.Changed(count != 0);
     return true;
@@ -487,7 +544,9 @@ inline Chart::Ranges Chart::BaseRanges() const {
     } x, left, right;
     for (const auto &s : series_) {
         if ((!s->visible && s->Opacity() == 0) || s->data_.empty()) continue;
-        if (!r.x.Fixed()) {
+        if (!r.x.Fixed() && s->kind_ == ChartType::Scatter) {
+            for (const auto &v : s->data_) x.Add(v.x);
+        } else if (!r.x.Fixed()) {
             const auto half = s->kind_ == ChartType::Bar ? std::abs(s->barWidth) / 2 : 0;
             x.Add(s->data_.front().x - half);
             x.Add(s->data_.back().x + half);
@@ -513,6 +572,7 @@ inline Chart::Ranges Chart::DisplayRanges() const {
     return {mix(source_.x, to.x), mix(source_.y, to.y), mix(source_.right, to.right)};
 }
 
+#include "chart/ticks.inc"
 #include "chart/series.inc"
 #include "chart/drawing.inc"
 #include "chart/interaction.inc"

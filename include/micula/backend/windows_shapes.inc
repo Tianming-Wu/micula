@@ -20,11 +20,11 @@
         }
         void CubicTo(PointF a, PointF b, PointF end) { if (sink) sink->AddBezier({a, b, end}); }
         void Paint(const Painter &p, ColorF fill, ColorF stroke, float width = 1) {
-            if (!sink) return;
+            if (!sink) { geometry.Reset(); return; }
             sink->EndFigure(D2D1_FIGURE_END_OPEN);
             const auto result = sink->Close();
             sink.Reset();
-            if (FAILED(result)) return;
+            if (FAILED(result)) { geometry.Reset(); return; }
             if (fill.a > 0) p.rt->FillGeometry(geometry.Get(), p.Brush(fill));
             if (stroke.a > 0) p.rt->DrawGeometry(geometry.Get(), p.Brush(stroke), width);
         }

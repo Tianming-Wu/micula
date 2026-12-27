@@ -29,6 +29,8 @@ inline bool ChartSeries::Bind(const ChartSeries &lower, bool stack) {
         if (s.get() == &lower) {
             lower_ = &lower;
             stacked_ = stack;
+            ++revision_;
+            geometry_.path.Reset();
             owner_.Invalidate();
             return true;
         }
@@ -39,6 +41,8 @@ inline bool ChartSeries::Bind(const ChartSeries &lower, bool stack) {
 inline void ChartSeries::Unbind() {
     lower_ = nullptr;
     stacked_ = false;
+    ++revision_;
+    geometry_.path.Reset();
     owner_.Invalidate();
 }
 
