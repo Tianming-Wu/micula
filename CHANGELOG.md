@@ -6,6 +6,12 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Added
+
+- Added `PieChart`, `SunburstChart`, `RoseChart` and `MultiRingChart` with
+  constant-width gaps, optional projected walls, pointer selection, labels,
+  opt-in transitions and interactive hierarchy navigation.
+
 ## [0.15.0] - 2026-12-28
 
 ### Breaking changes

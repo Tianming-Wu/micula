@@ -19,7 +19,8 @@ machine with nothing installed.
 ## Controls
 
 Button, CheckBox, ToggleSwitch, Segmented, Slider, ScrollBar, DropDown, SideNav,
-TextBox, ProgressBar, ProgressRing, Chart, ImageView, ColorPickerButton, ColorPicker, ColorPreview.
+TextBox, ProgressBar, ProgressRing, Chart, PieChart, SunburstChart, RoseChart, MultiRingChart,
+ImageView, ColorPickerButton, ColorPicker, ColorPreview.
 
 The gallery uses a framed swatch that opens an HSV picker in a flyout. Click outside
 or press Escape to dismiss it and keep the current color. The second constructor
@@ -187,6 +188,7 @@ rebuilt as it scrolls. `examples/gallery` does this.
 - [Overview](docs/README.md): headers and core concepts
 - [Window](docs/window.md): creating a window, page callbacks, input, scrolling
 - [Controls](docs/controls.md)
+- [Radial charts](docs/radial-charts.md) covers pies, donuts, sunbursts, roses and independent rings.
 - [Chart](docs/chart.md) covers line and area series, rolling windows and optional animation
 - [Localization](docs/localization.md) and the [bilingual example](examples/localization/localization.cpp)
 - [ImageView](docs/image-view.md) covers image display, embedded resources, and caching
