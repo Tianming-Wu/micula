@@ -59,6 +59,27 @@ and the approximations of one are wrong for a partly covered window and for a la
 so a window that is merely covered still paints. `Visible()` is the same test the frame loop
 uses, for a page that wants to ask it of itself.
 
+## Title bar icon
+
+The title bar draws the `HICON` supplied to `Create()` in a 16 x 16 DIP square beside
+the window title, when the title is shown and has room for the icon.
+`SetCaptionIconVisible(false)` hides the icon and gives that space back to the title
+and adjacent caption content. The setting applies to the Micula-drawn title bar.
+Windows still uses the icon registered for the window class.
+
+The default `CaptionIconStyle::Monochrome` uses the icon's alpha as a silhouette
+tinted with the current title text color. Choose `CaptionIconStyle::Color` to draw
+the source colors and transparency.
+
+```cpp
+SetCaptionIconVisible(false);
+// Show the original colors when the caption icon is visible.
+SetCaptionIconStyle(micula::CaptionIconStyle::Color);
+```
+
+Both setters work before `Create()` and at run time on the window's UI thread.
+Read the settings with `CaptionIconVisible()` and `GetCaptionIconStyle()`.
+
 ## Title bar buttons
 
 `Window::DefaultCaptionButtons()` returns the standard minimize, maximize/restore, and

@@ -1589,6 +1589,7 @@ public:
 // ---------------------------------------------------------------- Window
 
 enum class CaptionButtonRole { Minimize, Maximize, Close, Custom };
+enum class CaptionIconStyle { Monochrome, Color };
 enum class CaptionButtonSize { FollowWindow, Standard, Compact };
 
 struct CaptionButton {
@@ -1934,6 +1935,20 @@ public:
         captionTitleAlign_ = align;
         Invalidate();
     }
+    bool CaptionIconVisible() const { return captionIconVisible_; }
+    void SetCaptionIconVisible(bool visible) {
+        if (captionIconVisible_ == visible) return;
+        captionIconVisible_ = visible;
+        layoutDirty = true;
+        Invalidate();
+    }
+    CaptionIconStyle GetCaptionIconStyle() const { return captionIconStyle_; }
+    void SetCaptionIconStyle(CaptionIconStyle style) {
+        if (captionIconStyle_ == style) return;
+        captionIconStyle_ = style;
+        if (iconBitmap) { iconBitmap->Release(); iconBitmap = nullptr; }
+        Invalidate();
+    }
     void SetCaptionHeight(float height) {
         if (!std::isfinite(height)) return;
         height = (std::max)(kCaptionH, height);
@@ -1968,7 +1983,7 @@ public:
         const float start = (std::max)(captionLeft_,LeadingEnd());
         if (!keepCaptionTitle_) return start;
         const float limit = (std::max)(0.f, CaptionButtonsLeft() - captionDragSpace_ - 96.f);
-        return (std::max)(start, (std::min)(limit,CaptionTitleEnd(TitleTextLeft(appIcon != nullptr))));
+        return (std::max)(start, (std::min)(limit,CaptionTitleEnd(TitleTextLeft(HasCaptionIcon()))));
     }
     // A separate row keeps the ordinary title and uses the full client width.
     // The host layout reserves that row above its page, leaving the pane independent.
@@ -2006,6 +2021,9 @@ private:
     bool keepCaptionTitle_ = false;
     motion::Track captionHeight_{kCaptionH};
     TextAlign captionTitleAlign_ = TextAlign::Left;
+    bool captionIconVisible_ = true;
+    CaptionIconStyle captionIconStyle_ = CaptionIconStyle::Monochrome;
+    bool HasCaptionIcon() const { return captionIconVisible_ && appIcon; }
     static constexpr float kCaptionIconSize = 16.f;
     float captionPadding_ = -1.f;
     float TitleTextLeft(bool icon) const {
@@ -2745,26 +2763,11 @@ inline void Window::PaintFurniture(const Painter &p) {
         p.Fill(Rect(0,0,ClientW(),CaptionHeight()),Rgb(0x000000,p.captionSmoke));
 }
 
-// The app icon, as an **opacity mask** rather than as a picture. Converted once, kept.
-//
-// Two decisions, and the second is the one worth reading.
-//
-// Through WIC rather than DrawIconEx: there is no GDI device context in this window at
-// all -- the surface belongs to DirectComposition -- so the icon has to arrive as a
-// bitmap. `CreateBitmapFromHICON` does the AND-mask-to-alpha work that makes an icon
-// with soft edges composite correctly.
-//
-// And converted to A8, so the caption draws it in the caption's own text colour. A
-// monochrome mark -- white throughout, with the shape carried entirely in the alpha
-// channel -- is fine while DWM paints the caption a dark accent colour and invisible
-// the moment the caption is Mica over a light wallpaper. Drawing the alpha as a mask is
-// what a monochrome mark is for, and it keeps the icon legible in both themes without
-// either of them being special-cased.
-//
-// The cost is that a *colour* icon is drawn as its silhouette. Give the window a
-// monochrome mark, or no icon at all -- the title then moves up to the left edge.
+// WIC converts the HICON to a bitmap and resolves its mask into alpha. Cache the
+// alpha mask for theme tinting or premultiplied BGRA for drawing the original colors.
 inline void Window::EnsureIconBitmap() {
-    if (iconBitmap || !appIcon || !dc) return;
+    if (iconBitmap || !HasCaptionIcon() || !dc) return;
+    const bool color = captionIconStyle_ == CaptionIconStyle::Color;
     IWICImagingFactory *wic = nullptr;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&wic))) || !wic)
@@ -2773,12 +2776,13 @@ inline void Window::EnsureIconBitmap() {
     IWICFormatConverter *conv = nullptr;
     if (SUCCEEDED(wic->CreateBitmapFromHICON(appIcon, &src)) && src &&
         SUCCEEDED(wic->CreateFormatConverter(&conv)) && conv &&
-        SUCCEEDED(conv->Initialize(src, GUID_WICPixelFormat8bppAlpha,
+        SUCCEEDED(conv->Initialize(src, color ? GUID_WICPixelFormat32bppPBGRA : GUID_WICPixelFormat8bppAlpha,
                                    WICBitmapDitherTypeNone, nullptr, 0.0,
                                    WICBitmapPaletteTypeMedianCut))) {
         const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT));
+            color ? D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+                  : D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT));
         dc->CreateBitmapFromWicBitmap(conv, &props, &iconBitmap);
     }
     if (conv) conv->Release();
@@ -3183,30 +3187,20 @@ inline void Window::PaintCaption(const Painter &p) {
     const bool showTitle = !shared || keepCaptionTitle_;
     const float titleRight = shared ? (std::min)(left,bar->rect.left) : left;
     if (showTitle) EnsureIconBitmap();
-    const float titleLeft = TitleTextLeft(iconBitmap != nullptr);
-    if (showTitle && iconBitmap && titleRight >= titleLeft) {
-        // The four-argument overload, which belongs to ID2D1DeviceContext. The
-        // five-argument one with the D2D1_OPACITY_MASK_CONTENT enum is
-        // ID2D1RenderTarget's, and it is only legal while the antialias mode is
-        // ALIASED -- called otherwise it does not fail at the call, it fails at
-        // EndDraw, which throws the *entire frame* away. The window came up as a sheet
-        // of bare Mica with nothing on it, and nothing in the code had moved except
-        // this line.
-        const D2D1_SIZE_F sz = iconBitmap->GetSize();
+    const bool showIcon = showTitle && HasCaptionIcon() && iconBitmap;
+    const float titleLeft = TitleTextLeft(showIcon);
+    if (showIcon && titleRight >= titleLeft) {
         const float top = (CaptionHeight() - kCaptionIconSize) * 0.5f;
-        const auto dst = Rect(CaptionPadding(), top, kCaptionIconSize, kCaptionIconSize);
-        const D2D1_RECT_F src = D2D1::RectF(0, 0, sz.width, sz.height);
-        // ALIASED for the duration, and it is not optional: FillOpacityMask refuses in
-        // per-primitive antialiasing mode and returns D2DERR_WRONG_STATE -- which
-        // Direct2D reports at EndDraw, not at the call, so the whole frame vanishes and
-        // the window comes up as bare Mica with nothing on it.
-        //
-        // Nothing is lost by it. The mode governs *geometry* edges, and there is no
-        // geometry here: the mask is an A8 bitmap whose own edges are already
-        // antialiased, and it is sampled, not rasterised.
-        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        dc->FillOpacityMask(iconBitmap, p.Brush(fg), &dst, &src);
-        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const auto dst = Rect(TitleTextLeft(false), top, kCaptionIconSize, kCaptionIconSize);
+        if (captionIconStyle_ == CaptionIconStyle::Color) {
+            dc->DrawBitmap(iconBitmap, &dst, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        } else {
+            // FillOpacityMask requires aliased geometry. The bitmap supplies edge alpha.
+            const auto mode = dc->GetAntialiasMode();
+            dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->FillOpacityMask(iconBitmap, p.Brush(fg), &dst, nullptr);
+            dc->SetAntialiasMode(mode);
+        }
     }
 
     // Beside the icon when there is one, and at the icon's own inset when there is not.
