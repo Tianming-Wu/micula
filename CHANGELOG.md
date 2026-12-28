@@ -18,6 +18,7 @@ library can be: a minor version may break.
 
 ### Added
 
+- Regular expression highlighting and `SyntaxBlock::HighlightRange` for embedded single-line fragments.
 - RichText builder, lightweight markup, palette-aware spans and shared syntax
   highlighting for RichLabel, TextBox, CodeBlock and Markdown fences.
 - Optional versioned C90–C23 and C++11–C++26 rules, JSON rules, per-control themes and incremental line analysis.

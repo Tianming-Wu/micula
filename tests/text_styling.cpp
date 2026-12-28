@@ -17,6 +17,71 @@ static ComPtr<ID2D1SolidColorBrush> Ink(IDWriteTextLayout *layout, UINT32 at) {
     return brush;
 }
 
+static void RegexPatterns() {
+    using T = SyntaxToken;
+    using V = std::wstring_view;
+    CHECK(Syntax::ForLanguage(L"Regex") == Syntax::Regex());
+    CHECK(Syntax::ForLanguage(L"regexp") == Syntax::Regex());
+    auto scan = [](V text) {
+        std::vector<SyntaxSpan> out;
+        SyntaxBlock line(text, 9, out);
+        Syntax::Regex()->HighlightBlock(line);
+        CHECK(line.state == 0 && !line.continuation);
+        size_t end = 0;
+        for (auto span : out) {
+            CHECK(span.at >= end && span.len > 0 && span.at+span.len <= text.size());
+            end = span.at + span.len;
+        }
+        return out;
+    };
+    auto check = [&](V pattern, std::initializer_list<std::pair<V,T>> expected) {
+        auto out = scan(pattern);
+        CHECK(out.size() == expected.size());
+        size_t i = 0;
+        for (auto [text, kind] : expected) {
+            CHECK(out[i].token == kind && pattern.substr(out[i].at, out[i].len) == text);
+            ++i;
+        }
+    };
+    check(LR"(^(?<id>\w{2,4}?)-\k<id>$)", {
+        {L"^", T::Anchor}, {L"(?<", T::Group}, {L"id", T::GroupName}, {L">", T::Group},
+        {LR"(\w)", T::Escape}, {L"{2,4}?", T::Quantifier}, {L")", T::Group},
+        {LR"(\k<id>)", T::Backreference}, {L"$", T::Anchor}});
+    check(LR"([?*{2}()\]\d]+|\{3\})", {
+        {L"[?*{2}()", T::CharacterClass}, {LR"(\])", T::Escape}, {LR"(\d)", T::Escape},
+        {L"]", T::CharacterClass}, {L"+", T::Quantifier}, {L"|", T::Operator},
+        {LR"(\{)", T::Escape}, {LR"(\})", T::Escape}});
+    check(LR"((?<=a)(?:b){2}(?!z).{1,}+\1)", {
+        {L"(?<=", T::Group}, {L")", T::Group}, {L"(?:", T::Group}, {L")", T::Group},
+        {L"{2}", T::Quantifier}, {L"(?!", T::Group}, {L")", T::Group},
+        {L".", T::Operator}, {L"{1,}+", T::Quantifier}, {LR"(\1)", T::Backreference}});
+    check(LR"((?P<name>\p{L}+)(?P=name))", {
+        {L"(?P<", T::Group}, {L"name", T::GroupName}, {L">", T::Group},
+        {LR"(\p{L})", T::Escape}, {L"+", T::Quantifier}, {L")", T::Group},
+        {L"(?P=name)", T::Backreference}});
+    check(LR"(\Q{4}?\E\)", {{LR"(\Q)", T::Escape}, {LR"(\E)", T::Escape}, {L"\\", T::Invalid}});
+    check(LR"(a{12,)", {});
+    check(LR"(\u0041\x42\b)", {{LR"(\u0041)", T::Escape}, {LR"(\x42)", T::Escape}, {LR"(\b)", T::Anchor}});
+
+    std::vector<SyntaxSpan> out;
+    SyntaxBlock line(L"\U0001F600=\\w+{3}", 7, out);
+    line.SetToken(0, 2, T::Literal);
+    line.HighlightRange(3, 3, Syntax::Regex());
+    CHECK(line.state == 7 && out.size() == 3 && out[0].at == 0 && out[1].at == 3 && out[2].at == 5);
+    SyntaxCache cache;
+    cache.SetHighlighter(Syntax::Regex());
+    CHECK(cache.Update(L"[abc\n\\w+\nx") == 3);
+    CHECK(cache.Update(L"[abc]\n\\w+\nx") == 1);
+
+    std::mt19937 rng(987);
+    const V chars = LR"rx((?P<abc>)+*?[\]^{2,}$#|'\k\p\u\Q\E)rx";
+    for (int i = 0; i < 500; ++i) {
+        std::wstring pattern;
+        for (int j = 0; j < 80; ++j) pattern += chars[rng()%chars.size()];
+        scan(pattern);
+    }
+}
+
 static void Standards() {
     using namespace Syntax;
     using T = SyntaxToken;
@@ -118,6 +183,7 @@ static void LayoutGroups(const Fonts &fonts) {
 
 int main() {
     Standards();
+    RegexPatterns();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     RichText text;
     CHECK(&text.Append(L"\U0001F600").Bold(L"ok").Color(L"!", TextColorRole::Success) == &text);
@@ -239,6 +305,14 @@ int main() {
     box.SetHighlighter(nullptr);
     box.Paint(painter);
     CHECK(!Ink(box.layout, 1) && box.text == L"return 2;");
+    box.SetText(LR"((?<id>\w{2,4}))");
+    box.SetHighlighter(Syntax::Regex());
+    box.SetSyntaxTheme(SyntaxTheme().Set(SyntaxToken::Escape, Rgb(0xff0000))
+        .Set(SyntaxToken::GroupName, Rgb(0x00ff00)).Set(SyntaxToken::Quantifier, Rgb(0x0000ff)));
+    box.Paint(painter);
+    CHECK(box.mode == TextMode::SingleLine && box.text == LR"((?<id>\w{2,4}))");
+    CHECK(Ink(box.layout, 3)->GetColor().g == 1 && Ink(box.layout, 6)->GetColor().r == 1 &&
+          Ink(box.layout, 8)->GetColor().b == 1);
     label.rect = Rect(0, 40, 300, 40);
     label.Paint(painter);
     CodeBlock code(L"return 3;");

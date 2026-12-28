@@ -94,6 +94,7 @@ editor.SetHighlighter(C());   // Latest aliases C23
 | C++ | Cpp11, Cpp14, Cpp17, Cpp20, Cpp23, Cpp26 | `cpp17`, `c++23`, `cxx26`, `cpp`, `hpp` |
 | C | C90, C99, C11, C17, C23 | `c89`, `c99`, `c11`, `c17`, `c18`, `c23`, `c` |
 | JSON | unversioned | `json` |
+| Regex | common pattern syntax | `regex`, `regexp` |
 
 Each standard has one immutable rule object. Pin a version for reproducible
 colors across library upgrades. Switching rules discards that control's lexical
@@ -109,6 +110,51 @@ C++ raw strings with custom delimiters and continued line comments. Contextual
 names and calls use local heuristics. No macro expansion, conditional compilation,
 symbol lookup, full translation-phase splicing or literal validation is performed.
 For example, C17 `bool` from a header macro is an ordinary identifier here.
+
+### Single-line regular expressions
+
+Include `<micula/syntax_regex.h>` for just this scanner. The default
+single-line TextBox highlights the pattern as it is typed.
+
+```cpp
+TextBox pattern;
+pattern.SetHighlighter(Syntax::Regex());
+pattern.SetText(LR"(^(?<word>\w{2,8}?)-\k<word>$)");
+SyntaxTheme colors;
+colors.Set(SyntaxToken::GroupName, Rgb(0x00766b))
+      .Set(SyntaxToken::Escape, Rgb(0x005aba))
+      .Set(SyntaxToken::Quantifier, Rgb(0xb14300));
+pattern.SetSyntaxTheme(colors);
+```
+
+| Token | Examples |
+| --- | --- |
+| Escape | `\w`, `\d`, `\p{L}`, `\x41`, escaped punctuation |
+| Group | `(`, `)`, `(?:`, `(?<=`, `(?i:` |
+| GroupName | the name inside `(?<word>...)`, `(?P<word>...)` or `(?'word'...)` |
+| Backreference | `\1`, `\k<word>`, `(?P=word)` |
+| Quantifier | `+`, `*?`, `{2}`, `{2,}`, `{2,8}?`, `{2,8}+` |
+| CharacterClass | `[a-z]`, with escapes colored separately |
+| Anchor | `^`, `$`, `\b`, `\A` |
+| Operator | dot and alternation |
+
+The scanner reads raw pattern text, one independent logical line at a time.
+It never compiles or runs the pattern. It recognizes common constructs from
+several dialects. Colors do not certify validity for any particular engine.
+An unfinished count stays literal, and a dangling backslash is marked Invalid.
+
+To highlight only part of a line, delegate a UTF-16 range to another scanner.
+The fragment starts in state zero and its final state is discarded. Token
+offsets are translated back to the enclosing line automatically.
+
+```cpp
+auto filter = std::make_shared<RuleHighlighter>([](SyntaxBlock &line) {
+    constexpr std::wstring_view prefix = L"pattern=";
+    if (line.text.substr(0, prefix.size()) == prefix)
+        line.HighlightRange(prefix.size(), line.text.size()-prefix.size(), Syntax::Regex());
+});
+editor.SetHighlighter(filter);
+```
 
 ### Custom rules
 

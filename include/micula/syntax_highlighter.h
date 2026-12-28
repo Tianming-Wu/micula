@@ -12,7 +12,11 @@
 
 namespace micula {
 
-enum class SyntaxToken { Keyword, Type, String, Number, Comment, Preprocessor, Literal, Function, Invalid, Count };
+enum class SyntaxToken {
+    Keyword, Type, String, Number, Comment, Preprocessor, Literal, Function, Invalid,
+    Escape, Group, GroupName, Backreference, Quantifier, CharacterClass, Anchor, Operator,
+    Count
+};
 
 struct SyntaxTheme {
     using Token = SyntaxToken;
@@ -23,7 +27,11 @@ struct SyntaxTheme {
         {Rgb(0xa31515), Rgb(0xce9178)}, {Rgb(0x135c36), Rgb(0xb5cea8)},
         {Rgb(0x387635), Rgb(0x80b070)}, {Rgb(0x77521b), Rgb(0xd7ba7d)},
         {Rgb(0x003dbe), Rgb(0x72b5ed)}, {Rgb(0x77521b), Rgb(0xdcdcaa)},
-        {Rgb(0xc42b1c), Rgb(0xff9999)}
+        {Rgb(0xc42b1c), Rgb(0xff9999)},
+        {Rgb(0x005aba), Rgb(0x73c5ff)}, {Rgb(0x7835a1), Rgb(0xc586c0)},
+        {Rgb(0x006b68), Rgb(0x4ec9b0)}, {Rgb(0x125791), Rgb(0x99d5ff)},
+        {Rgb(0xa13e00), Rgb(0xffac70)}, {Rgb(0x287238), Rgb(0x9ad894)},
+        {Rgb(0xb12060), Rgb(0xff8cbb)}, {Rgb(0x6242ad), Rgb(0xbca4ff)}
     }};
     SyntaxTheme &Set(Token token, ColorF light, ColorF dark) {
         colors.at(size_t(token)) = {light, dark};
@@ -38,6 +46,9 @@ struct SyntaxTheme {
 
 struct SyntaxSpan { size_t at, len; SyntaxToken token; };
 
+struct SyntaxHighlighter;
+using SyntaxRules = std::shared_ptr<const SyntaxHighlighter>;
+
 struct SyntaxBlock {
     const std::wstring_view text;
     // Input state from the preceding logical line. Leave unchanged to propagate it.
@@ -46,6 +57,9 @@ struct SyntaxBlock {
     std::shared_ptr<const std::wstring> continuation;
     SyntaxBlock(std::wstring_view line, int input, std::vector<SyntaxSpan> &spans)
         : text(line), state(input), output_(spans) {}
+
+    // Apply another grammar to an isolated embedded fragment of this line.
+    void HighlightRange(size_t at, size_t len, const SyntaxRules &rules);
 
     void SetToken(size_t at, size_t len, SyntaxToken token) {
         if (at < text.size() && len && size_t(token) < SyntaxTheme::count)
@@ -59,7 +73,14 @@ struct SyntaxHighlighter {
     virtual ~SyntaxHighlighter() = default;
     virtual void HighlightBlock(SyntaxBlock &block) const = 0;
 };
-using SyntaxRules = std::shared_ptr<const SyntaxHighlighter>;
+
+inline void SyntaxBlock::HighlightRange(size_t at, size_t len, const SyntaxRules &rules) {
+    if (!rules || !len || at >= text.size()) return;
+    const size_t first = output_.size();
+    SyntaxBlock fragment(text.substr(at, len), 0, output_);
+    rules->HighlightBlock(fragment);
+    for (size_t i = first; i < output_.size(); ++i) output_[i].at += at;
+}
 
 class RuleHighlighter final : public SyntaxHighlighter {
 public:

@@ -2,6 +2,7 @@
 
 #include "syntax_c.h"
 #include "syntax_cpp.h"
+#include "syntax_regex.h"
 
 namespace micula::Syntax {
 
@@ -55,6 +56,7 @@ inline SyntaxRules ForLanguage(std::wstring_view info) {
     if (name == L"c11") return C(CStandard::C11);
     if (name == L"c17" || name == L"c18") return C(CStandard::C17);
     if (name == L"c23") return C(CStandard::C23);
+    if (name == L"regex" || name == L"regexp") return Regex();
     if (name == L"json") return Json();
     return nullptr;
 }
