@@ -6,6 +6,12 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Added
+
+- Windows text separators for horizontal rows and rich labels via
+  `TextSeparator`, `RichText::Separator()` and `<sep/>`. Labels and Markdown
+  views can optionally display middle dots as short vertical rules.
+
 ## [0.16.0] - 2026-12-29
 
 ### Breaking changes

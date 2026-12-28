@@ -15,8 +15,6 @@
 
 namespace micula {
 
-#include "backend/windows_inline.inc"
-
 // An empty callback disables formula syntax. An enabled callback may return
 // an empty factory to keep an unsupported formula literal.
 using MarkdownMath = std::function<RichLabel::InlineFactory(std::wstring, bool display)>;
@@ -972,6 +970,15 @@ public:
 
     bool CodeCopyButtonsVisible() const { return copyButtons_; }
 
+    MiddleDotMode GetMiddleDotMode() const { return middleDots_; }
+    void SetMiddleDotMode(MiddleDotMode mode) {
+        if (middleDots_ == mode) return;
+        middleDots_ = mode;
+        ApplyMiddleDots(*this);
+        InvalidateLayout();
+        Invalidate();
+    }
+
     using CodeHighlighter = std::function<SyntaxRules(std::wstring_view)>;
     void SetCodeHighlighter(CodeHighlighter lookup) {
         codeHighlighter_ = std::move(lookup);
@@ -1040,6 +1047,15 @@ public:
     }
 
 private:
+    MiddleDotMode middleDots_ = MiddleDotMode::Literal;
+    void ApplyMiddleDots(Widget &parentWidget) {
+        for (auto &child : parentWidget.children) {
+            if (auto *line = dynamic_cast<detail::DocumentLabel *>(child.get()))
+                line->SetMiddleDotMode(middleDots_);
+            else if (dynamic_cast<MarkdownAlert *>(child.get()) || dynamic_cast<detail::MarkdownTable *>(child.get()))
+                ApplyMiddleDots(*child);
+        }
+    }
     template<class F>
     static void ForCodeBlocks(View &target, const F &apply) {
         for (const auto &child : target.children) {
@@ -1053,6 +1069,7 @@ private:
             auto *label = parent.Add(new detail::DocumentLabel(L"", role));
             label->wrap = true;
             label->SetLineHeight(detail::markdownLineHeight);
+            label->SetMiddleDotMode(middleDots_);
             detail::MarkdownLine line;
             line.Parse(text, math_, images_, requests);
             for (const auto &id : line.ids) anchors_.emplace(id, children.size() - 1);
