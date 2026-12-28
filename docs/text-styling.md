@@ -99,6 +99,51 @@ applies its lookup to existing and future code blocks, including alert bodies.
 Lookup uses the first word, ignoring ASCII case. The language header is
 optional. Unknown languages and unsupported versions stay plain.
 
+### Built-in palettes
+
+```cpp
+SyntaxTheme colors(SyntaxPreset::VSCodeModern);
+colors.Set(SyntaxToken::Comment, Rgb(0x387635), Rgb(0x91bd78));
+editor.SetSyntaxTheme(colors);
+doc.SetSyntaxTheme(SyntaxTheme(SyntaxPreset::VisualStudio));
+```
+
+Each preset contains both light and dark foregrounds. The host palette
+selects the variant. The control still owns its surface, selection and
+caret. A theme is a value, so overriding one category leaves other editors
+unchanged. Switching themes updates bound brushes without rescanning text.
+
+Use `micula::SyntaxPresets` to build a chooser. Each entry has a `preset`,
+display `name` and stable `id`. Save the ID in application settings and
+look it up when restoring. The demo accepts `--preset <id>` together with
+`--light` or `--dark`.
+
+| SyntaxPreset | ID | Palette |
+| --- | --- | --- |
+| Micula | `micula` | Default purple keywords and teal types |
+| VSCodeModern | `vscode-modern` | VS Code Light Modern and Dark Modern |
+| VisualStudio | `visual-studio` | VS Code's built-in Visual Studio Light and Dark |
+| Ocean | `ocean` | Blue and teal |
+| Ember | `ember` | Rust and amber |
+| Iris | `iris` | Violet and rose |
+
+The two Microsoft mappings follow the [VS Code theme registry](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/package.json).
+[Dark Modern](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/dark_modern.json)
+inherits [Dark+](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/dark_plus.json)
+and [Visual Studio Dark](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/dark_vs.json).
+[Light Modern](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/light_modern.json)
+uses [Light+](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/light_plus.json)
+and [Visual Studio Light](https://github.com/microsoft/vscode/blob/main/extensions/theme-defaults/themes/light_vs.json).
+
+Micula maps the nearest token categories. The C and C++ scanners distinguish
+`Type` for built-ins, `TypeName` for likely named types and namespaces,
+`Identifier`, `Constant` for uppercase macro-like names with underscores, and
+`ControlFlow` for control words and selected C++ keywords such as `using`.
+These are local lexical hints. A capitalized variable may look like a type.
+JSON keys use `Property` when the colon follows on the same line.
+VS Code extensions, semantic analysis, bracket pair colors and UI backgrounds
+are outside this mapping. Some regex categories share a foreground.
+
 ### Selecting the language standard
 
 ```cpp

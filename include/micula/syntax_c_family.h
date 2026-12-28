@@ -60,18 +60,22 @@ class Scanner final : public SyntaxHighlighter {
 
     T Classify(View word, View before, View after) const {
         if (Contains(L"char double float int long short signed unsigned void", word)) return T::Type;
-        if (Contains(L"auto break case const continue default do else enum extern for goto if register "
-                     L"return sizeof static struct switch typedef union volatile while", word)) return T::Keyword;
+        if (Contains(L"break case continue default do else for goto if return switch while", word))
+            return T::ControlFlow;
+        if (Contains(L"auto const enum extern register sizeof static struct typedef union volatile", word))
+            return T::Keyword;
         if ((cpp || Modern()) && Contains(L"true false nullptr", word)) return T::Literal;
         if (cpp) {
             if (Contains(L"bool char16_t char32_t wchar_t", word) || (year >= 2020 && word == L"char8_t"))
                 return T::Type;
-            if (Contains(L"alignas alignof and and_eq asm bitand bitor catch class compl constexpr const_cast "
-                         L"decltype delete dynamic_cast explicit export friend inline mutable "
-                         L"namespace new noexcept not not_eq operator or or_eq private protected public "
-                         L"reinterpret_cast static_assert static_cast template this thread_local throw try "
-                         L"typeid typename using virtual xor xor_eq", word) ||
-                (year >= 2020 && Contains(L"concept consteval constinit co_await co_return co_yield requires", word)) ||
+            if (Contains(L"catch delete new operator throw try using", word) ||
+                (year >= 2020 && Contains(L"co_await co_return co_yield", word))) return T::ControlFlow;
+            if (Contains(L"alignas alignof and and_eq asm bitand bitor class compl constexpr const_cast "
+                         L"decltype dynamic_cast explicit export friend inline mutable "
+                         L"namespace noexcept not not_eq or or_eq private protected public "
+                         L"reinterpret_cast static_assert static_cast template this thread_local "
+                         L"typeid typename virtual xor xor_eq", word) ||
+                (year >= 2020 && Contains(L"concept consteval constinit requires", word)) ||
                 (year >= 2026 && word == L"contract_assert") || Context(word, before, after)) return T::Keyword;
             if ((year >= 2017 && word == L"__has_include") ||
                 (year >= 2020 && word == L"__has_cpp_attribute")) return T::Preprocessor;
@@ -87,7 +91,23 @@ class Scanner final : public SyntaxHighlighter {
             if (Modern() && Contains(L"__has_include __has_c_attribute", word)) return T::Preprocessor;
         }
         if (Embed() && word == L"__has_embed") return T::Preprocessor;
-        return !after.empty() && after.front() == L'(' ? T::Function : T::Count;
+        if (!after.empty() && after.front() == L'(') return T::Function;
+
+        // Lexical hints only. No symbol table or cross-line name resolution.
+        size_t previousStart = before.size();
+        while (previousStart && Letter(before[previousStart-1])) --previousStart;
+        const auto previous = before.substr(previousStart);
+        if (Contains(L"struct enum union", previous) ||
+            (cpp && (Contains(L"class namespace typename", previous) || after.substr(0,2) == L"::" ||
+                     (before.size() >= 2 && before.substr(before.size()-2) == L"::" &&
+                      !after.empty() && (after.front() == L'<' || Letter(after.front()))))))
+            return T::TypeName;
+        if (word.front() >= L'A' && word.front() <= L'Z') {
+            if (word.find(L'_') != word.npos && word.find_first_of(L"abcdefghijklmnopqrstuvwxyz") == word.npos)
+                return T::Constant;
+            return T::TypeName;
+        }
+        return T::Identifier;
     }
 
     enum State { Normal, Comment, LineComment, Raw, String, Character };

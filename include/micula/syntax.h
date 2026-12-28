@@ -19,7 +19,10 @@ inline SyntaxRules Json() {
                     if (next == L'"') { closed = true; break; }
                     if (next == L'\\' && i < s.size()) ++i;
                 }
-                line.SetToken(start, i-start, closed ? SyntaxToken::String : SyntaxToken::Invalid);
+                const auto next = s.find_first_not_of(L" \t", i);
+                const bool key = next != s.npos && s[next] == L':';
+                line.SetToken(start, i-start, !closed ? SyntaxToken::Invalid :
+                              key ? SyntaxToken::Property : SyntaxToken::String);
             } else if (c == L'-' || (c >= L'0' && c <= L'9')) {
                 while (i < s.size() && std::wstring_view(L"0123456789.eE+-").find(s[i]) != s.npos) ++i;
                 line.SetToken(start, i-start, SyntaxToken::Number);

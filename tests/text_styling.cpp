@@ -82,6 +82,37 @@ static void RegexPatterns() {
     }
 }
 
+static void Presets() {
+    using T = SyntaxToken;
+    auto rgb = [](ColorF c) {
+        return (unsigned(c.r*255+.5f)<<16) | (unsigned(c.g*255+.5f)<<8) | unsigned(c.b*255+.5f);
+    };
+    for (size_t i = 0; i < SyntaxPresets.size(); ++i) {
+        const auto &entry = SyntaxPresets[i];
+        CHECK(size_t(entry.preset) == i && !entry.name.empty() && !entry.id.empty());
+        for (size_t j = 0; j < i; ++j) CHECK(entry.id != SyntaxPresets[j].id);
+        SyntaxTheme theme(entry.preset);
+        for (const auto &pair : theme.colors) CHECK(pair.light.a == 1 && pair.dark.a == 1);
+    }
+    SyntaxTheme modern(SyntaxPreset::VSCodeModern), classic(SyntaxPreset::VisualStudio);
+    CHECK(rgb(modern.Resolve(T::Keyword, true)) == 0x569cd6);
+    CHECK(rgb(modern.Resolve(T::ControlFlow, true)) == 0xc586c0);
+    CHECK(rgb(modern.Resolve(T::TypeName, true)) == 0x4ec9b0);
+    CHECK(rgb(modern.Resolve(T::Identifier, true)) == 0x9cdcfe);
+    CHECK(rgb(modern.Resolve(T::Function, false)) == 0x795e26);
+    CHECK(rgb(classic.Resolve(T::ControlFlow, true)) == 0x569cd6);
+    CHECK(rgb(classic.Resolve(T::Function, true)) == 0xd4d4d4);
+    modern.Set(T::Function, Rgb(0x123456));
+    CHECK(rgb(SyntaxTheme(SyntaxPreset::VSCodeModern).Resolve(T::Function, true)) == 0xdcdcaa);
+    std::vector<SyntaxSpan> out;
+    SyntaxBlock line(L"struct Controller final : Window { int size() { return count; } };", 0, out);
+    Syntax::Cpp()->HighlightBlock(line);
+    const std::vector<T> expected{T::Keyword, T::TypeName, T::Keyword, T::TypeName, T::Type,
+                                  T::Function, T::ControlFlow, T::Identifier};
+    CHECK(out.size() == expected.size());
+    for (size_t i = 0; i < out.size(); ++i) CHECK(out[i].token == expected[i]);
+}
+
 static void Standards() {
     using namespace Syntax;
     using T = SyntaxToken;
@@ -98,13 +129,13 @@ static void Standards() {
         return spans.empty() || spans.front().at ? T::Count : spans.front().token;
     };
     CHECK(first(L"cpp11", L"constexpr") == T::Keyword);
-    CHECK(first(L"cpp14", L"concept") == T::Count);
-    CHECK(first(L"cpp17", L"char8_t") == T::Count);
+    CHECK(first(L"cpp14", L"concept") == T::Identifier);
+    CHECK(first(L"cpp17", L"char8_t") == T::Identifier);
     CHECK(first(L"cpp20", L"char8_t") == T::Type);
     CHECK(first(L"cpp20", L"requires") == T::Keyword);
-    CHECK(first(L"cpp17", L"module m;") == T::Count);
+    CHECK(first(L"cpp17", L"module m;") == T::Identifier);
     CHECK(first(L"cpp20", L"module m;") == T::Keyword);
-    CHECK(first(L"cpp20", L"module = 1;") == T::Count);
+    CHECK(first(L"cpp20", L"module = 1;") == T::Identifier);
     CHECK(first(L"cpp20", L"#elifdef X") == T::Count);
     CHECK(first(L"cpp23", L"#elifdef X") == T::Preprocessor);
     CHECK(first(L"cpp23", L"contract_assert(x);") == T::Function);
@@ -114,16 +145,16 @@ static void Standards() {
     CHECK(first(L"cpp26", L"#embed <data>") == T::Preprocessor);
     CHECK(first(L"c90", L"// test") == T::Count);
     CHECK(first(L"c99", L"// test") == T::Comment);
-    CHECK(first(L"c90", L"inline") == T::Count);
+    CHECK(first(L"c90", L"inline") == T::Identifier);
     CHECK(first(L"c99", L"restrict") == T::Keyword);
-    CHECK(first(L"c99", L"_Generic") == T::Count);
+    CHECK(first(L"c99", L"_Generic") == T::Identifier);
     CHECK(first(L"c11", L"_Generic") == T::Keyword);
-    CHECK(first(L"c17", L"bool") == T::Count);
+    CHECK(first(L"c17", L"bool") == T::Identifier);
     CHECK(first(L"c23", L"bool") == T::Type);
     CHECK(first(L"c", L"typeof_unqual") == T::Keyword);
     CHECK(first(L"c", L"nullptr") == T::Literal);
-    CHECK(first(L"c", L"class") == T::Count);
-    CHECK(first(L"cpp", L"restrict") == T::Count);
+    CHECK(first(L"c", L"class") == T::Identifier);
+    CHECK(first(L"cpp", L"restrict") == T::Identifier);
     CHECK(first(L"cpp", L"u8R\"x(//)x\"") == T::String);
     SyntaxCache cache;
     cache.SetHighlighter(Cpp());
@@ -135,7 +166,7 @@ static void Standards() {
     CHECK(cache.Update(L"// continued\\\nint x;\nreturn;") == 3);
     std::vector<T> tokens;
     cache.ForEach([&](auto span) { tokens.push_back(span.token); });
-    CHECK(tokens.size() == 3 && tokens[1] == T::Comment && tokens[2] == T::Keyword);
+    CHECK(tokens.size() == 3 && tokens[1] == T::Comment && tokens[2] == T::ControlFlow);
 }
 
 static void LayoutGroups(const Fonts &fonts) {
@@ -183,6 +214,7 @@ static void LayoutGroups(const Fonts &fonts) {
 
 int main() {
     Standards();
+    Presets();
     RegexPatterns();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     RichText text;
@@ -217,7 +249,7 @@ int main() {
     std::vector<SyntaxToken> json;
     cache.Update(L"{\"x\":[true,null,1.2e-3]}");
     cache.ForEach([&](auto span) { json.push_back(span.token); });
-    CHECK(json.size() == 4 && json[0] == SyntaxToken::String && json[3] == SyntaxToken::Number);
+    CHECK(json.size() == 4 && json[0] == SyntaxToken::Property && json[3] == SyntaxToken::Number);
     cache.SetHighlighter(Syntax::Cpp());
     CHECK(cache.Update(L"int a;\r\nx\n*/\nreturn 2;") == 4);
     CHECK(cache.Update(L"/*\r\nx\n*/\nreturn 2;") == 3);
@@ -225,14 +257,14 @@ int main() {
     CHECK(cache.Update(L"/*\r\ny\nx\n*/\nreturn 2;") == 1);
     std::vector<SyntaxSpan> tokens;
     cache.ForEach([&](auto span) { tokens.push_back(span); });
-    CHECK(tokens.size() == 6 && tokens[4].at == 11 && tokens[4].token == SyntaxToken::Keyword);
+    CHECK(tokens.size() == 6 && tokens[4].at == 11 && tokens[4].token == SyntaxToken::ControlFlow);
     CHECK(cache.Update(L"/*\r\nx\n*/\nreturn 2;") == 0);
     CHECK(cache.Update(L"") == 0);
     tokens.clear();
     cache.Update(L"#define F 1\nconst char *s = \"//\"; // comment");
     cache.ForEach([&](auto span) { tokens.push_back(span); });
-    CHECK(tokens.size() == 6 && tokens[0].token == SyntaxToken::Preprocessor &&
-          tokens[4].token == SyntaxToken::String && tokens[5].token == SyntaxToken::Comment);
+    CHECK(tokens.size() == 8 && tokens[0].token == SyntaxToken::Preprocessor &&
+          tokens[6].token == SyntaxToken::String && tokens[7].token == SyntaxToken::Comment);
     std::wstring many;
     for (int i = 0; i < 10000; ++i) many += L"int a;\n";
     CHECK(cache.Update(many) == 10000);
@@ -288,14 +320,23 @@ int main() {
         Syntax::Cpp()->HighlightBlock(line);
     }));
     dc->BeginDraw();
-    box.SetSyntaxTheme(SyntaxTheme().Set(SyntaxToken::Keyword, Rgb(0xff0000)));
+    box.SetSyntaxTheme(SyntaxTheme().Set(SyntaxToken::ControlFlow, Rgb(0xff0000)));
     box.Paint(painter);
     auto first = box.layout;
     auto red = Ink(first, 1);
     CHECK(red && red->GetColor().r == 1);
-    box.SetSyntaxTheme(SyntaxTheme().Set(SyntaxToken::Keyword, Rgb(0x00ff00)));
+    box.SetSyntaxTheme(SyntaxTheme().Set(SyntaxToken::ControlFlow, Rgb(0x00ff00)));
     box.Paint(painter);
     CHECK(calls == 1 && first == box.layout && red->GetColor().g == 1 && red->GetColor().r == 0);
+    for (const auto &preset : SyntaxPresets) {
+        const SyntaxTheme theme(preset.preset);
+        box.SetSyntaxTheme(theme);
+        box.Paint(painter);
+        const auto expected = theme.Resolve(SyntaxToken::ControlFlow, host.pal.dark);
+        auto actual = Ink(box.layout, 1)->GetColor();
+        CHECK(actual.r == expected.r && actual.g == expected.g && actual.b == expected.b);
+        CHECK(calls == 1 && first == box.layout);
+    }
     box.anchor = 2;
     box.caret = 4;
     box.OnComposition(L"x", 1);
@@ -346,8 +387,9 @@ int main() {
     visible.SetHighlighter(Syntax::Cpp());
     visible.Update(L"int a;\nreturn;");
     visible.ForRange(1, 10, [&](auto span) { range.push_back(span); });
-    CHECK(range.size() == 2 && range[0].at == 1 && range[0].len == 2 &&
-          range[1].at == 7 && range[1].len == 3);
+    CHECK(range.size() == 3 && range[0].at == 1 && range[0].len == 2 &&
+          range[1].at == 4 && range[1].token == SyntaxToken::Identifier &&
+          range[2].at == 7 && range[2].len == 3);
     CHECK(SUCCEEDED(dc->EndDraw()));
     box.host = nullptr;
     host.dc = nullptr;

@@ -11,14 +11,17 @@ constexpr int kDemoWidth = 1060, kDemoHeight = 760;
 constexpr auto pattern = LR"(^(?<user>[a-zA-Z]\w{2,15})@(?<domain>[\w.-]+)\.(?:com|net|org)$)";
 constexpr auto markup = LR"(<b>构建完成</b>　<span color="success">128 个通过</span>　<mark>2 个警告</mark>　<code>build.log</code>)";
 constexpr auto cppSample =
-    L"// 切换语言标准，观察 concept 和 contract_assert\n"
-    L"template<class T>\n"
-    L"concept Numeric = requires(T x) { x + x; };\n\n"
-    L"constexpr int square(int n) {\n"
-    L"    contract_assert(n >= 0);\n"
-    L"    return n * n;\n"
-    L"}\n\n"
-    L"auto name = u8\"Micula\";";
+    L"namespace tray {\n"
+    L"// C++20 concept, C++26 contract_assert\n"
+    L"template<class T> concept Item = sizeof(T) > 0;\n"
+    L"struct Controller final : Window {\n"
+    L"    static constexpr int limit = 41;\n"
+    L"    const char* Title() const override {\n"
+    L"        contract_assert(limit > 0);\n"
+    L"        return \"Micula\";\n"
+    L"    }\n"
+    L"    std::unique_ptr<Settings> settings;\n"
+    L"}; }";
 constexpr auto cSample =
     L"// C11 的 _Generic 与 C23 的 bool\n"
     L"#include <stdio.h>\n\n"
@@ -68,15 +71,7 @@ struct Demo : Window {
     }
 
     void Recolor() {
-        colors = {};
-        if (palette->selected == 1) {
-            colors.Set(Token::Keyword, Rgb(0x005daf), Rgb(0x7bbfff))
-                  .Set(Token::Type, Rgb(0xb03b30), Rgb(0xff9488))
-                  .Set(Token::String, Rgb(0x00785b), Rgb(0x61dfba))
-                  .Set(Token::Escape, Rgb(0x00785b), Rgb(0x61dfba))
-                  .Set(Token::GroupName, Rgb(0x005daf), Rgb(0x7bbfff))
-                  .Set(Token::Quantifier, Rgb(0xaf3671), Rgb(0xff8abc));
-        }
+        colors = SyntaxTheme(SyntaxPresets.at(size_t(palette->selected)).preset);
         for (auto *field : {editor, regex}) field->SetSyntaxTheme(colors);
         markdown->SetSyntaxTheme(colors);
         RichText text;
@@ -163,7 +158,7 @@ struct Demo : Window {
         if (editor->text != cSample) return false;
         language->Choose(0);
         if (editor->text != L"concept Example = true;") return false;
-        palette->Choose(1);
+        for (size_t i = 0; i < SyntaxPresets.size(); ++i) palette->Choose(int(i));
         large->OnClick();
         arrange();
         if (viewport->ScrollMax() < 100000) return false;
@@ -178,7 +173,9 @@ struct Demo : Window {
     Demo() {
         auto *root = EnsureContent();
         auto *title = Add(new PageTitle(L"文本样式"));
-        palette = Add(new DropDown({L"默认配色", L"海风配色"}, 0, [this](int) { Recolor(); }));
+        std::vector<std::wstring> names;
+        for (const auto &entry : SyntaxPresets) names.emplace_back(entry.name);
+        palette = Add(new DropDown(std::move(names), 0, [this](int) { Recolor(); }));
         palette->SetAccessibleName(L"语法配色");
         auto *dark = Add(new ToggleSwitch(L"深色模式", DarkTheme(), [this](bool checked) {
             Theme(checked ? ThemeMode::Dark : ThemeMode::Light);
@@ -208,7 +205,7 @@ struct Demo : Window {
         editor->SetAccessibleName(L"代码编辑");
         editor->SetMode(TextMode::Multiline);
         editor->SetFont(Font::Make(L"Consolas", 15));
-        editor->SetLineSpacing(1.20f);
+        editor->SetLineSpacing(1.12f);
         editor->onChange = [this](const std::wstring &text) { UpdateStats(text); };
         stats = Add(new Label(L"", TextRole::Caption));
         stats->secondary = true;
@@ -233,7 +230,7 @@ struct Demo : Window {
         root->SetLayout(new CustomLayout([=](Widget *, const Room &, const RectF &box) {
             const float w = Width(box), h = Height(box), x = 24, r = w-x, mid = w/2;
             title->rect = Rect(x, 6, 260, 52);
-            palette->rect = Rect(r-370, 20, 128, 32);
+            palette->rect = Rect(r-424, 20, 182, 32);
             dark->rect = Rect(r-220, 20, 118, 32);
             reset->rect = Rect(r-90, 20, 90, 32);
             top->rect = Rect(x, 72, w-2*x, 134);
@@ -269,10 +266,20 @@ int wmain(int argc, wchar_t **argv) {
     using namespace micula;
     const wchar_t *path = nullptr;
     bool many = false, compare = false, check = false;
+    int preset = 0;
     for (int i = 1; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--dark")) Theme(ThemeMode::Dark);
         else if (!wcscmp(argv[i], L"--light")) Theme(ThemeMode::Light);
-        else if (!wcscmp(argv[i], L"--compare")) compare = true;
+        else if (!wcscmp(argv[i], L"--compare")) {
+            compare = true;
+            preset = int(SyntaxPreset::Ocean);
+        } else if (!wcscmp(argv[i], L"--preset") && i+1 < argc) {
+            const std::wstring_view id = argv[++i];
+            auto entry = std::find_if(SyntaxPresets.begin(), SyntaxPresets.end(),
+                                      [id](const auto &item) { return item.id == id; });
+            if (entry == SyntaxPresets.end()) return 2;
+            preset = int(entry->preset);
+        }
         else if (!wcscmp(argv[i], L"--check")) check = true;
         else if (!wcscmp(argv[i], L"--long")) many = true;
         else if (!wcscmp(argv[i], L"--render") && i+1 < argc) path = argv[++i];
@@ -282,7 +289,8 @@ int wmain(int argc, wchar_t **argv) {
         DWORD owners = 0;
         if (GetConsoleProcessList(&owners, 1) == 1) FreeConsole();
         Demo window;
-        if (compare) { window.language->Choose(3); window.palette->Choose(1); }
+        if (compare) window.language->Choose(3);
+        window.palette->Choose(preset);
         if (many) window.Preview(true);
         return window.Create(kDemoWidth, kDemoHeight + int(kCaptionH), true, nullptr) ? window.Run() : 1;
     }
@@ -291,7 +299,8 @@ int wmain(int argc, wchar_t **argv) {
     HRESULT status;
     {
         Demo window;
-        if (compare) { window.language->Choose(3); window.palette->Choose(1); }
+        if (compare) window.language->Choose(3);
+        window.palette->Choose(preset);
         if (many) window.Preview(true);
         auto &fonts = CurrentFonts();
         window.content->rect = Rect(0, 0, kDemoWidth, kDemoHeight);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "theme.h"
+#include "syntax_theme.h"
 #include <algorithm>
 #include <array>
 #include <iterator>
@@ -11,38 +11,6 @@
 #include <vector>
 
 namespace micula {
-
-enum class SyntaxToken {
-    Keyword, Type, String, Number, Comment, Preprocessor, Literal, Function, Invalid,
-    Escape, Group, GroupName, Backreference, Quantifier, CharacterClass, Anchor, Operator,
-    Count
-};
-
-struct SyntaxTheme {
-    using Token = SyntaxToken;
-    static constexpr size_t count = size_t(Token::Count);
-    struct Pair { ColorF light, dark; };
-    std::array<Pair, count> colors{{
-        {Rgb(0x7835a1), Rgb(0xc586c0)}, {Rgb(0x006b68), Rgb(0x4ec9b0)},
-        {Rgb(0xa31515), Rgb(0xce9178)}, {Rgb(0x135c36), Rgb(0xb5cea8)},
-        {Rgb(0x387635), Rgb(0x80b070)}, {Rgb(0x77521b), Rgb(0xd7ba7d)},
-        {Rgb(0x003dbe), Rgb(0x72b5ed)}, {Rgb(0x77521b), Rgb(0xdcdcaa)},
-        {Rgb(0xc42b1c), Rgb(0xff9999)},
-        {Rgb(0x005aba), Rgb(0x73c5ff)}, {Rgb(0x7835a1), Rgb(0xc586c0)},
-        {Rgb(0x006b68), Rgb(0x4ec9b0)}, {Rgb(0x125791), Rgb(0x99d5ff)},
-        {Rgb(0xa13e00), Rgb(0xffac70)}, {Rgb(0x287238), Rgb(0x9ad894)},
-        {Rgb(0xb12060), Rgb(0xff8cbb)}, {Rgb(0x6242ad), Rgb(0xbca4ff)}
-    }};
-    SyntaxTheme &Set(Token token, ColorF light, ColorF dark) {
-        colors.at(size_t(token)) = {light, dark};
-        return *this;
-    }
-    SyntaxTheme &Set(Token token, ColorF color) { return Set(token, color, color); }
-    ColorF Resolve(Token token, bool dark) const {
-        const auto &pair = colors.at(size_t(token));
-        return dark ? pair.dark : pair.light;
-    }
-};
 
 struct SyntaxSpan { size_t at, len; SyntaxToken token; };
 

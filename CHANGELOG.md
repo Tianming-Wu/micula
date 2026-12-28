@@ -8,6 +8,10 @@ library can be: a minor version may break.
 
 ### Changed
 
+- C and C++ highlighters now separate control flow, likely type names, constants
+  and identifiers. Update custom keyword colors to include `ControlFlow`.
+  JSON object keys use `Property` when the colon follows on the same line.
+
 - CodeBlock reuses unchanged groups of logical lines and draws visible groups with a bounded DirectWrite layout cache.
 
 ### Breaking changes
@@ -17,6 +21,9 @@ library can be: a minor version may break.
   `spans` and `formatSpans`. See [text styling](docs/text-styling.md).
 
 ### Added
+
+- Six enumerable syntax presets with light and dark variants, including
+  VS Code Modern and Visual Studio. Choose a base with `SyntaxTheme(SyntaxPreset::VSCodeModern)`.
 
 - Regular expression highlighting and `SyntaxBlock::HighlightRange` for embedded single-line fragments.
 - RichText builder, lightweight markup, palette-aware spans and shared syntax
