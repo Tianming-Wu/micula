@@ -68,7 +68,7 @@ int main(){
     TextLayoutOptions options;
     options.wrap = false;
     options.lineHeight = 1.6f;
-    TextLayout unwrapped(fonts, fonts.body, L"one two three  ", 18, options, {Run::Code(0,3)});
+    TextLayout unwrapped(fonts, fonts.body, L"one two three  ", 18, options, {TextSpan::Code(0,3)});
     const auto single = unwrapped.Lines();
     Check(single.size()==1 && single.front().baseline>0 && single.front().height>=single.front().baseline,
           "unwrapped uniform line");

@@ -262,7 +262,7 @@ int main() {
     finish(banner);
     for (const auto *word : {L"x", L"code", L"\U0001f600"}) {
         RichLabel padded(word);
-        padded.SetRuns({Run::Code(0, padded.GetText().size())});
+        padded.SetSpans({TextSpan::Code(0, padded.GetText().size())});
         const auto extra = padded.Measure(room).w.size - fonts.Measure(fonts.mono, word);
         CHECK(extra > 9.9f && extra < 10.1f && padded.GetText() == word);
     }
@@ -277,10 +277,10 @@ int main() {
     CHECK(plainDoc.children.size() == 2 && plainDoc.FindAnchor(L"next"));
     auto *prices = dynamic_cast<RichLabel *>(plainDoc.children.front().get());
     CHECK(prices && prices->GetText() == L"$5 to $10 $$");
-    CHECK(prices->Runs().size() == 1 && prices->Runs()[0].bold);
+    CHECK(prices->Spans().size() == 1 && prices->Spans()[0].bold);
     RichLabel hint(L"");
     SetMarkdownInline(hint, L"$**bold**$");
-    CHECK(hint.GetText() == L"$bold$" && hint.Runs().size() == 1);
+    CHECK(hint.GetText() == L"$bold$" && hint.Spans().size() == 1);
 
     std::vector<std::pair<std::wstring, bool>> formulas;
     MarkdownMath math = [&](std::wstring source, bool display) -> RichLabel::InlineFactory {

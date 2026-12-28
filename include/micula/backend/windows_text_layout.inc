@@ -45,7 +45,7 @@ public:
     TextLayout() = default;
     explicit TextLayout(IDWriteTextLayout *native) : layout_(native), length_(UINT32_MAX) {}
     TextLayout(const Fonts &fonts, TextFormat *format, const std::wstring &text, float width,
-               TextLayoutOptions options = {}, const std::vector<Run> &runs = {},
+               TextLayoutOptions options = {}, const std::vector<TextSpan> &runs = {},
                const std::vector<Inline> &objects = {}, const Painter *p = nullptr, Surface *owner = nullptr)
         : length_(text.size()) {
         if (!fonts.dw || !format || !(width > 0) || !(options.height > 0) || text.size() > UINT32_MAX) return;
@@ -62,17 +62,17 @@ public:
             if (SUCCEEDED(fonts.dw->CreateEllipsisTrimmingSign(format, &ellipsis)))
                 layout_->SetTrimming(&trim, ellipsis.Get());
         }
-        for (const Run &run : runs) {
+        for (const TextSpan &run : runs) {
             if (run.len == 0 || run.at >= text.size()) continue;
             const DWRITE_TEXT_RANGE range = {
                 static_cast<UINT32>(run.at),
                 static_cast<UINT32>((std::min)(run.len, text.size() - run.at))
             };
             detail::ApplyRunFormat(layout_.Get(), run, range, run.code ? fonts.mono : nullptr);
-            if (p && run.hasColor) {
+            if (p && run.foreground) {
                 // The layout retains the brush for the duration of this paint.
                 Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-                if (SUCCEEDED(p->rt->CreateSolidColorBrush(run.color, brush.GetAddressOf())))
+                if (SUCCEEDED(p->rt->CreateSolidColorBrush(run.foreground->Resolve(*p->pal), brush.GetAddressOf())))
                     layout_->SetDrawingEffect(brush.Get(), range);
             }
         }

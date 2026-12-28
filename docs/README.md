@@ -5,6 +5,7 @@
 | [Window](window.md) | `Window`: creating a window, page callbacks, input, scrolling |
 | [Layout](layout.md) | `Widget`, the tree, layouts, scrolling, motion |
 | [Controls](controls.md) | The controls |
+| [Text styling](text-styling.md) | Rich text, markup, syntax rules, palettes and 0.16 migration |
 | [Chart](chart.md) | Line and area series, rolling windows and optional animation |
 | [Radial charts](radial-charts.md) | Pies, donuts, projected walls, sunbursts, roses and independent rings |
 | [ImageView](image-view.md) | File images, embedded resources, decoding, and caching |

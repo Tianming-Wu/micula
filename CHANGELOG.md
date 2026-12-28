@@ -6,11 +6,34 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-29
+
+### Breaking changes
+
+- Replace `Run` and `text_run.h` with `TextSpan` and `text_style.h`. Migrate
+  `SetRuns`, `Runs`, `TextBox::runs` and `formatRuns` to `SetSpans`, `Spans`,
+  `spans` and `formatSpans`. Use `foreground` in place of `hasColor` and
+  `color`. See [text styling](docs/text-styling.md) for the new API.
+- Consumers using a versioned CMake package request must select the 0.16
+  minor line to use this release.
+
 ### Added
 
-- Added `PieChart`, `SunburstChart`, `RoseChart` and `MultiRingChart` with
-  constant-width gaps, optional projected walls, pointer selection, labels,
-  opt-in transitions and interactive hierarchy navigation.
+- RichText builder, lightweight markup, palette-aware spans and shared syntax
+  highlighting for RichLabel, TextBox, CodeBlock and Markdown fences.
+- Versioned C90–C23 and C++11–C++26 rules, JSON and regex scanners, embedded
+  ranges, six light/dark syntax presets and an interactive text styling demo.
+- PieChart, SunburstChart, RoseChart and MultiRingChart with constant-width
+  gaps, optional projected walls, pointer selection, labels, opt-in transitions
+  and interactive hierarchy navigation.
+- Experimental 2D and D3D11 viewports, an interactive view cube, optional GLB
+  reader and static model preview example.
+- Windows caption icon visibility and original-color rendering options.
+
+### Changed
+
+- CodeBlock reuses unchanged groups of logical lines and draws visible groups
+  with a bounded DirectWrite layout cache.
 
 ## [0.15.0] - 2026-12-28
 

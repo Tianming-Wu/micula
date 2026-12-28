@@ -5,12 +5,13 @@
 #include "window.h"
 #include "scroll_bar.h"
 #include "glyphs.h"   // the cross in the delete button
-#include "text_run.h"
+#include "syntax_paint.h"
 #include "text_layout.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
@@ -148,7 +149,7 @@ public:
     // it. Measured against the platform's own read-only edit control, which refuses exactly that set and
     // keeps exactly that one.
     //
-    // **The page is not who is being refused.** `SetText`, `SetTextRaw`, `Clear` and `SetRuns` take a
+    // **The page is not who is being refused.** `SetText`, `SetTextRaw`, `Clear` and `SetSpans` take a
     // value whatever this says, because a field showing a log is a field whose page is still putting text
     // into it -- and a log is what this is for: a field somebody reads and copies out of while it grows.
     // What it does say to the outside is that a *client* cannot type into it either; see
@@ -364,6 +365,7 @@ public:
         composed->SetWordWrapping(Wraps() ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
         composed->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         SpaceLines(composed, spacing);
+        composedBound_ = false;
         ApplyRuns(composed, at, took, ComposedLen());
         return true;
     }
@@ -391,29 +393,37 @@ public:
         return CaretAt(caret);
     }
 
-    // **The runs the text is drawn with, and the engine that answers them.** See `Run`.
-    //
-    // A syntax highlighter is the case this exists for, and it is not the only one: a search that lights
-    // up its hits, a validator that marks the part it did not like, a log coloured by the level of each
-    // row -- all of them are this one function. The field hands it the text and asks it to fill the runs,
-    // once per change, and the drawing, the caret and the hit test are the field's again. It is asked with
-    // a vector to fill rather than one to return, so an engine that keeps a scratch vector pays nothing
-    // per call; and it is asked for *all* of the runs rather than for what changed, so an engine that
-    // wants to be incremental can compare inside itself and one that does not is correct by construction.
-    std::function<void(const std::wstring &text, std::vector<Run> &out)> formatRuns;
+    void SetHighlighter(SyntaxRules rules) {
+        syntax_.SetHighlighter(std::move(rules));
+        syntax_.Update(text);
+        Dirty();
+        Invalidate();
+    }
+    void SetSyntaxTheme(const SyntaxTheme &theme) {
+        syntax_.SetTheme(theme);
+        Invalidate();
+    }
+
+private:
+    detail::SyntaxPaint syntax_;
+    mutable bool syntaxBound_ = false, composedBound_ = false;
+public:
+    // Content spans can coexist with token colors. Rebuild static ranges after edits.
+    std::function<void(const std::wstring &text, std::vector<TextSpan> &out)> formatSpans;
     // What it answered, or what a page set by hand with no engine at all. **Set by hand, a page owns
     // their upkeep** -- every edit moves the offsets after it, and the field does not move them -- so a
-    // page that intends to edit the text wants `formatRuns`.
-    std::vector<Run> runs;
-    void SetRuns(std::vector<Run> s) {
-        runs.swap(s);
+    // page that intends to edit the text wants `formatSpans`.
+    std::vector<TextSpan> spans;
+    void SetSpans(std::vector<TextSpan> s) {
+        spans.swap(s);
         Dirty();
         Invalidate();
     }
     // Ask the engine again, for a page whose answer comes from something other than the text: a theme, a
     // setting, which of its own rules is switched on.
     void Reformat() {
-        if (formatRuns) { runs.clear(); formatRuns(text, runs); }
+        syntax_.Update(text);
+        if (formatSpans) { spans.clear(); formatSpans(text, spans); }
         // The text is not what somebody was aiming at any more: whatever column a run of vertical moves
         // was holding, it was about the text as it was.
         preferredX = -1.0f;
@@ -725,7 +735,11 @@ public:
         const float spacing = Wraps() ? lineSpacing : 1.0f;
         // **A new device takes the runs with it.** The layout was handed brushes and the brushes were
         // the device's, so both go and both are built again -- which is what the surface's count is for.
-        if (w->deviceGen != brushesFor) {
+        const std::array<ColorF, 4> ink{w->pal.accent, w->pal.textPrimary, w->pal.textSecondary, w->pal.textDisabled};
+        if (w->deviceGen != brushesFor || (!spans.empty() && (paletteDark_ != w->pal.dark ||
+            std::memcmp(ink.data(), paletteInk_.data(), sizeof(ColorF) * ink.size()) != 0))) {
+            paletteDark_ = w->pal.dark;
+            paletteInk_ = ink;
             ReleaseBrushes();
             brushesFor = w->deviceGen;
             Dirty();
@@ -747,6 +761,7 @@ public:
         SpaceLines(layout, spacing);
         layoutW = want;
         layoutSpacing = spacing;
+        syntaxBound_ = false;
         ApplyRuns(layout, 0, 0, 0);
     }
 
@@ -777,6 +792,8 @@ public:
     // what happens when the device goes away, which is `Ensure`'s business and not this.
     mutable std::vector<ID2D1SolidColorBrush *> brushes;
     mutable unsigned brushesFor = 0;
+    mutable bool paletteDark_ = false;
+    mutable std::array<ColorF, 4> paletteInk_{};
 
     void ReleaseBrushes() const {
         for (ID2D1SolidColorBrush *b : brushes)
@@ -828,7 +845,7 @@ public:
         // text a keystroke out of date is a frame, not a crash.
         const DWRITE_TEXT_RANGE all = { 0, (UINT32)(text.size() + insertLen - cutLen) };
         into->SetDrawingEffect(nullptr, all);
-        for (const Run &r : runs) {
+        for (const TextSpan &r : spans) {
             if (r.len == 0 || r.at >= text.size()) continue;
             DWRITE_TEXT_RANGE range[2];
             size_t count = 0;
@@ -836,8 +853,8 @@ public:
                          range, &count);
             for (size_t i = 0; i < count; i++) {
                 detail::ApplyRunFormat(into, r, range[i]);
-                if (r.hasColor)
-                    if (ID2D1SolidColorBrush *b = BrushFor(r.color)) into->SetDrawingEffect(b, range[i]);
+                if (r.foreground)
+                    if (ID2D1SolidColorBrush *b = BrushFor(r.foreground->Resolve(surface()->pal))) into->SetDrawingEffect(b, range[i]);
             }
         }
     }
@@ -1730,6 +1747,26 @@ public:
         if (text.empty() && !GetPlaceholder().empty() && !composing) {
             p.Text(GetPlaceholder(), inner, TextFont(*p.font), c.textDisabled);
         } else if (body) {
+            const size_t cut = composing ? SpliceAt() : 0;
+            const size_t took = composing ? ReplacedLen() : 0;
+            const size_t inserted = composing ? ComposedLen() : 0;
+            syntax_.Paint(p, composing ? composedBound_ : syntaxBound_, [&](SyntaxSpan span, ID2D1SolidColorBrush *brush) {
+                DWRITE_TEXT_RANGE ranges[2];
+                size_t count;
+                MappedRanges(span.at, span.len, cut, took, inserted, ranges, &count);
+                for (size_t i = 0; i < count; ++i) body->SetDrawingEffect(brush, ranges[i]);
+            });
+            for (const auto &span : spans) {
+                if (!span.background || !span.len || span.at >= text.size()) continue;
+                DWRITE_TEXT_RANGE ranges[2];
+                size_t count;
+                MappedRanges(span.at, (std::min)(span.len, text.size()-span.at), cut, took, inserted, ranges, &count);
+                for (size_t i = 0; i < count; ++i) {
+                    const auto r = ranges[i];
+                    for (auto box : TextLayout(body).RangeBoxes(r.startPosition, r.startPosition + r.length, Point(originX, originY)))
+                        p.Fill(box, span.background->Resolve(c));
+                }
+            }
             // **The selection is the field's; the highlight is the focus's.** A selection survives a
             // blur -- clicking elsewhere must not throw away what was picked, and neither Windows' own
             // edit control nor WinUI clears it -- but the highlight does not. WinUI keeps two brushes

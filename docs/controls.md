@@ -45,15 +45,14 @@ is aligned within the rectangle.
 ## RichLabel
 
 Include `micula/rich_label.h`. A `RichLabel` has the same text, role, wrapping,
-secondary color, and pointer behavior as a `Label`. Call `SetRuns` to set a font,
-color, or underline on any range, and pass an empty vector to clear the formatting.
-The runs use the same UTF-16 offsets as [TextBox](#textbox). When replacing the text
-with `SetText`, update its runs if the ranges have moved.
+secondary color, and pointer behavior as a `Label`. Use `SetRichText` or
+`SetMarkup` to replace text and spans together. Both clear old inline objects.
+Use `SetSpans` for UTF-16 ranges in existing text. See [text styling](text-styling.md)
+for the markup subset, theme colors and syntax rules.
 
 ```cpp
-auto *label = Add(new micula::RichLabel(L"Status: Ready"));
-label->SetRuns({{8, 5, micula::Font::Make(L"Segoe UI", 14.0f, DWRITE_FONT_WEIGHT_BOLD),
-                 true, D2D1::ColorF(0x168553)}});
+auto *label = Add(new micula::RichLabel(L""));
+label->SetMarkup(L"Status: <b><span color='success'>Ready</span></b>");
 ```
 
 ## MarkdownView
@@ -74,7 +73,7 @@ The subset includes ATX headings, paragraphs, flat bullets, `*italic*`,
 `**bold**`, `~~strike~~`, backslash escapes, backtick spans and fenced code
 (backticks or tildes). Blank lines separate paragraphs. Ordinary line breaks
 become spaces. Two trailing spaces force a line break. The
-optional fence info string is a caption. Syntax highlighting is outside this subset.
+optional fence info string is a caption. Pass `micula::Syntax::ForLanguage` to `SetCodeHighlighter` to opt into [syntax highlighting](text-styling.md).
 
 Use the pieces independently when only part of a page needs formatting.
 
@@ -85,7 +84,7 @@ micula::SetMarkdownInline(*hint, L"Press **Enter** to run `build`.");
 
 // Literal input, with UTF-16 offsets and no Markdown parsing.
 auto *path = page->Add(new micula::RichLabel(L"Open build.log"));
-path->SetRuns({micula::Run::Code(5, 9)});
+path->SetSpans({micula::TextSpan::Code(5, 9)});
 auto *block = page->Add(new micula::CodeBlock(L"auto x = 42;", L"cpp"));
 block->SetCopyButtonVisible(true);
 doc->SetCodeCopyButtonsVisible(true);
@@ -99,7 +98,7 @@ shows the language on one line, with an ellipsis for long names. An untagged
 block shows `text` when copying is enabled and omits the header otherwise.
 
 `SetMarkdownInline` replaces the text, runs and inline objects. When reusing a
-label for plain text, clear both `SetRuns({})` and `SetInlines({})`.
+label for plain text, clear both `SetSpans({})` and `SetInlines({})`.
 
 ### Selection and copy
 
@@ -947,7 +946,7 @@ TextBox();
 | `bool showAccentUnderline` | True by default. False leaves the field the bottom edge it has at rest when it takes the focus, instead of the accent line a focused field draws there. For a field that shows a log or a value rather than being worked in. |
 | `Icon clearIcon` | Clear action icon. Defaults to `glyph::kClear`. |
 | `bool showClearButton` | Asks for a button at the field's right-hand edge that empties it. `GetClearLabel()` supplies the word a screen reader is told it is, "Clear" by default, and `clearButton` is the widget, so a page can reach it. |
-| `bool readOnly` | Typing, Backspace, Delete, a line break, cut and paste are refused -- and only those: the caret, the selection, Ctrl+A, Ctrl+C and the wheel are kept, the clear button is not shown, and no composition is opened over it. `SetText`, `SetTextRaw`, `Clear` and `SetRuns` still take a value, because a field showing a log is a field the page is still filling. Not the same as `enabled = false`, which greys the field out and answers none of it. |
+| `bool readOnly` | Typing, Backspace, Delete, a line break, cut and paste are refused -- and only those: the caret, the selection, Ctrl+A, Ctrl+C and the wheel are kept, the clear button is not shown, and no composition is opened over it. `SetText`, `SetTextRaw`, `Clear` and `SetSpans` still take a value, because a field showing a log is a field the page is still filling. Not the same as `enabled = false`, which greys the field out and answers none of it. |
 | `void SetReadOnly(bool on)` | Sets `readOnly`. |
 | `TextMode mode` | `SingleLine` -- the default -- `Multiline`, or `RichText`. See below. |
 | `size_t lines` | How many lines the box has room for. Three by default. |
@@ -961,15 +960,15 @@ TextBox();
 | `std::function<void(Refusal, const std::wstring &)> onRefused` | Told what was turned away, and the text that was offered. |
 | `std::function<void(const std::wstring &)> onChange` | Called after every edit. |
 | `std::function<void(const std::wstring &)> onCommit` | Called on Enter and when the field loses focus, and only when the text has changed since the field was focused: a field clicked into and clicked out of again has nothing to commit. Save here. |
-| `std::function<void(const std::wstring &, std::vector<Run> &)> formatRuns` | Fills the runs, once per change. See below. |
-| `std::vector<Run> runs` | The runs themselves, for a page that would rather fill them than be asked. |
+| `std::function<void(const std::wstring &, std::vector<TextSpan> &)> formatSpans` | Fills the runs, once per change. See below. |
+| `std::vector<TextSpan> spans` | The runs themselves, for a page that would rather fill them than be asked. |
 | `float scrollY` | How far up the text is scrolled, for a field with more than one line. |
 | `float MaxScrollY() const` | The furthest it can be scrolled. A page that follows a growing text compares `scrollY` against it to tell whether the bottom of it is in view. |
 | `void ScrollTo(float to)` | Scrolls to a `scrollY`, clamped to the text. |
 | `void SetText(const std::wstring &s)` | Replaces the text and puts the caret at the end, through the field's own rules -- what they refuse, this refuses, and `onRefused` is told. Does not call `onChange`. |
 | `void SetTextRaw(const std::wstring &s)` | The same, with none of the rules in front of it: for a value the page has validated itself, or one it is restoring. Does not call `onChange` either. |
-| `void SetRuns(std::vector<Run> s)` | Sets the runs by hand. |
-| `void Reformat()` | Asks `formatRuns` again, for a page whose answer comes from something other than the text. |
+| `void SetSpans(std::vector<TextSpan> s)` | Sets the runs by hand. |
+| `void Reformat()` | Asks `formatSpans` again, for a page whose answer comes from something other than the text. |
 | `void Clear()` | Empties the field through the same door as the keyboard, so a rule the page set still holds, and calls `onChange`: a click that empties a field is a change somebody made. |
 | `void SetMode(TextMode)` / `SetLines(size_t)` / `SetLineSpacing(float)` / `SetFont(const Font &)` | The setters for the four fields above. A page may write those fields itself -- they are fields -- but the box therefore owes an `InvalidateLayout()`, and these are the way that cannot be forgotten. |
 
@@ -1002,13 +1001,10 @@ keyboard obeys is not a rule. `onRefused` is told with a `Refusal` -- `Character
 character, and the `Invalid` one when the answer *becomes* invalid rather than on every keystroke
 that leaves it so. `SetTextRaw` is the door with none of this in front of it.
 
-**Runs.** A `Run` is one stretch of the text drawn with a format and a colour of its own:
-`{at, len}`, an optional `Font`, an optional colour, and an optional underline. `formatRuns` is
-asked for the whole set once per change, so an engine for a syntax highlighter never has to move
-the offsets across an edit; a page that fills `runs` by hand owns that upkeep itself. The
-wrapping, the caret, the hit test and the scroll follow the runs because the layout does: a colour
-or an underline moves nothing, while a format that changes how wide a word is changes where the
-lines break -- which is what a page that asked for one asked for.
+**Text styling.** Use `SetHighlighter` for incremental token colors or
+`formatSpans` for full-document formatting after each edit. See
+[text styling](text-styling.md) for usage and cost. Update manual spans
+when the text changes. Font metrics affect wrapping, caret and hit testing.
 
 **The keyboard.** Left and Right move the caret, with Shift to select, and step over a line break
 whole, as Backspace and Delete do. Home and End are the line the caret is on, which in a field

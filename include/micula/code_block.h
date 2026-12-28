@@ -4,6 +4,7 @@
 #include "custom_layout.h"
 #include "text.h"
 #include "text_selection.h"
+#include "code_layout.h"
 
 namespace micula {
 
@@ -22,6 +23,16 @@ struct CodeBlock : Label {
         }));
     }
 
+    void SetHighlighter(SyntaxRules rules) {
+        syntax_.SetHighlighter(std::move(rules));
+        body_.ClearSyntax();
+        syntaxDirty_ = true;
+        Invalidate();
+    }
+    void SetSyntaxTheme(const SyntaxTheme &theme) {
+        syntax_.SetTheme(theme);
+        Invalidate();
+    }
     const std::wstring &LanguageTag() const { return language_; }
 
     bool CopyButtonVisible() const { return copy_ != nullptr; }
@@ -71,7 +82,7 @@ struct CodeBlock : Label {
     // HitOffset takes coordinates relative to the outer top-left corner.
     size_t HitOffset(const Fonts &fonts, float x, float y) const {
         auto &body = Body(fonts, BodyWidth(Width(rect)));
-        return detail::TextHit(body.layout, x - pad + offset_, y - HeaderHeight() - pad, GetText().size());
+        return body.Hit(fonts, x - pad + offset_, y - HeaderHeight() - pad);
     }
     void SetSelection(size_t first, size_t last) {
         const auto size = GetText().size();
@@ -191,13 +202,12 @@ struct CodeBlock : Label {
                 PaintCaption(p, {rect.left + pad, rect.top, right, bottom});
         }
         p.StrokeRound(rect, 6, p.pal->cardStroke);
-        const auto &body = Body(*p.font, BodyWidth(Width(rect)));
+        auto &body = Body(*p.font, BodyWidth(Width(rect)));
         const RectF inner{rect.left + pad, rect.top + header + pad, rect.right - pad,
                           rect.bottom - pad - (maximum_ > 0 ? trackHeight : 0)};
-        if (body.layout && Width(inner) > 0 && Height(inner) > 0) {
+        if (Width(inner) > 0 && Height(inner) > 0) {
             p.PushClip(inner);
-            selection_.Paint(p, body.layout, Point(inner.left - offset_, inner.top));
-            body.layout.Paint(p, Point(inner.left - offset_, inner.top), p.pal->textPrimary);
+            body.Paint(p, Point(inner.left - offset_, inner.top), selection_, syntax_);
             p.PopClip();
         }
         if (maximum_ > 0) {
@@ -235,45 +245,27 @@ private:
         return Rect(track.left + x, track.top, thumb, trackHeight);
     }
 
-    struct BodyLayout {
-        TextLayout layout;
-        TextFormat *font = nullptr;
-        unsigned generation = 0;
-        std::wstring text;
-        float wrapWidth = 0, multiple = 0;
-        float width = 0, height = 0;
-    };
-    mutable BodyLayout body_;
+    mutable detail::CodeLayout body_;
+    mutable detail::SyntaxPaint syntax_;
+    mutable detail::LanguageRef bodyLanguage_;
+    mutable size_t bodyRevision_ = SIZE_MAX;
+    mutable bool syntaxDirty_ = false;
 
-    float Overflow(const BodyLayout &body, float width) const {
+    float Overflow(const detail::CodeLayout &body, float width) const {
         return wrap ? 0.f : (std::max)(0.f, body.width - width);
     }
 
-    // Measure, arrangement and paint use the same paragraph layout. A horizontal
-    // scroll changes only the drawing origin, never the shaping or line breaks.
-    const BodyLayout &Body(const Fonts &fonts, float width) const {
-        auto &b = body_;
+    detail::CodeLayout &Body(const Fonts &fonts, float width) const {
         const float wrapWidth = wrap ? width : 0;
-        const auto &text = GetText();
-        if (b.font == fonts.mono && b.generation == fonts.formatGeneration &&
-            b.wrapWidth == wrapWidth && b.multiple == lineHeight_ && b.text == text) return b;
-        b = {};
-        b.font = fonts.mono;
-        b.generation = fonts.formatGeneration;
-        b.wrapWidth = wrapWidth;
-        b.multiple = lineHeight_;
-        b.text = text;
-        if (!fonts.mono || text.empty()) return b;
-        TextLayoutOptions options;
-        options.wrap = wrap;
-        options.lineHeight = lineHeight_;
-        b.layout = TextLayout(fonts, fonts.mono, text, wrap ? width : 100000.f, options);
-        auto size = b.layout.Extent(true);
-        b.width = size.width;
-        b.height = size.height;
-        return b;
+        const bool changed = bodyRevision_ != TextRevision() || bodyLanguage_ != LanguageContext();
+        if (changed || !body_.Matches(fonts, wrapWidth, lineHeight_))
+            body_.Update(fonts, GetText(), wrapWidth, lineHeight_);
+        if (changed || syntaxDirty_) syntax_.Update(GetText());
+        bodyLanguage_ = LanguageContext();
+        bodyRevision_ = TextRevision();
+        syntaxDirty_ = false;
+        return body_;
     }
-
 
     float HeaderHeight() const { return copy_ || !language_.empty() ? barHeight : 0; }
 
