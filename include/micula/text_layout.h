@@ -1,7 +1,7 @@
 #pragma once
 
 #include "window.h"
-#include "text_run.h"
+#include "text_style.h"
 #ifdef _WIN32
 #include <dwrite_1.h>
 #endif

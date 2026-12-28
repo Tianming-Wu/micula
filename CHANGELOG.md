@@ -6,6 +6,18 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Replace `Run` and `text_run.h` with `TextSpan` and `text_style.h`. Migrate
+  `SetRuns`, `Runs`, `TextBox::runs` and `formatRuns` to `SetSpans`, `Spans`,
+  `spans` and `formatSpans`. See [text styling](docs/text-styling.md).
+
+### Added
+
+- RichText builder, lightweight markup, palette-aware spans and shared syntax
+  highlighting for RichLabel, TextBox, CodeBlock and Markdown fences.
+- Optional C++ and JSON rules, per-control themes and incremental line analysis.
+
 ## [0.15.0] - 2026-12-28
 
 ### Breaking changes

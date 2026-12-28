@@ -975,7 +975,7 @@ inline bool HasGlyph(Glyph g) { return CurrentFonts().HasGlyph(g); }
 // one of these and hands it over, and what it handed over goes on living for as long as the thing that
 // is drawing with it needs it. Two `Font`s naming the same format are two shares of it and the last one
 // to go releases it, so copying one is ordinary copying rather than a transfer of ownership -- which is
-// what makes a `std::vector<Run>` full of them safe to rebuild, and what lets a highlighter rebuild its
+// what makes a `std::vector<TextSpan>` full of them safe to rebuild, and what lets a highlighter rebuild its
 // formats when the theme changes without wondering who is still holding the old ones.
 //
 // **Empty is the library's own body font**, which is what everything uses when nobody said otherwise.
@@ -985,7 +985,7 @@ inline bool HasGlyph(Glyph g) { return CurrentFonts().HasGlyph(g); }
 struct Font {
     Font() = default;
     // An existing format, of which this takes a share. Not explicit on purpose: a share is what a
-    // hand-made `IDWriteTextFormat` wants to become in the one place a page has one, and `Run` is
+    // hand-made `IDWriteTextFormat` wants to become in the one place a page has one, and `TextStyle` is
     // filled in by listing its parts.
     Font(IDWriteTextFormat *format) : format(format) { if (format) format->AddRef(); }
     Font(const Font &other) : format(other.format) { if (format) format->AddRef(); }

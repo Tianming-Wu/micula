@@ -4,6 +4,7 @@
 #include "custom_layout.h"
 #include "text.h"
 #include "text_selection.h"
+#include "syntax_paint.h"
 
 namespace micula {
 
@@ -22,6 +23,15 @@ struct CodeBlock : Label {
         }));
     }
 
+    void SetHighlighter(SyntaxRules rules) {
+        syntax_.SetHighlighter(std::move(rules));
+        body_ = {};
+        Invalidate();
+    }
+    void SetSyntaxTheme(const SyntaxTheme &theme) {
+        syntax_.SetTheme(theme);
+        Invalidate();
+    }
     const std::wstring &LanguageTag() const { return language_; }
 
     bool CopyButtonVisible() const { return copy_ != nullptr; }
@@ -196,6 +206,7 @@ struct CodeBlock : Label {
                           rect.bottom - pad - (maximum_ > 0 ? trackHeight : 0)};
         if (body.layout && Width(inner) > 0 && Height(inner) > 0) {
             p.PushClip(inner);
+            syntax_.Paint(p, body.syntaxBound, body.layout);
             selection_.Paint(p, body.layout, Point(inner.left - offset_, inner.top));
             body.layout.Paint(p, Point(inner.left - offset_, inner.top), p.pal->textPrimary);
             p.PopClip();
@@ -237,6 +248,7 @@ private:
 
     struct BodyLayout {
         TextLayout layout;
+        mutable bool syntaxBound = false;
         TextFormat *font = nullptr;
         unsigned generation = 0;
         std::wstring text;
@@ -244,6 +256,7 @@ private:
         float width = 0, height = 0;
     };
     mutable BodyLayout body_;
+    mutable detail::SyntaxPaint syntax_;
 
     float Overflow(const BodyLayout &body, float width) const {
         return wrap ? 0.f : (std::max)(0.f, body.width - width);
@@ -263,6 +276,7 @@ private:
         b.wrapWidth = wrapWidth;
         b.multiple = lineHeight_;
         b.text = text;
+        syntax_.Update(text);
         if (!fonts.mono || text.empty()) return b;
         TextLayoutOptions options;
         options.wrap = wrap;

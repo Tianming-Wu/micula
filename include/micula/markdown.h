@@ -38,103 +38,6 @@ inline bool ValidPixels(const std::shared_ptr<const ImagePixels> &p) {
     return p && p->width && p->height && p->bytes.size() / (std::uint64_t(p->width) * 4) >= p->height;
 }
 
-// Only a small set of tags has rendering semantics. Attribute values are
-// data for the image resolver, never instructions to navigate or execute.
-struct HtmlTag {
-    std::wstring_view name, alt, src, media, srcset, width, id, href;
-    size_t size = 0;
-    bool closing = false;
-
-    static HtmlTag Read(std::wstring_view input) {
-        if (input.size() < 3 || input.front() != L'<') return {};
-        HtmlTag tag;
-        size_t i = 1;
-        if (input[i] == L'/') { tag.closing = true; ++i; }
-        auto word = [&]() {
-            const auto start = i;
-            while (i < input.size() && ((input[i] >= L'a' && input[i] <= L'z') || input[i] == L'-')) ++i;
-            return input.substr(start, i - start);
-        };
-        auto spaces = [&] { while (i < input.size() && iswspace(input[i])) ++i; };
-        tag.name = word();
-        if (tag.name.empty()) return {};
-        for (;;) {
-            spaces();
-            if (input.substr(i, 2) == L"/>") ++i;
-            if (i >= input.size()) return {};
-            if (input[i] == L'>') { tag.size = i + 1; return tag; }
-            const auto key = word();
-            if (key.empty()) return {};
-            spaces();
-            if (i >= input.size() || input[i++] != L'=') return {};
-            spaces();
-            if (i >= input.size() || (input[i] != L'"' && input[i] != L'\'')) return {};
-            const wchar_t quote = input[i++];
-            const auto end = input.find(quote, i);
-            if (end == input.npos) return {};
-            const auto value = input.substr(i, end - i);
-            i = end + 1;
-            if (key == L"id" || key == L"name") tag.id = value;
-            if (key == L"href") tag.href = value;
-            if (key == L"src") tag.src = value;
-            if (key == L"alt") tag.alt = value;
-            if (key == L"media") tag.media = value;
-            if (key == L"srcset") tag.srcset = value;
-            if (key == L"width") tag.width = value;
-        }
-    }
-
-    float WidthHint() const {
-        float n = 0;
-        for (auto ch : width) {
-            if (ch < L'0' || ch > L'9' || n > 100000) return 0;
-            n = n * 10 + float(ch - L'0');
-        }
-        return n;
-    }
-};
-
-inline void AppendDecoded(std::wstring &out, std::wstring_view s) {
-    while (!s.empty()) {
-        auto amp = s.find(L'&');
-        out.append(s.substr(0, amp));
-        if (amp == s.npos) break;
-        s.remove_prefix(amp + 1);
-        const auto end = s.substr(0, 12).find(L';');
-        if (end == s.npos) { out += L'&'; continue; }
-        auto entity = s.substr(0, end);
-        unsigned cp = 0;
-        if (entity == L"amp") cp = '&';
-        else if (entity == L"lt") cp = '<';
-        else if (entity == L"gt") cp = '>';
-        else if (entity == L"quot") cp = '"';
-        else if (entity == L"apos") cp = 39;
-        else if (entity == L"nbsp") cp = 160;
-        else if (!entity.empty() && entity.front() == L'#') {
-            entity.remove_prefix(1);
-            const bool hex = !entity.empty() && (entity.front() == L'x' || entity.front() == L'X');
-            if (hex) entity.remove_prefix(1);
-            for (auto ch : entity) {
-                unsigned d = ch >= '0' && ch <= '9' ? ch - '0' :
-                    hex && ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 :
-                    hex && ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : 16;
-                if (d == 16) { cp = 0; break; }
-                cp = cp * (hex ? 16 : 10) + d;
-                if (cp > 0x10ffff) break;
-            }
-        }
-        if (!cp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) { out += L'&'; continue; }
-        if (cp < 0x10000) out += wchar_t(cp);
-        else {
-            cp -= 0x10000;
-            out += wchar_t(0xd800 + (cp >> 10));
-            out += wchar_t(0xdc00 + (cp & 1023));
-        }
-        s.remove_prefix(end + 1);
-    }
-}
-
-
 // A complete picture on its own line(s), with one fallback and optional
 // dark-mode source. Do not consume the following paragraph if it is malformed.
 struct PictureTags {
@@ -424,7 +327,7 @@ struct MarkdownLine {
     std::vector<MarkdownLink> links;
     std::vector<std::wstring> ids;
     std::wstring text;
-    std::vector<Run> runs;
+    std::vector<TextSpan> runs;
     std::vector<RichLabel::Inline> objects;
 
     void Formula(std::wstring_view source, size_t delimiter, const MarkdownMath &math) {
@@ -565,11 +468,11 @@ struct MarkdownLine {
                 auto code = t.value.substr(n, t.value.size() - 2 * n);
                 if (code.front() == L' ' && code.back() == L' ' && code.find_first_not_of(L' ') != code.npos)
                     code = code.substr(1, code.size() - 2);
-                runs.push_back(Run::Code(text.size(), code.size()));
+                runs.push_back(TextSpan::Code(text.size(), code.size()));
                 text.append(code);
             } else if (t.kind == L'K') {
                 AppendDecoded(text, t.value);
-                runs.push_back(Run::Code(t.offset, text.size() - t.offset));
+                runs.push_back(TextSpan::Code(t.offset, text.size() - t.offset));
             } else if (t.kind == L'!') {
                 const auto image = MarkdownImage::Read(t.value);
                 const auto description = image.Description();
@@ -590,7 +493,7 @@ struct MarkdownLine {
             } else if (t.pair == s.npos) {
                 AppendDecoded(text, t.value);
             } else if (t.pair < i) {
-                Run r;
+                TextSpan r;
                 r.at = tokens[t.pair].offset;
                 r.len = text.size() - r.at;
                 if (t.kind == L']' || (t.kind == L'<' && HtmlTag::Read(t.value).name == L"a")) {
@@ -602,14 +505,14 @@ struct MarkdownLine {
                     r.underline = true;
                 } else if (t.kind == L'<') {
                     const auto name = HtmlTag::Read(t.value).name;
-                    r.bold = name == L"b" || name == L"strong";
-                    r.italic = name == L"i" || name == L"em";
-                    r.strike = name == L"del" || name == L"s";
-                    r.underline = name == L"u";
+                    if (name == L"b" || name == L"strong") r.bold = true;
+                    if (name == L"i" || name == L"em") r.italic = true;
+                    if (name == L"del" || name == L"s") r.strike = true;
+                    if (name == L"u") r.underline = true;
                 } else {
-                    r.strike = t.kind == L'~';
-                    r.bold = !r.strike && t.value.size() >= 2;
-                    r.italic = !r.strike && t.value.size() != 2;
+                    if (t.kind == L'~') r.strike = true;
+                    if (t.kind != L'~' && t.value.size() >= 2) r.bold = true;
+                    if (t.kind != L'~' && t.value.size() != 2) r.italic = true;
                 }
                 runs.push_back(r);
             }
@@ -618,7 +521,7 @@ struct MarkdownLine {
 
     void Apply(RichLabel &label) {
         label.SetText(std::move(text));
-        label.SetRuns(std::move(runs));
+        label.SetSpans(std::move(runs));
         label.SetInlines(std::move(objects));
     }
 };
@@ -722,13 +625,13 @@ struct SelectedContent {
 inline void AppendRuns(SelectedContent &out, const RichLabel &label, size_t first, size_t last) {
     struct Span { size_t start, end; std::wstring tag, marker; };
     std::vector<Span> spans;
-    for (auto &r : label.Runs()) {
+    for (auto &r : label.Spans()) {
         const auto a = (std::max)(first, r.at), b = (std::min)(last, r.at + r.len);
         if (a >= b) continue;
-        if (r.bold) spans.push_back({a,b,L"strong",L"**"});
-        if (r.italic) spans.push_back({a,b,L"em",L"*"});
-        if (r.underline) spans.push_back({a,b,L"u",L""});
-        if (r.strike) spans.push_back({a,b,L"del",L"~~"});
+        if (r.bold.value_or(false)) spans.push_back({a,b,L"strong",L"**"});
+        if (r.italic.value_or(false)) spans.push_back({a,b,L"em",L"*"});
+        if (r.underline.value_or(false)) spans.push_back({a,b,L"u",L""});
+        if (r.strike.value_or(false)) spans.push_back({a,b,L"del",L"~~"});
         if (r.code) spans.push_back({a,b,L"code",L"`"});
     }
     std::stable_sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) {
@@ -1069,6 +972,17 @@ public:
 
     bool CodeCopyButtonsVisible() const { return copyButtons_; }
 
+    using CodeHighlighter = std::function<SyntaxRules(std::wstring_view)>;
+    void SetCodeHighlighter(CodeHighlighter lookup) {
+        codeHighlighter_ = std::move(lookup);
+        ForCodeBlocks(*this, [&](CodeBlock &block) {
+            block.SetHighlighter(codeHighlighter_ ? codeHighlighter_(block.LanguageTag()) : nullptr);
+        });
+    }
+    void SetSyntaxTheme(const SyntaxTheme &theme) {
+        syntaxTheme_ = theme;
+        ForCodeBlocks(*this, [&](CodeBlock &block) { block.SetSyntaxTheme(theme); });
+    }
     void SetCodeCopyButtonsVisible(bool show) {
         copyButtons_ = show;
         ForCodeBlocks(*this, [show](CodeBlock &block) { block.SetCopyButtonVisible(show); });
@@ -1280,6 +1194,8 @@ private:
                 block->SetCopyButtonVisible(copyButtons_);
                 block->SetWrap(codeWrap_);
                 block->SetLineHeight(codeLineHeight_);
+                if (codeHighlighter_) block->SetHighlighter(codeHighlighter_(block->LanguageTag()));
+                if (syntaxTheme_) block->SetSyntaxTheme(*syntaxTheme_);
             } else if (math_ && (line == L"$$" ||
                        (line.size() > 4 && line.substr(0, 2) == L"$$" && line.substr(line.size() - 2) == L"$$"))) {
                 flush();
@@ -1329,6 +1245,8 @@ private:
     MarkdownMath math_;
     MarkdownImages images_;
     bool copyButtons_ = false, codeWrap_ = false;
+    CodeHighlighter codeHighlighter_;
+    std::optional<SyntaxTheme> syntaxTheme_;
     float codeLineHeight_ = CodeBlock::defaultLineHeight;
 
 };
