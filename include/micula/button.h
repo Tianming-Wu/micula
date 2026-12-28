@@ -96,12 +96,7 @@ public:
         const Palette &c = *p.pal;
         ColorF fg = enabled ? c.textPrimary : c.textDisabled;
 
-        // **A button does not move.** The first version of this shrank it by 2% on press,
-        // on the strength of PointerDownThemeAnimation -- which is real, and belongs to
-        // ListViewItem and GridViewItem, not to Button. WinUI's Button template changes
-        // exactly one thing over time, its background, and changes it with a
-        // BrushTransition; the border and the label are setters. A button that shrinks
-        // under the pointer is a button from another platform.
+        // Keep the button and its contents stationary through pointer transitions.
         const RectF box = rect;
 
         if (style == ButtonStyle::Accent) {
@@ -114,21 +109,20 @@ public:
             p.FillRound(box, metric::kRadiusControl, bg);
             fg = enabled ? c.accentText : c.accentTextDisabled;
         } else if (style == ButtonStyle::Standard) {
+            // In light mode both fills are #F9F9F9 at different opacities.
+            // On a matching surface alpha alone gives no press feedback.
+            const auto down = c.dark ? c.controlBgPressed : Shade(c.controlBgPressed, -.13f);
+            if (enabled) fg = MixOver(c.textPrimary, c.textSecondary, pressT);
             const ColorF bg =
                 !enabled ? c.controlBg
                          : Mix(Mix(c.controlBg, c.controlBgHover, hoverT),
-                               c.controlBgPressed, pressT);
+                               down, pressT);
             p.FillRound(box, metric::kRadiusControl, bg);
-            p.StrokeRound(box, metric::kRadiusControl, c.controlStroke);
-            // Fluent's controls have a darker line along the bottom edge only. It is
-            // one pixel and it is most of what makes a rectangle read as a button
-            // rather than as a box; without it the standard button looks flat next to
-            // Windows' own. It goes as the button is pressed, which is what the real
-            // one does -- a pressed control is level with the page, not raised over it.
+            // The raised edge fades into the ordinary stroke as the button goes down.
             if (enabled && pressT < 1.0f)
-                p.Line(box.left + metric::kRadiusControl, box.bottom - 0.5f,
-                       box.right - metric::kRadiusControl, box.bottom - 0.5f,
-                       Fade(c.controlStrokeBottom, 1.0f - pressT));
+                p.ControlBorder(box, c.controlStroke, MixOver(c.controlStrokeBottom, c.controlStroke, pressT));
+            else
+                p.StrokeRound(box, metric::kRadiusControl, c.controlStroke);
         } else if (style == ButtonStyle::Subtle) {
             // Nothing at all at rest, so the fill fades in from transparent rather than
             // from a colour: its own alpha is what carries it. The press is the next step of

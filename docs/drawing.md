@@ -20,6 +20,7 @@
 | `DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels)` | Scales immutable premultiplied BGRA8 pixels into the destination. On Windows the owning surface reuses uploaded bitmaps. |
 | `void Rotate(float degrees, float x, float y) const` | Rotates clockwise around (x, y) in the current coordinate system. Use `Save` and `Restore` to scope the transform. |
 | `void FillRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c) const` | Fills a rounded rectangle. |
+| `void ControlBorder(RectF r, ColorF side, ColorF bottom[, ColorF accent, float emphasis]) const` | Draws a 1-DIP border with the standard control radius. The colour blends from `side` to `bottom` around the lower corners. Animate `emphasis` from 0 to 1 to fade to `accent` and grow the bottom edge inward from 1 to 2 DIPs. |
 | `void StrokeRound(const D2D1_RECT_F &r, float radius, const D2D1_COLOR_F &c, float width = 1) const` | Strokes a rounded rectangle inside `r`, so a 1-DIP border is sharp. The radius comes in with it -- an 8-DIP corner inset by 0.5 is a 7.5-DIP corner -- because outer radius minus the margin is the inner radius, and anything else leaves the corner not quite round where the stroke meets it. |
 | `void Panel(const D2D1_RECT_F &r, const Corners &c, const D2D1_COLOR_F &fill, const D2D1_COLOR_F &border = transparent, unsigned edges = edge::kAll, float width = 1) const` | Fills a panel whose four corners are chosen one by one, and strokes `border` inside its edge. `edges` is which edges the border runs along -- a corner needs both of the edges meeting there -- and a transparent border or `edges = 0` draws none. |
 | `void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F &c, float width = 1) const` | Draws a line. |
@@ -172,7 +173,7 @@ through them.
 | `controlBg`, `controlBgHover`, `controlBgPressed` | ControlFillColorDefault, Secondary, Tertiary | Control backgrounds by state. |
 | `controlBgInput` | ControlFillColorInputActive | A text field with the caret in it. |
 | `controlStroke` | ControlStrokeColorDefault | Control borders. |
-| `controlStrokeBottom` | ControlStrokeColorSecondary | The darker bottom edge of a button or field. |
+| `controlStrokeBottom` | ControlStrokeColorSecondary | The bottom stroke colour of a button or field. Its opacity applies once, directly over the fill. |
 | `subtleHover` | SubtleFillColorSecondary | Hover fill of a borderless element. |
 | `controlStrong` | ControlStrongFillColorDefault | Scroll bar thumb and arrows. |
 | `acrylicInApp` | AcrylicInAppFillColorDefault (fallback) | Scroll bar track. |

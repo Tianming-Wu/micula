@@ -506,15 +506,67 @@ struct Painter {
     }
     template<size_t N>
     void FillLinearGradient(RectF r, PointF start, PointF end, const GradientStop (&stops)[N]) const {
+        if (auto brush = LinearBrush(start, end, stops))
+            rt->FillRectangle(r, brush.Get());
+    }
+
+    // One coat around the entire outline. The colour changes along the lower arcs,
+    // reaching the bottom colour before the straight part of the edge begins.
+    void ControlBorder(RectF r, ColorF side, ColorF bottom) const {
+        ControlBorder(r, side, bottom, bottom, 0.f);
+    }
+    void ControlBorder(RectF r, ColorF side, ColorF bottom, ColorF accent, float emphasis) const {
+        constexpr float radius = metric::kRadiusControl;
+        emphasis = (std::clamp)(emphasis, 0.f, 1.f);
+        const float depth = 1.f + emphasis;
+        // Cross-fade two fixed profiles. The resting stroke shades the entire
+        // lower arc. Accent pigment stays in the last two DIPs even mid-fade.
+        const auto stop = [&](float inset, ColorF focused) -> GradientStop {
+            const float t = (radius - inset) / (radius - 1.f);
+            return {t, MixOver(Mix(side, bottom, t), focused, emphasis)};
+        };
+        const GradientStop stops[] = {{0.f, side}, stop(2.f, side), stop(2.f, accent), stop(1.f, accent)};
+        auto brush = LinearBrush(Point(r.left, r.bottom - radius), Point(r.left, r.bottom - 1.f), stops);
+        if (!brush) {
+            StrokeRound(r, radius, side);
+            return;
+        }
+        if (emphasis == 0.f || Width(r) <= 2 || Height(r) <= 3) {
+            const RectF inset = {r.left + .5f, r.top + .5f, r.right - .5f, r.bottom - .5f};
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius - .5f, radius - .5f), brush.Get(), 1.f);
+            return;
+        }
+
+        // Only the inner contour moves up for the 2-DIP underline.
+        using Microsoft::WRL::ComPtr;
+        ComPtr<ID2D1PathGeometry> outer, inner;
+        outer.Attach(PanelPath(r, {radius, radius, radius, radius}));
+        inner.Attach(PanelPath({r.left + 1, r.top + 1, r.right - 1, r.bottom - depth},
+                               {radius - 1, radius - 1, radius - depth, radius - depth}));
+        ComPtr<ID2D1Factory> factory;
+        rt->GetFactory(&factory);
+        ID2D1Geometry *paths[] = {outer.Get(), inner.Get()};
+        ComPtr<ID2D1GeometryGroup> ring;
+        if (outer && inner && SUCCEEDED(factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, paths, 2, &ring)))
+            rt->FillGeometry(ring.Get(), brush.Get());
+        else
+            StrokeRound(r, radius, side);
+    }
+
+private:
+    template<size_t N>
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> LinearBrush(
+            PointF start, PointF end, const GradientStop (&stops)[N]) const {
         D2D1_GRADIENT_STOP native[N];
         for (size_t i = 0; i < N; ++i) native[i] = {stops[i].position, stops[i].color};
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
         Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> brush;
-        if (SUCCEEDED(rt->CreateGradientStopCollection(native, UINT32(N), &colors)) &&
-            SUCCEEDED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end),
-                                                    colors.Get(), &brush)))
-            rt->FillRectangle(r, brush.Get());
+        if (SUCCEEDED(rt->CreateGradientStopCollection(native, UINT32(N), &colors)))
+            rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(start, end), colors.Get(), &brush);
+        return brush;
     }
+
+public:
     void DrawImageFit(Surface *owner, RectF box, const std::wstring &path,
                       const std::shared_ptr<const ImagePixels> &pixels, unsigned maxW, unsigned maxH) const;
     void DrawPixels(RectF dest, const std::shared_ptr<const ImagePixels> &pixels) const;

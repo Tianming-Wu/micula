@@ -1694,33 +1694,18 @@ public:
                     !enabled ? c.controlBg
                              : MixOver(Mix(c.controlBg, c.controlBgHover, hoverT),
                                        c.controlBgInput, focusT));
-            p.StrokeRound(rect, metric::kRadiusControl, c.controlStroke);
         }
-        // The accent underline, **whole, the moment the field takes focus.**
-        //
-        // It used to grow out of the centre, which is Material Design's text field and
-        // not Fluent's: WinUI changes `BorderThickness` to 0,0,0,2 in a visual-state
-        // setter, and a setter has no duration. The fill behind it is the part that
-        // crosses over, and it does that above.
-        //
-        // **`showAccentUnderline` is off and there is nothing to light up**: the field keeps the edge it
-        // has at rest, which is what a page showing a log rather than being typed into wants. The line is
-        // still drawn either way -- that edge is the field's own bottom, and not drawing it would leave
-        // the rounded stroke open -- and an `Invalid` answer is painted here whatever the flag says,
-        // because a report is not an emphasis.
-        // **What the window is, not only what the widget is.** A window somebody has alt-tabbed away from
-        // still has a focused field, and the field is still where the keyboard would go -- but the keyboard
-        // is not there, so nothing about it is lit: no accent along the bottom edge and no caret. The fill
-        // is left alone, because that one is about the widget rather than about the window.
-        const bool hasKeyboard = active && (!surface() || surface()->Active());
+        // Follow the fill on both focus and blur. Window deactivation and the
+        // opt-out suppress the accent immediately. Validation remains visible.
+        const bool windowActive = !surface() || surface()->Active();
+        const bool hasKeyboard = active && windowActive;
         Resolve(false);
         const bool bad = validation == Validation::Invalid;
-        const bool lit = hasKeyboard && enabled && (bad || showAccentUnderline);
-        if (!plainText) p.Line(rect.left + metric::kRadiusControl, rect.bottom - 1,
-               rect.right - metric::kRadiusControl, rect.bottom - 1,
-               bad ? c.bad
-                   : (hasKeyboard && enabled && showAccentUnderline ? c.accent : c.controlStrokeBottom),
-               lit ? 2.0f : 1.0f);
+        if (!plainText) {
+            const float t = enabled && windowActive && (bad || showAccentUnderline) ? focusT : 0.f;
+            p.ControlBorder(rect, c.controlStroke, bad ? c.bad : c.controlStrokeBottom,
+                            bad ? c.bad : c.accent, t);
+        }
 
         Ensure();
 
