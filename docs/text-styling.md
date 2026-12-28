@@ -3,6 +3,26 @@
 Include `<micula/micula.h>` for controls. Add `<micula/syntax_cpp.h>` for
 C++ alone, `<micula/syntax_c.h>` for C, or `<micula/syntax.h>` for all built-in rules and language lookup.
 
+## Interactive example
+
+Build [micula-text-styling](../examples/text_styling/demo.cpp) on Windows
+with `MICULA_BUILD_EXAMPLES=ON`. In a Visual Studio multi-config build run
+
+```powershell
+cmake --build out --config Release --target micula-text-styling
+out/Release/micula-text-styling.exe
+```
+
+Edit a regex, compare the same C++ snippet across standards, try the
+10,000-line Markdown preview, or edit the markup at the bottom. Switching
+between C++, C and JSON preserves the edits for each language. Reset
+restores the samples and the C++26 selection.
+
+Use `--check` to exercise the callbacks and scroll geometry without showing a
+window. Use `--render preview.png` to render the same control tree offscreen.
+`--dark --compare` selects dark mode, the alternate palette and C++17.
+`--light --long` shows the long example and scrolls to 90% for the capture.
+
 ## Labels
 
 ```cpp
