@@ -52,7 +52,7 @@ struct TextSeparator : Widget {
 struct Label : Widget {
 private:
     detail::ControlText text_;
-    MiddleDotMode middleDots_ = MiddleDotMode::Literal;
+    MiddleDotMode middleDots_;
     size_t textRevision_ = 0;
 protected:
     // A translation can also change when LanguageContext() changes.
@@ -72,8 +72,10 @@ public:
     // a role, because a caption can be primary-coloured and a body line can be secondary.
     bool secondary = false;
 
-    Label(micula::Text s, TextRole r = TextRole::Body)
-        : text_(std::move(s)), role(r) {}
+    // Ordinary UI captions recognize spaced separators. Content controls
+    // select Literal explicitly so their source punctuation stays visible.
+    Label(micula::Text s, TextRole r = TextRole::Body, MiddleDotMode dots = MiddleDotMode::Spaced)
+        : text_(std::move(s)), middleDots_(dots), role(r) {}
 
     MiddleDotMode GetMiddleDotMode() const { return middleDots_; }
     void SetMiddleDotMode(MiddleDotMode mode) {
@@ -154,9 +156,29 @@ private:
     };
     mutable Measurement last_;
 
+    static bool HorizontalSpace(wchar_t ch) {
+        return ch == L' ' || ch == L'\t' || ch == L'\u00a0' || ch == L'\u3000' ||
+               (ch >= L'\u2000' && ch <= L'\u200a');
+    }
+
+    size_t NextMiddleDot(std::wstring_view text, size_t from) const {
+        if (middleDots_ == MiddleDotMode::Literal) return text.npos;
+        for (auto at = text.find(L'\u00b7', from); at != text.npos; at = text.find(L'\u00b7', at+1)) {
+            if (middleDots_ == MiddleDotMode::All) return at;
+            size_t left = at, right = at+1;
+            while (left && HorizontalSpace(text[left-1])) --left;
+            while (right < text.size() && HorizontalSpace(text[right])) ++right;
+            if (left == at || right == at+1 || !left || right == text.size()) continue;
+            // Require two pieces of content on the same line, not a list marker.
+            if (text[left-1] != L'\n' && text[left-1] != L'\r' &&
+                text[right] != L'\n' && text[right] != L'\r') return at;
+        }
+        return text.npos;
+    }
+
 protected:
     bool HasMiddleDots() const {
-        return middleDots_ != MiddleDotMode::Literal && GetText().find(L'\u00b7') != std::wstring::npos;
+        return middleDots_ != MiddleDotMode::Literal && NextMiddleDot(GetText(), 0) != std::wstring::npos;
     }
 
     TextLayout StyledLayout(const Fonts &fonts, float width, TextLayoutOptions options,
@@ -166,11 +188,9 @@ protected:
         auto *fmt = FormatOf(fonts, role);
         std::vector<TextLayout::Inline> separators;
         std::shared_ptr<TextSeparator> rule;
-        auto isSpace = [](wchar_t ch) { return ch == L' ' || ch == L'\t' || ch == L'\u00a0' ||
-            ch == L'\u3000' || (ch >= L'\u2000' && ch <= L'\u200a'); };
         auto add = [&](size_t at) {
-            const bool left = at && isSpace(text[at-1]);
-            const bool right = at+1 < text.size() && isSpace(text[at+1]);
+            const bool left = at && HorizontalSpace(text[at-1]);
+            const bool right = at+1 < text.size() && HorizontalSpace(text[at+1]);
             const float advance = left && right ? .45f : 1.25f;
             if (!rule) rule = std::make_shared<TextSeparator>(role);
             separators.push_back({{UINT32(at), 1}, [advance, rule](const TextLayout::InlineContext &ctx) {
@@ -179,29 +199,26 @@ protected:
                                         advance * ctx.fontSize, h, h * .97f);
             }});
         };
-        const bool automatic = HasMiddleDots();
+        auto dot = NextMiddleDot(text, 0);
         std::vector<std::pair<size_t, size_t>> excluded;
         for (const auto &span : spans) {
             if (span.at >= text.size()) continue;
             if (span.separator && span.len == 1 && text[span.at] == L'\u00b7')
                 add(span.at);
-            if (automatic && (span.code || span.separator))
+            if (dot != text.npos && (span.code || span.separator))
                 excluded.emplace_back(span.at, span.at + (std::min)(span.len, text.size()-span.at));
         }
-        if (automatic) {
+        if (dot != text.npos) {
             // Manual spans may overlap and arrive out of order.
             std::sort(excluded.begin(), excluded.end());
             auto next = excluded.begin();
             size_t skipUntil = 0;
-            for (auto at = text.find(L'\u00b7'); at != text.npos; at = text.find(L'\u00b7', at+1)) {
-                while (next != excluded.end() && next->first <= at) {
+            for (; dot != text.npos; dot = NextMiddleDot(text, dot+1)) {
+                while (next != excluded.end() && next->first <= dot) {
                     skipUntil = (std::max)(skipUntil, next->second);
                     ++next;
                 }
-                if (at < skipUntil) continue;
-                if (middleDots_ == MiddleDotMode::Spaced && (!at || at+1 >= text.size() ||
-                    !isSpace(text[at-1]) || !isSpace(text[at+1]))) continue;
-                add(at);
+                if (dot >= skipUntil) add(dot);
             }
         }
         if (separators.empty()) return TextLayout(fonts, fmt, text, width, options, spans, objects, p, surface());

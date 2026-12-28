@@ -10,7 +10,8 @@
 namespace micula {
 
 struct RichLabel : Label {
-    using Label::Label;
+    RichLabel(micula::Text s, TextRole r = TextRole::Body, MiddleDotMode dots = MiddleDotMode::Literal)
+        : Label(std::move(s), r, dots) {}
 
     void SetHighlighter(SyntaxRules rules) {
         syntax_.SetHighlighter(std::move(rules));

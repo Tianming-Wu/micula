@@ -226,6 +226,20 @@ static void Separators(const Fonts &fonts) {
     Room room{&fonts, &spec, 420};
     TextSeparator rule;
     CHECK(rule.Measure(room).w.size > 1 && !rule.Covers(0, 0));
+    struct Caption : Label {
+        using Label::Label;
+        using Label::Paragraph;
+    };
+    Caption caption(L"A\u00b7B \u00b7 C");
+    CHECK(caption.GetMiddleDotMode() == MiddleDotMode::Spaced);
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 1));
+    CHECK(object(caption.Paragraph(fonts, 420, 100), 4));
+    caption.SetText(L" \u00b7 item\n \u00b7 item");
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 1));
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 9));
+    Caption math(L"a \u00b7 b", TextRole::Body, MiddleDotMode::Literal);
+    CHECK(!object(math.Paragraph(fonts, 420, 100), 2));
+    CHECK(CodeBlock(L"a \u00b7 b").GetMiddleDotMode() == MiddleDotMode::Literal);
     Probe label(L"A\u00b7B \u00b7 C");
     const auto original = label.Measure(room).w.size;
     CHECK(!object(label.Inspect(fonts), 4));
@@ -248,6 +262,7 @@ static void Separators(const Fonts &fonts) {
     label.SetMarkup(L"A<sep/>B");
     CHECK(label.GetText() == L"A\u00b7B" && object(label.Inspect(fonts), 1));
     MarkdownView page(L"A \u00b7 B");
+    CHECK(page.GetMiddleDotMode() == MiddleDotMode::Literal);
     page.SetMiddleDotMode(MiddleDotMode::Spaced);
     auto checkMode = [&] {
         CHECK(!page.children.empty());

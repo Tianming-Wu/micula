@@ -13,7 +13,7 @@ struct CodeBlock : Label {
     static constexpr float defaultLineHeight = 1.5f;
 
     explicit CodeBlock(micula::Text source, std::wstring language = {})
-        : Label(std::move(source)), language_(std::move(language)) {
+        : Label(std::move(source), TextRole::Body, MiddleDotMode::Literal), language_(std::move(language)) {
         SetLayout(new CustomLayout([this](Widget *, const Room &room, const RectF &box) {
             if (copy_) copy_->rect = CopyBox(box);
             const float width = BodyWidth(Width(box));

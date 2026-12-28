@@ -213,7 +213,6 @@ struct Demo : Window {
         editor->SetLineSpacing(1.12f);
         editor->onChange = [this](const std::wstring &text) { UpdateStats(text); };
         stats = Add(new Label(L"", TextRole::Caption));
-        stats->SetMiddleDotMode(MiddleDotMode::Spaced);
         stats->secondary = true;
 
         auto *right = Add(new Panel());

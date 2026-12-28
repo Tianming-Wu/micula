@@ -63,19 +63,31 @@ status.SetRichText(RichText().Bold(L"Build").Separator().Append(L"Passed"));
 status.SetMarkup(L"<b>Build</b><sep/>Passed");
 
 Label info(L"12 files · 4 MB");
-info.SetMiddleDotMode(MiddleDotMode::Spaced);
+Label formula(L"a · b", TextRole::Body, MiddleDotMode::Literal);
 ```
 
 The Windows renderer draws a 1 DIP rule about 70% of the base font size
 tall, with a lighter tint in both themes. Explicit separators include
 side spacing and use a single middle dot (U+00B7) in plain text.
 
-`Label`, `RichLabel` and `MarkdownView` support a per-control display mode.
-`Literal` (default) preserves ordinary dots. `Spaced` replaces dots with
-horizontal whitespace on both sides, preserving names such as `A·B`.
-`All` also replaces unspaced dots. Automatic replacement skips inline
-code spans and fenced code blocks. It leaves the source, selection
-offsets, copied text and accessible names unchanged. The example's
+Choose the default by the kind of text being displayed.
+
+| Control | Default | Intended use |
+| --- | --- | --- |
+| `Label` | `Spaced` | UI captions and status summaries |
+| `RichLabel`, `MarkdownView` | `Literal` | Authored content and documents |
+| `TextBox`, `CodeBlock` | Original text | Editing and code rendering always preserve punctuation |
+
+Use `SetMiddleDotMode` on a label or Markdown view to change the policy.
+`Spaced` requires horizontal whitespace on both sides of the dot and
+content on both sides on the same line. Names like `A·B` and leading
+list markers stay intact. Select `Literal` for formulas such as `a · b`
+or any user-supplied text requiring exact punctuation. `All` includes
+unspaced dots. Both automatic modes skip inline code spans and fenced
+code blocks. They leave the source, selection offsets, copied text and
+accessible names unchanged.
+
+The example's
 separator switch affects the statistics and Markdown preview. Explicit
 `<sep/>` tags remain visible in either mode.
 

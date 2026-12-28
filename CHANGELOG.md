@@ -9,8 +9,13 @@ library can be: a minor version may break.
 ### Added
 
 - Windows text separators for horizontal rows and rich labels via
-  `TextSeparator`, `RichText::Separator()` and `<sep/>`. Labels and Markdown
-  views can optionally display middle dots as short vertical rules.
+  `TextSeparator`, `RichText::Separator()` and `<sep/>`.
+
+### Changed
+
+- Windows `Label` now draws spaced middle dots between items as short
+  vertical rules. Use `MiddleDotMode::Literal` for exact punctuation.
+  Rich labels and Markdown retain literal dots by default.
 
 ## [0.16.0] - 2026-12-29
 
