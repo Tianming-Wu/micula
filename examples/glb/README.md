@@ -46,13 +46,11 @@ cmake --build build/glb-resource --config Release --target micula-glb
 Both --smoke and --render accept an omitted model path to test the embedded data.
 They return 6 if no model is available, so automated tests never block on a picker.
 
-The loader expects a GLB with one untransformed static node, one indexed triangle primitive,
-opaque metallic-roughness material, POSITION, NORMAL, TEXCOORD_0 and three embedded WIC-readable
-images (base color, tangent normal and metallic-roughness). The sample uses repeat sampling.
-No external buffers or images are loaded. Limits are 256 MiB per file, 2 million triangles and
-8192 pixels per texture dimension. This is a prototype for known local samples.
+The [optional GLB reader](../../modules/glb/README.md) handles mesh and material data.
+The sample decodes embedded images with WIC (8192 pixels per side), supplies neutral
+defaults for absent maps and uses repeat sampling. Use known local files for testing.
 
-When tangents are absent the viewer computes MikkTSpace per corner. It converts the glTF
+The viewer converts the glTF
 front axis to the Micula view convention, flips tangent handedness and normalizes model size.
 Only the base color is decoded as sRGB. The other maps use linear values, with metal in B and
 roughness in G. The checkboxes allow comparison to geometric normals or a fixed nonmetallic

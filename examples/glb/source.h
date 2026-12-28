@@ -12,10 +12,10 @@ struct ModelSource {
     DWORD resourceSize=0;
 
     bool Embedded() const { return !appended.empty() || resource; }
-    void Load(Model &m,ID3D11Device *device) const {
-        if (!appended.empty()) m.Load(device,appended.data(),appended.size());
-        else if (resource) m.Load(device,resource,resourceSize);
-        else m.Load(device,path);
+    micula::glb::Mesh Read() const {
+        if (!appended.empty()) return micula::glb::Load(appended.data(),appended.size());
+        if (resource) return micula::glb::Load(resource,resourceSize);
+        return micula::glb::Load(path);
     }
     static ModelSource BuiltIn() {
         ModelSource result;
@@ -44,7 +44,7 @@ struct ModelSource {
             uint32_t magic=0;
             Check(bool(exe.read(reinterpret_cast<char*>(&magic),4)),"Cannot read appended data");
             if (magic==0x46546c67) {
-                Check(length>20 && length<=Model::maxBytes,"Invalid appended GLB size");
+                Check(length>20 && length<=micula::glb::MaxFileBytes,"Invalid appended GLB size");
                 result.appended.resize(size_t(length));
                 exe.seekg(end);
                 Check(bool(exe.read(result.appended.data(),length)),"Incomplete appended GLB");

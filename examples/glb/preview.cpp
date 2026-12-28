@@ -33,10 +33,10 @@ struct Viewer : Viewport3D {
         HR(dev->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
         HR(dev->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
         D3D11_INPUT_ELEMENT_DESC elements[]={
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(Vertex,p)},
-            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(Vertex,n)},
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(Vertex,position)},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offsetof(Vertex,normal)},
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,offsetof(Vertex,uv)},
-            {"TANGENT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,offsetof(Vertex,t)}
+            {"TANGENT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,offsetof(Vertex,tangent)}
         };
         HR(dev->CreateInputLayout(elements,4,v->GetBufferPointer(),v->GetBufferSize(),&layout));
         D3D11_BUFFER_DESC desc{};
@@ -110,7 +110,7 @@ struct Preview : Window {
     const wchar_t *Title() const override { return L"Micula   /   GLB"; }
     void Open(const ModelSource &source) {
         Model next;
-        source.Load(next,Device().d3d);
+        next.Upload(Device().d3d,source.Read());
         view->model=std::move(next);
         fileName->SetText(source.Embedded()?L"内嵌模型":source.path.filename().wstring());
         view->ResetCamera();
