@@ -6,6 +6,18 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-29
+
+### Fixed
+
+- Standard buttons and text fields now draw one continuous rounded border,
+  avoiding overlapping strokes and uneven bottom corners.
+- TextBox focus transitions animate the underline inward from 1 to 2 DIPs.
+  Disabling `showAccentUnderline` keeps the resting edge on focus while
+  validation errors remain visible.
+- Standard buttons give clearer press feedback on light surfaces where
+  hover and pressed fills previously looked identical.
+
 ## [0.16.0] - 2026-12-29
 
 ### Breaking changes
