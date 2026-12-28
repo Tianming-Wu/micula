@@ -1,5 +1,6 @@
 #pragma once
 
+#include "syntax_c.h"
 #include "syntax_cpp.h"
 
 namespace micula::Syntax {
@@ -35,7 +36,25 @@ inline SyntaxRules Json() {
 inline SyntaxRules ForLanguage(std::wstring_view info) {
     auto name = std::wstring(info.substr(0, info.find_first_of(L" \t")));
     for (auto &c : name) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
-    if (name == L"cpp" || name == L"c++" || name == L"cxx" || name == L"hpp") return Cpp();
+    if (name == L"hpp") return Cpp();
+    for (std::wstring_view prefix : {L"cpp", L"c++", L"cxx"}) {
+        if (name.compare(0, prefix.size(), prefix) != 0) continue;
+        const auto tag = std::wstring_view(name).substr(prefix.size());
+        if (tag.empty() || tag == L"latest") return Cpp();
+        if (tag == L"11") return Cpp(CppStandard::Cpp11);
+        if (tag == L"14") return Cpp(CppStandard::Cpp14);
+        if (tag == L"17") return Cpp(CppStandard::Cpp17);
+        if (tag == L"20") return Cpp(CppStandard::Cpp20);
+        if (tag == L"23") return Cpp(CppStandard::Cpp23);
+        if (tag == L"26") return Cpp(CppStandard::Cpp26);
+        return nullptr;
+    }
+    if (name == L"c" || name == L"clatest") return C();
+    if (name == L"c90" || name == L"c89") return C(CStandard::C90);
+    if (name == L"c99") return C(CStandard::C99);
+    if (name == L"c11") return C(CStandard::C11);
+    if (name == L"c17" || name == L"c18") return C(CStandard::C17);
+    if (name == L"c23") return C(CStandard::C23);
     if (name == L"json") return Json();
     return nullptr;
 }

@@ -42,6 +42,8 @@ struct SyntaxBlock {
     const std::wstring_view text;
     // Input state from the preceding logical line. Leave unchanged to propagate it.
     int state;
+    // Optional immutable continuation data, e.g. the end marker of a C++ raw string.
+    std::shared_ptr<const std::wstring> continuation;
     SyntaxBlock(std::wstring_view line, int input, std::vector<SyntaxSpan> &spans)
         : text(line), state(input), output_(spans) {}
 
@@ -75,6 +77,7 @@ class SyntaxCache {
         size_t at, length;
         int input = 0, output = 0;
         std::vector<SyntaxSpan> spans;
+        std::shared_ptr<const std::wstring> continuation;
     };
     SyntaxRules rules_;
     std::wstring source_;
@@ -117,10 +120,13 @@ public:
 
         std::vector<Line> changed;
         int state = first ? lines_[first-1].output : 0;
+        auto continuation = first ? lines_[first-1].continuation : nullptr;
         auto analyze = [&](size_t at, size_t length) {
-            changed.push_back({at, length, state, 0, {}});
+            changed.push_back({at, length, state, 0, {}, {}});
             SyntaxBlock block{text.substr(at, length), state, changed.back().spans};
+            block.continuation = continuation;
             rules_->HighlightBlock(block);
+            changed.back().continuation = continuation = std::move(block.continuation);
             changed.back().output = state = block.state;
         };
         while (start < stop) {
@@ -131,7 +137,12 @@ public:
             start = end+1;
         }
         auto shifted = [&](size_t at) { return text.size() - (source_.size()-at); };
-        while (last < lines_.size() && lines_[last].input != state) {
+        auto sameInput = [&] {
+            const auto old = last ? lines_[last-1].continuation : nullptr;
+            return lines_[last].input == state && (old == continuation ||
+                (old && continuation && *old == *continuation));
+        };
+        while (last < lines_.size() && !sameInput()) {
             analyze(shifted(lines_[last].at), lines_[last].length);
             ++last;
         }

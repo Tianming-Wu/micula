@@ -17,7 +17,64 @@ static ComPtr<ID2D1SolidColorBrush> Ink(IDWriteTextLayout *layout, UINT32 at) {
     return brush;
 }
 
+static void Standards() {
+    using namespace Syntax;
+    using T = SyntaxToken;
+    static_assert(CppStandard::Latest == CppStandard::Cpp26);
+    static_assert(CStandard::Latest == CStandard::C23);
+    CHECK(Cpp() == ForLanguage(L"c++26") && C() == ForLanguage(L"c23"));
+    CHECK(Cpp(CppStandard::Cpp17) == ForLanguage(L"CPP17 test"));
+    CHECK(C(CStandard::C90) == ForLanguage(L"c89"));
+    CHECK(!ForLanguage(L"cpp27") && !ForLanguage(L"c26"));
+    auto first = [](std::wstring_view language, std::wstring_view text) {
+        std::vector<SyntaxSpan> spans;
+        SyntaxBlock line(text, 0, spans);
+        ForLanguage(language)->HighlightBlock(line);
+        return spans.empty() || spans.front().at ? T::Count : spans.front().token;
+    };
+    CHECK(first(L"cpp11", L"constexpr") == T::Keyword);
+    CHECK(first(L"cpp14", L"concept") == T::Count);
+    CHECK(first(L"cpp17", L"char8_t") == T::Count);
+    CHECK(first(L"cpp20", L"char8_t") == T::Type);
+    CHECK(first(L"cpp20", L"requires") == T::Keyword);
+    CHECK(first(L"cpp17", L"module m;") == T::Count);
+    CHECK(first(L"cpp20", L"module m;") == T::Keyword);
+    CHECK(first(L"cpp20", L"module = 1;") == T::Count);
+    CHECK(first(L"cpp20", L"#elifdef X") == T::Count);
+    CHECK(first(L"cpp23", L"#elifdef X") == T::Preprocessor);
+    CHECK(first(L"cpp23", L"contract_assert(x);") == T::Function);
+    CHECK(first(L"cpp", L"contract_assert(x);") == T::Keyword);
+    CHECK(first(L"cpp26", L"pre (x)") == T::Keyword);
+    CHECK(first(L"cpp23", L"#embed <data>") == T::Count);
+    CHECK(first(L"cpp26", L"#embed <data>") == T::Preprocessor);
+    CHECK(first(L"c90", L"// test") == T::Count);
+    CHECK(first(L"c99", L"// test") == T::Comment);
+    CHECK(first(L"c90", L"inline") == T::Count);
+    CHECK(first(L"c99", L"restrict") == T::Keyword);
+    CHECK(first(L"c99", L"_Generic") == T::Count);
+    CHECK(first(L"c11", L"_Generic") == T::Keyword);
+    CHECK(first(L"c17", L"bool") == T::Count);
+    CHECK(first(L"c23", L"bool") == T::Type);
+    CHECK(first(L"c", L"typeof_unqual") == T::Keyword);
+    CHECK(first(L"c", L"nullptr") == T::Literal);
+    CHECK(first(L"c", L"class") == T::Count);
+    CHECK(first(L"cpp", L"restrict") == T::Count);
+    CHECK(first(L"cpp", L"u8R\"x(//)x\"") == T::String);
+    SyntaxCache cache;
+    cache.SetHighlighter(Cpp());
+    CHECK(cache.Update(L"R\"abc(\n/*\n)abc\"; int n;\nreturn;") == 4);
+    CHECK(cache.Update(L"R\"xyz(\n/*\n)abc\"; int n;\nreturn;") == 4);
+    cache.ForEach([](auto span) { CHECK(span.token == T::String); });
+    CHECK(cache.Update(L"R\"xyz(\n/*\n)xyz\"; int n;\nreturn;") == 2);
+    cache.SetHighlighter(C(CStandard::C11));
+    CHECK(cache.Update(L"// continued\\\nint x;\nreturn;") == 3);
+    std::vector<T> tokens;
+    cache.ForEach([&](auto span) { tokens.push_back(span.token); });
+    CHECK(tokens.size() == 3 && tokens[1] == T::Comment && tokens[2] == T::Keyword);
+}
+
 int main() {
+    Standards();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     RichText text;
     CHECK(&text.Append(L"\U0001F600").Bold(L"ok").Color(L"!", TextColorRole::Success) == &text);

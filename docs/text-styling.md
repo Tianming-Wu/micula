@@ -1,7 +1,7 @@
 # Text styling
 
 Include `<micula/micula.h>` for controls. Add `<micula/syntax_cpp.h>` for
-C++ alone or `<micula/syntax.h>` for all built-in rules and language lookup.
+C++ alone, `<micula/syntax_c.h>` for C, or `<micula/syntax.h>` for all built-in rules and language lookup.
 
 ## Labels
 
@@ -76,10 +76,41 @@ A single color applies to both themes. Two colors specify light then dark.
 Other token kinds keep their defaults. RichLabel and CodeBlock have the same
 highlighter and theme setters. Pass `nullptr` to remove highlighting. Markdown
 applies its lookup to existing and future code blocks, including alert bodies.
-Lookup uses the first word, ignoring ASCII case. C++, cpp, cxx and hpp share
-one immutable rule object. JSON has its own. Unknown languages stay plain.
-The scanners provide lexical hints. They do not validate syntax, resolve types
-or fully parse C++ raw strings and line continuations.
+Lookup uses the first word, ignoring ASCII case. The language header is
+optional. Unknown languages and unsupported versions stay plain.
+
+### Selecting the language standard
+
+```cpp
+using namespace micula::Syntax;
+editor.SetHighlighter(Cpp(CppStandard::Cpp17));
+editor.SetHighlighter(Cpp()); // Latest aliases Cpp26
+editor.SetHighlighter(C(CStandard::C11));
+editor.SetHighlighter(C());   // Latest aliases C23
+```
+
+| Language | Explicit standards | Fence examples |
+| --- | --- | --- |
+| C++ | Cpp11, Cpp14, Cpp17, Cpp20, Cpp23, Cpp26 | `cpp17`, `c++23`, `cxx26`, `cpp`, `hpp` |
+| C | C90, C99, C11, C17, C23 | `c89`, `c99`, `c11`, `c17`, `c18`, `c23`, `c` |
+| JSON | unversioned | `json` |
+
+Each standard has one immutable rule object. Pin a version for reproducible
+colors across library upgrades. Switching rules discards that control's lexical
+cache and keeps its theme. The selected revision is independent of the compiler
+used to build the app. C17 shares C11's keyword set. C++23 adds recognized
+directives such as `#elifdef`. C++26 recognizes `contract_assert`, contextual
+`pre` and `post`, and `#embed`. See the [C++ keyword table](https://eel.is/c++draft/lex.key),
+[contextual names](https://eel.is/c++draft/lex.name) and
+[C keyword history](https://en.cppreference.com/c/keyword).
+
+The scanners color lexical categories, including prefixed literals, multiline
+C++ raw strings with custom delimiters and continued line comments. Contextual
+names and calls use local heuristics. No macro expansion, conditional compilation,
+symbol lookup, full translation-phase splicing or literal validation is performed.
+For example, C17 `bool` from a header macro is an ordinary identifier here.
+
+### Custom rules
 
 ```cpp
 auto logs = std::make_shared<RuleHighlighter>([](SyntaxBlock &line) {
@@ -93,7 +124,7 @@ For a class implementation override `SyntaxHighlighter::HighlightBlock(SyntaxBlo
 The line view excludes CR, LF or CRLF. Ranges are line-relative. The first
 line starts with state zero. Read `line.state` on entry and write the state
 for the next line before returning. Rules must be deterministic given text
-and incoming state. Reinstall a rule to discard its cache after changing
+and incoming state. The optional immutable `continuation` string also participates in cache comparisons. Reinstall a rule to discard its cache after changing
 external settings. Changing the palette alone leaves the token cache intact.
 
 ## Cost
