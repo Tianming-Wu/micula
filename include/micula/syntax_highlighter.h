@@ -161,12 +161,21 @@ public:
         }
         return visited;
     }
-    template<class F> void ForEach(F apply) const {
-        for (const auto &line : lines_)
+    template<class F> void ForEach(F apply) const { ForRange(0, source_.size(), apply); }
+    template<class F> void ForRange(size_t first, size_t last, F apply) const {
+        auto it = std::lower_bound(lines_.begin(), lines_.end(), first,
+            [](const Line &line, size_t offset) { return line.at + line.length <= offset; });
+        for (; it != lines_.end() && it->at < last; ++it) {
+            const auto &line = *it;
             for (auto span : line.spans) {
                 span.at += line.at;
+                const auto end = (std::min)(span.at+span.len, last);
+                span.at = (std::max)(span.at, first);
+                if (span.at >= end) continue;
+                span.len = end - span.at;
                 apply(span);
             }
+        }
     }
 };
 

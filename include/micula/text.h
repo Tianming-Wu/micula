@@ -31,10 +31,15 @@ inline TextFormat *FormatOf(const Fonts &f, TextRole role) {
 struct Label : Widget {
 private:
     detail::ControlText text_;
+    size_t textRevision_ = 0;
+protected:
+    // A translation can also change when LanguageContext() changes.
+    size_t TextRevision() const { return textRevision_; }
 public:
     const std::wstring &GetText() const { return text_.Get(LanguageContext()); }
     void SetText(micula::Text value) {
         text_.Set(std::move(value));
+        ++textRevision_;
         InvalidateLayout();
         Invalidate();
     }

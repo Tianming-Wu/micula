@@ -19,7 +19,7 @@ public:
     void Update(std::wstring_view text) { cache_.Update(text); }
 
     template<class Map>
-    void Bind(const Painter &p, bool &bound, Map map) {
+    void Bind(const Painter &p, bool &bound, Map map, size_t first = 0, size_t last = SIZE_MAX) {
         if (!cache_) return;
         if (target_ != p.rt) {
             target_ = p.rt;
@@ -30,7 +30,7 @@ public:
             if (ink_[i]) ink_[i]->SetColor(theme_.Resolve(SyntaxToken(i), p.pal->dark));
         if (bound) return;
         bound = true;
-        cache_.ForEach([&](SyntaxSpan span) {
+        cache_.ForRange(first, last, [&](SyntaxSpan span) {
             auto &brush = ink_[size_t(span.token)];
             if (!brush && FAILED(p.rt->CreateSolidColorBrush(theme_.Resolve(span.token, p.pal->dark),
                                                              brush.GetAddressOf()))) {
@@ -40,10 +40,10 @@ public:
             map(span, brush.Get());
         });
     }
-    void Bind(const Painter &p, bool &bound, const TextLayout &layout) {
+    void Bind(const Painter &p, bool &bound, const TextLayout &layout, size_t first = 0, size_t last = SIZE_MAX) {
         Bind(p, bound, [&](SyntaxSpan span, ID2D1SolidColorBrush *brush) {
-            layout.Native()->SetDrawingEffect(brush, {UINT32(span.at), UINT32(span.len)});
-        });
+            layout.Native()->SetDrawingEffect(brush, {UINT32(span.at-first), UINT32(span.len)});
+        }, first, last);
     }
 };
 
@@ -61,6 +61,9 @@ public:
     }
     void SetTheme(const SyntaxTheme &theme) { Ensure().SetTheme(theme); }
     void Update(std::wstring_view text) { if (painter_) painter_->Update(text); }
+    void PaintRange(const Painter &p, bool &bound, const TextLayout &layout, size_t first, size_t last) {
+        if (painter_) painter_->Bind(p, bound, layout, first, last);
+    }
     template<class T>
     void Paint(const Painter &p, bool &bound, T &&target) {
         if (painter_) painter_->Bind(p, bound, std::forward<T>(target));

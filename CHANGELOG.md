@@ -6,6 +6,10 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Changed
+
+- CodeBlock reuses unchanged groups of logical lines and draws visible groups with a bounded DirectWrite layout cache.
+
 ### Breaking changes
 
 - Replace `Run` and `text_run.h` with `TextSpan` and `text_style.h`. Migrate

@@ -73,6 +73,49 @@ static void Standards() {
     CHECK(tokens.size() == 3 && tokens[1] == T::Comment && tokens[2] == T::Keyword);
 }
 
+static void LayoutGroups(const Fonts &fonts) {
+    detail::CodeLayout layout;
+    std::wstring source;
+    for (int i = 0; i < 1024; ++i) source += L"int x;\r\n";
+    CHECK(layout.Update(fonts, source, 0, 1.5f) == 32);
+    CHECK(layout.GroupCount() == 32 && layout.ResidentCount() == 8);
+    const float row = fonts.mono->GetFontSize()*1.5f;
+    CHECK(layout.height == 1025*row);
+    CHECK(layout.Hit(fonts, 0, row*32) == 32*8);
+    CHECK(layout.Hit(fonts, 0, row*1000) == 1000*8);
+    CHECK(layout.Hit(fonts, 0, row*1024) == source.size());
+    CHECK(layout.ResidentCount() == 8);
+    source[512*8+4] = L'y';
+    CHECK(layout.Update(fonts, source, 0, 1.5f) == 1);
+    CHECK(layout.Update(fonts, source, 0, 1.5f) == 0);
+    source.insert(512*8, L"\n");
+    CHECK(layout.Update(fonts, source, 0, 1.5f) == 1);
+    CHECK(layout.height == 1026*row);
+    CHECK(layout.Hit(fonts, 0, row*513) == 512*8+1);
+    source.erase(512*8, 1);
+    CHECK(layout.Update(fonts, source, 0, 1.5f) == 0);
+    CHECK(layout.height == 1025*row);
+    CHECK(layout.Update(fonts, source, 26, 1.5f) == 32);
+    CHECK(layout.height > 1025*row);
+
+    std::mt19937 rng(4321);
+    source.resize(1040);
+    const std::wstring pieces[] = {L"\n", L"\r", L"\r\n", L" ", L"int", L"", L"\n\n"};
+    for (int n = 0; n < 120; ++n) {
+        source.replace(rng()%(source.size()+1), rng()%6, pieces[rng()%7]);
+        layout.Update(fonts, source, 94, 1.5f);
+        TextLayoutOptions options;
+        options.lineHeight = 1.5f;
+        TextLayout full(fonts, fonts.mono, source, 94, options);
+        auto extent = full.Extent(true);
+        CHECK(layout.width == extent.width && layout.height == extent.height);
+        for (int j = 0; j < 5; ++j) {
+            const float y = float(rng()%unsigned(extent.height));
+            CHECK(layout.Hit(fonts, 0, y) == detail::TextHit(full, 0, y, source.size()));
+        }
+    }
+}
+
 int main() {
     Standards();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -91,6 +134,7 @@ int main() {
     auto styled = RichText::FromMarkup(L"<span font='Segoe UI' size='18'>text</span>");
     CHECK(styled.spans.size() == 1 && styled.spans[0].family == L"Segoe UI" && styled.spans[0].size == 18);
     auto &fonts = CurrentFonts();
+    LayoutGroups(fonts);
     auto spans = label.Spans();
     TextStyle off;
     off.underline = false;
@@ -201,6 +245,35 @@ int main() {
     code.SetHighlighter(Syntax::Cpp());
     code.rect = Rect(0, 80, 300, 120);
     code.Paint(painter);
+    int blockCalls = 0;
+    code.SetHighlighter(std::make_shared<RuleHighlighter>([&](SyntaxBlock &line) {
+        ++blockCalls;
+        Syntax::C()->HighlightBlock(line);
+    }));
+    code.Paint(painter);
+    code.Paint(painter);
+    CHECK(blockCalls == 1);
+    static_cast<Label &>(code).SetText(L"int a;\nint b;");
+    code.Paint(painter);
+    CHECK(blockCalls == 3);
+    code.SetHighlighter(nullptr);
+    code.Paint(painter);
+    detail::CodeLayout pages;
+    pages.Update(fonts, many, 0, 1.5f);
+    detail::SyntaxPaint colored;
+    colored.SetHighlighter(Syntax::Cpp());
+    colored.Update(many);
+    const float y = 9000*fonts.mono->GetFontSize()*1.5f;
+    painter.clipBounds = Rect(0, 0, 420, 320);
+    pages.Paint(painter, Point(0, -y), {8998*7, 9002*7}, colored);
+    CHECK(pages.ResidentCount() == 8);
+    std::vector<SyntaxSpan> range;
+    SyntaxCache visible;
+    visible.SetHighlighter(Syntax::Cpp());
+    visible.Update(L"int a;\nreturn;");
+    visible.ForRange(1, 10, [&](auto span) { range.push_back(span); });
+    CHECK(range.size() == 2 && range[0].at == 1 && range[0].len == 2 &&
+          range[1].at == 7 && range[1].len == 3);
     CHECK(SUCCEEDED(dc->EndDraw()));
     box.host = nullptr;
     host.dc = nullptr;

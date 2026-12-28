@@ -136,4 +136,27 @@ returns the number of lines analyzed. Comparisons, snapshot copying, shifting
 line offsets and reapplying effects to a new layout can still take linear time.
 TextBox and CodeBlock reuse token brushes on palette changes. TextBox still
 rebuilds a full DirectWrite layout after editing. RichLabel builds its layout
-on demand. These controls do not virtualize paragraphs.
+on demand.
+
+### CodeBlock layout
+
+CodeBlock groups up to 32 complete logical lines per DirectWrite layout.
+The first measure computes exact extents for every group. A change to font,
+line spacing or wrapping width also remeasures all groups. With unchanged
+metrics, replacing the code reuses matching prefix and suffix groups even
+when an insertion shifts later offsets. Switching language rules clears old
+color effects and keeps layout measurements.
+
+The control retains at most eight group layouts and stores the dimensions
+and offsets of the others. For a translation-only transform, painting finds
+the first visible group by binary search and binds token colors just for
+the intersecting groups. A rotated or scaled transform falls back to
+visiting all groups. Hit testing recreates an evicted group on demand.
+Selection, copying and highlighting use the original UTF-16 offsets,
+including CRLF boundaries.
+
+This bounds resident DirectWrite layouts, not document storage or first
+measurement time. A single very long logical line stays in one group.
+Fallback glyphs may increase line spacing locally within their group.
+The editable TextBox still uses one layout per document and a separate
+one during IME composition.
