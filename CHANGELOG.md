@@ -8,15 +8,24 @@ library can be: a minor version may break.
 
 ## [0.16.1] - 2026-12-29
 
+### Changed
+
+- Split the [control reference](docs/controls.md) into individual pages with
+  light and dark screenshots. Updated the quick start to use `App` and
+  `StackLayout`, and documented title bar customization.
+
 ### Fixed
 
-- Standard buttons and text fields now draw one continuous rounded border,
-  avoiding overlapping strokes and uneven bottom corners.
+- Standard buttons and text fields retain the contrast of the lower edge
+  as the stroke fades around the rounded corners.
 - TextBox focus transitions animate the underline inward from 1 to 2 DIPs.
   Disabling `showAccentUnderline` keeps the resting edge on focus while
   validation errors remain visible.
 - Standard buttons give clearer press feedback on light surfaces where
   hover and pressed fills previously looked identical.
+- CardExpander keeps outgoing rows visible while its body shrinks.
+- Native ColorPicker popups match the frame and shadow of the in-page
+  flyout. The visible panel stays aligned with its anchor.
 
 ## [0.16.0] - 2026-12-29
 
