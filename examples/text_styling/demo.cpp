@@ -9,7 +9,7 @@ using namespace micula;
 using Token = SyntaxToken;
 constexpr int kDemoWidth = 1060, kDemoHeight = 760;
 constexpr auto pattern = LR"(^(?<user>[a-zA-Z]\w{2,15})@(?<domain>[\w.-]+)\.(?:com|net|org)$)";
-constexpr auto markup = LR"(<b>构建完成</b>　<span color="success">128 个通过</span>　<mark>2 个警告</mark>　<code>build.log</code>)";
+constexpr auto markup = LR"(<b>构建完成</b><sep/><span color="success">128 个通过</span><sep/><code>build.log</code>)";
 constexpr auto cppSample =
     L"namespace tray {\n"
     L"// C++20 concept, C++26 contract_assert\n"
@@ -177,6 +177,11 @@ struct Demo : Window {
         for (const auto &entry : SyntaxPresets) names.emplace_back(entry.name);
         palette = Add(new DropDown(std::move(names), 0, [this](int) { Recolor(); }));
         palette->SetAccessibleName(L"语法配色");
+        auto *dividers = Add(new ToggleSwitch(L"分隔线", true, [this](bool on) {
+            const auto mode = on ? MiddleDotMode::Spaced : MiddleDotMode::Literal;
+            stats->SetMiddleDotMode(mode);
+            markdown->SetMiddleDotMode(mode);
+        }));
         auto *dark = Add(new ToggleSwitch(L"深色模式", DarkTheme(), [this](bool checked) {
             Theme(checked ? ThemeMode::Dark : ThemeMode::Light);
             ReloadTheme();
@@ -216,6 +221,7 @@ struct Demo : Window {
         viewport = Add(new ScrollView());
         static_cast<StackLayout *>(viewport->content->layout.get())->padX = 0;
         markdown = viewport->Add(new MarkdownView(L""));
+        markdown->SetMiddleDotMode(MiddleDotMode::Spaced);
         markdown->SetCodeHighlighter(Syntax::ForLanguage);
         markdown->SetCodeCopyButtonsVisible(true);
         markdown->SetCodeLineHeight(1.85f);
@@ -230,6 +236,7 @@ struct Demo : Window {
         root->SetLayout(new CustomLayout([=](Widget *, const Room &, const RectF &box) {
             const float w = Width(box), h = Height(box), x = 24, r = w-x, mid = w/2;
             title->rect = Rect(x, 6, 260, 52);
+            dividers->rect = Rect(r-554, 20, 116, 32);
             palette->rect = Rect(r-424, 20, 182, 32);
             dark->rect = Rect(r-220, 20, 118, 32);
             reset->rect = Rect(r-90, 20, 90, 32);

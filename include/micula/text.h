@@ -11,6 +11,8 @@
 
 namespace micula {
 
+#include "backend/windows_inline.inc"
+
 // Which of the window's formats a line is drawn in. Not every one of the ten: these are the four a
 // page has words in, and a page that wants the title size says so by being the page title.
 enum class TextRole { Body, Strong, Caption, Subtitle };
@@ -24,6 +26,25 @@ inline TextFormat *FormatOf(const Fonts &f, TextRole role) {
     }
 }
 
+enum class MiddleDotMode { Literal, Spaced, All };
+
+// A vertical rule for a horizontal row. The same drawing is used inside labels.
+struct TextSeparator : Widget {
+    TextRole role;
+    explicit TextSeparator(TextRole value = TextRole::Body) : role(value) {}
+    micula::Want Measure(const Room &room) const override {
+        const float em = FormatOf(*room.fonts, role)->GetFontSize();
+        return {Axis::Fixed(1.25f * em), Axis::Fixed((std::max)(em, room.spec->labelH))};
+    }
+    bool Covers(float, float) const override { return false; }
+    void Paint(const Painter &p) override {
+        const float h = (std::min)(Height(rect), FormatOf(*p.font, role)->GetFontSize() * .70f);
+        const float x = std::round((rect.left + rect.right - 1.f) * .5f);
+        const float y = (rect.top + rect.bottom - h) * .5f;
+        p.Fill(Rect(x, y, 1.f, h), Fade(p.pal->textPrimary, p.pal->dark ? .32f : .26f));
+    }
+};
+
 // One line of text, or one paragraph of it.
 //
 //     page->Add(new Label(L"Nothing here yet.", TextRole::Caption));
@@ -31,6 +52,7 @@ inline TextFormat *FormatOf(const Fonts &f, TextRole role) {
 struct Label : Widget {
 private:
     detail::ControlText text_;
+    MiddleDotMode middleDots_;
     size_t textRevision_ = 0;
 protected:
     // A translation can also change when LanguageContext() changes.
@@ -50,8 +72,19 @@ public:
     // a role, because a caption can be primary-coloured and a body line can be secondary.
     bool secondary = false;
 
-    Label(micula::Text s, TextRole r = TextRole::Body)
-        : text_(std::move(s)), role(r) {}
+    // Ordinary UI captions recognize spaced separators. Content controls
+    // select Literal explicitly so their source punctuation stays visible.
+    Label(micula::Text s, TextRole r = TextRole::Body, MiddleDotMode dots = MiddleDotMode::Spaced)
+        : text_(std::move(s)), middleDots_(dots), role(r) {}
+
+    MiddleDotMode GetMiddleDotMode() const { return middleDots_; }
+    void SetMiddleDotMode(MiddleDotMode mode) {
+        if (middleDots_ == mode) return;
+        middleDots_ = mode;
+        last_ = {};
+        InvalidateLayout();
+        Invalidate();
+    }
 
     void SetAlign(TextAlign alignment) {
         if (align == alignment) return;
@@ -67,7 +100,16 @@ public:
         if (last_.format != fmt || last_.generation != f->formatGeneration || last_.wrap != wrap ||
             last_.width != width || last_.text != text) {
             last_ = {fmt, f->formatGeneration, wrap, width,
-                     wrap ? f->WrappedHeight(fmt, text, width) : f->Measure(fmt, text), text};
+                     0, text};
+            if (HasMiddleDots()) {
+                const auto paragraph = Paragraph(*f, wrap ? width : 100000.f, 100000.f);
+                if (paragraph) {
+                    const auto size = paragraph.Extent(true);
+                    last_.size = wrap ? size.height : size.width;
+                }
+            }
+            if (!last_.size)
+                last_.size = wrap ? f->WrappedHeight(fmt, text, width) : f->Measure(fmt, text);
             // labelH is a body line. Reserve a full subtitle line even when the
             // current title has no descenders, so changing it cannot move the row.
             if (!wrap && role == TextRole::Subtitle)
@@ -80,11 +122,11 @@ public:
     void Paint(const Painter &p) override {
         if ((wrap || align != TextAlign::Left) && !p.IntersectsClip(rect)) return;
         const ColorF fg = secondary ? p.pal->textSecondary : p.pal->textPrimary;
-        if (align != TextAlign::Left) {
+        if (align != TextAlign::Left || HasMiddleDots()) {
             if (GetText().empty() || Width(rect) <= 0.0f || Height(rect) <= 0.0f) return;
-            const auto layout = Paragraph(*p.font, Width(rect), Height(rect));
-            if (layout) {
-                layout.PaintClipped(p, Point(rect.left, rect.top), fg);
+            const auto paragraph = Paragraph(*p.font, Width(rect), Height(rect), &p);
+            if (paragraph) {
+                paragraph.PaintClipped(p, Point(rect.left, rect.top), fg);
                 return;
             }
         }
@@ -114,14 +156,84 @@ private:
     };
     mutable Measurement last_;
 
+    static bool HorizontalSpace(wchar_t ch) {
+        return ch == L' ' || ch == L'\t' || ch == L'\u00a0' || ch == L'\u3000' ||
+               (ch >= L'\u2000' && ch <= L'\u200a');
+    }
+
+    size_t NextMiddleDot(std::wstring_view text, size_t from) const {
+        if (middleDots_ == MiddleDotMode::Literal) return text.npos;
+        for (auto at = text.find(L'\u00b7', from); at != text.npos; at = text.find(L'\u00b7', at+1)) {
+            if (middleDots_ == MiddleDotMode::All) return at;
+            size_t left = at, right = at+1;
+            while (left && HorizontalSpace(text[left-1])) --left;
+            while (right < text.size() && HorizontalSpace(text[right])) ++right;
+            if (left == at || right == at+1 || !left || right == text.size()) continue;
+            // Require two pieces of content on the same line, not a list marker.
+            if (text[left-1] != L'\n' && text[left-1] != L'\r' &&
+                text[right] != L'\n' && text[right] != L'\r') return at;
+        }
+        return text.npos;
+    }
+
 protected:
-    TextLayout Paragraph(const Fonts &fonts, float width, float height) const {
+    bool HasMiddleDots() const {
+        return middleDots_ != MiddleDotMode::Literal && NextMiddleDot(GetText(), 0) != std::wstring::npos;
+    }
+
+    TextLayout StyledLayout(const Fonts &fonts, float width, TextLayoutOptions options,
+                            const std::vector<TextSpan> &spans, const std::vector<TextLayout::Inline> &objects,
+                            const Painter *p) const {
+        const auto &text = GetText();
+        auto *fmt = FormatOf(fonts, role);
+        std::vector<TextLayout::Inline> separators;
+        std::shared_ptr<TextSeparator> rule;
+        auto add = [&](size_t at) {
+            const bool left = at && HorizontalSpace(text[at-1]);
+            const bool right = at+1 < text.size() && HorizontalSpace(text[at+1]);
+            const float advance = left && right ? .45f : 1.25f;
+            if (!rule) rule = std::make_shared<TextSeparator>(role);
+            separators.push_back({{UINT32(at), 1}, [advance, rule](const TextLayout::InlineContext &ctx) {
+                const float h = ctx.fontSize * .70f;
+                return MakeInlineWidget(rule, ctx.painter, ctx.owner,
+                                        advance * ctx.fontSize, h, h * .97f);
+            }});
+        };
+        auto dot = NextMiddleDot(text, 0);
+        std::vector<std::pair<size_t, size_t>> excluded;
+        for (const auto &span : spans) {
+            if (span.at >= text.size()) continue;
+            if (span.separator && span.len == 1 && text[span.at] == L'\u00b7')
+                add(span.at);
+            if (dot != text.npos && (span.code || span.separator))
+                excluded.emplace_back(span.at, span.at + (std::min)(span.len, text.size()-span.at));
+        }
+        if (dot != text.npos) {
+            // Manual spans may overlap and arrive out of order.
+            std::sort(excluded.begin(), excluded.end());
+            auto next = excluded.begin();
+            size_t skipUntil = 0;
+            for (; dot != text.npos; dot = NextMiddleDot(text, dot+1)) {
+                while (next != excluded.end() && next->first <= dot) {
+                    skipUntil = (std::max)(skipUntil, next->second);
+                    ++next;
+                }
+                if (dot >= skipUntil) add(dot);
+            }
+        }
+        if (separators.empty()) return TextLayout(fonts, fmt, text, width, options, spans, objects, p, surface());
+        // The caller's inline objects have precedence over generated separators.
+        separators.insert(separators.end(), objects.begin(), objects.end());
+        return TextLayout(fonts, fmt, text, width, options, spans, separators, p, surface());
+    }
+
+    TextLayout Paragraph(const Fonts &fonts, float width, float height, const Painter *p = nullptr) const {
         TextLayoutOptions options;
         options.wrap = wrap;
         options.height = height;
         options.align = align;
         options.centerVertically = !wrap;
-        return TextLayout(fonts, FormatOf(fonts, role), GetText(), width, options);
+        return StyledLayout(fonts, width, options, {}, {}, p);
     }
 #ifdef _WIN32
     Microsoft::WRL::ComPtr<IDWriteTextLayout> MakeTextLayout(const Fonts &fonts, float width, float height) const {

@@ -47,6 +47,13 @@ struct TextSpan : TextStyle {
     TextSpan() = default;
     TextSpan(size_t start, size_t length, TextStyle style = {})
         : TextStyle(std::move(style)), at(start), len(length) {}
+    // Display-only replacement for a single U+00B7 in a rich label.
+    bool separator = false;
+    static TextSpan Separator(size_t at) {
+        TextSpan span(at, 1);
+        span.separator = true;
+        return span;
+    }
     static TextSpan Code(size_t start, size_t length) {
         TextSpan span(start, length);
         span.code = true;

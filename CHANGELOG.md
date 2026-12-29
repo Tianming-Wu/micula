@@ -6,6 +6,17 @@ library can be: a minor version may break.
 
 ## [Unreleased]
 
+### Added
+
+- Windows text separators for horizontal rows and rich labels via
+  `TextSeparator`, `RichText::Separator()` and `<sep/>`.
+
+### Changed
+
+- Windows `Label` now draws spaced middle dots between items as short
+  vertical rules. Use `MiddleDotMode::Literal` for exact punctuation.
+  Rich labels and Markdown retain literal dots by default.
+
 ## [0.16.1] - 2026-12-29
 
 ### Changed

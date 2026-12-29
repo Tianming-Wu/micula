@@ -10,7 +10,8 @@
 namespace micula {
 
 struct RichLabel : Label {
-    using Label::Label;
+    RichLabel(micula::Text s, TextRole r = TextRole::Body, MiddleDotMode dots = MiddleDotMode::Literal)
+        : Label(std::move(s), r, dots) {}
 
     void SetHighlighter(SyntaxRules rules) {
         syntax_.SetHighlighter(std::move(rules));
@@ -74,7 +75,7 @@ struct RichLabel : Label {
     }
 
     float NaturalWidth(const Fonts &fonts) const {
-        if (!runs_.empty() || !objects_.empty()) {
+        if (!runs_.empty() || !objects_.empty() || HasMiddleDots()) {
             const auto layout = MakeLayout(fonts, 100000.f, 100000.f);
             if (layout) return layout.Extent().width;
         }
@@ -138,7 +139,7 @@ private:
         options.centerVertically = !wrap;
         options.align = align;
         options.lineHeight = lineHeight_;
-        return TextLayout(fonts, FormatOf(fonts, role), GetText(), width, options, runs_, objects_, p, surface());
+        return StyledLayout(fonts, width, options, runs_, objects_, p);
     }
 };
 

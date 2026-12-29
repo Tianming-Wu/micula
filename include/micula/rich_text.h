@@ -54,6 +54,11 @@ struct RichText {
         if (!value.empty()) spans.emplace_back(text.size(), value.size(), std::move(style));
         return Append(value);
     }
+    RichText &Separator() {
+        spans.push_back(TextSpan::Separator(text.size()));
+        text += L'\u00b7';
+        return *this;
+    }
     RichText &Bold(std::wstring_view value) { return Append(value, TextStyle::Bold()); }
     RichText &Color(std::wstring_view value, TextColor color) { return Append(value, TextStyle::Color(color)); }
 
@@ -78,6 +83,7 @@ struct RichText {
                 stack.pop_back();
                 continue;
             }
+            if (name == L"sep") { result.Separator(); continue; }
             if (name == L"br") { result.text += L'\n'; continue; }
             TextStyle style;
             if (name == L"b" || name == L"strong") style.bold = true;

@@ -44,13 +44,52 @@ For a complete replacement use `SetRichText` or `SetMarkup`. Rebuild spans
 after translating a string whose offsets changed.
 
 Markup accepts lowercase paired `b/strong`, `i/em`, `u`, `s/del`, `mark`,
-`code`, `span` and standalone `br`. A span accepts quoted `color`, `background`,
+`code`, `span` and standalone `br` and `sep`. A span accepts quoted `color`, `background`,
 `font` (family name) and `size` (integer DIP, 1 through 10000). Colors are
 `#RRGGBB`, `#RRGGBBAA`, `primary`, `secondary`, `disabled`, `accent`, `error`,
 `warning` or `success`. Entities include `&amp;`, `&lt;`, `&gt;`, `&quot;`,
 `&apos;`, `&nbsp;` and numeric references. Unknown tags, mismatched pairs and
 invalid nonempty color values leave the entire input literal. Unrecognized
 attributes are ignored. Markup performs no navigation or resource loading.
+
+### Short vertical separators
+
+Use a `TextSeparator` between controls in a horizontal row. Within a
+`RichLabel`, use a builder or markup for an explicit separator.
+
+```cpp
+RichLabel status(L"");
+status.SetRichText(RichText().Bold(L"Build").Separator().Append(L"Passed"));
+status.SetMarkup(L"<b>Build</b><sep/>Passed");
+
+Label info(L"12 files · 4 MB");
+Label formula(L"a · b", TextRole::Body, MiddleDotMode::Literal);
+```
+
+The Windows renderer draws a 1 DIP rule about 70% of the base font size
+tall, with a lighter tint in both themes. Explicit separators include
+side spacing and use a single middle dot (U+00B7) in plain text.
+
+Choose the default by the kind of text being displayed.
+
+| Control | Default | Intended use |
+| --- | --- | --- |
+| `Label` | `Spaced` | UI captions and status summaries |
+| `RichLabel`, `MarkdownView` | `Literal` | Authored content and documents |
+| `TextBox`, `CodeBlock` | Original text | Editing and code rendering always preserve punctuation |
+
+Use `SetMiddleDotMode` on a label or Markdown view to change the policy.
+`Spaced` requires horizontal whitespace on both sides of the dot and
+content on both sides on the same line. Names like `A·B` and leading
+list markers stay intact. Select `Literal` for formulas such as `a · b`
+or any user-supplied text requiring exact punctuation. `All` includes
+unspaced dots. Both automatic modes skip inline code spans and fenced
+code blocks. They leave the source, selection offsets, copied text and
+accessible names unchanged.
+
+The example's
+separator switch affects the statistics and Markdown preview. Explicit
+`<sep/>` tags remain visible in either mode.
 
 ## Spans and migration
 

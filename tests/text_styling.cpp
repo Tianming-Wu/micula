@@ -212,6 +212,68 @@ static void LayoutGroups(const Fonts &fonts) {
     }
 }
 
+static void Separators(const Fonts &fonts) {
+    struct Probe : RichLabel {
+        using RichLabel::RichLabel;
+        TextLayout Inspect(const Fonts &f) const { return StyledLayout(f, 420, {}, Spans(), {}, nullptr); }
+    };
+    auto object = [](const TextLayout &line, UINT32 at) {
+        ComPtr<IDWriteInlineObject> item;
+        CHECK(line && SUCCEEDED(line.Native()->GetInlineObject(at, &item)));
+        return item;
+    };
+    Spec spec{};
+    Room room{&fonts, &spec, 420};
+    TextSeparator rule;
+    CHECK(rule.Measure(room).w.size > 1 && !rule.Covers(0, 0));
+    struct Caption : Label {
+        using Label::Label;
+        using Label::Paragraph;
+    };
+    Caption caption(L"A\u00b7B \u00b7 C");
+    CHECK(caption.GetMiddleDotMode() == MiddleDotMode::Spaced);
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 1));
+    CHECK(object(caption.Paragraph(fonts, 420, 100), 4));
+    caption.SetText(L" \u00b7 item\n \u00b7 item");
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 1));
+    CHECK(!object(caption.Paragraph(fonts, 420, 100), 9));
+    Caption math(L"a \u00b7 b", TextRole::Body, MiddleDotMode::Literal);
+    CHECK(!object(math.Paragraph(fonts, 420, 100), 2));
+    CHECK(CodeBlock(L"a \u00b7 b").GetMiddleDotMode() == MiddleDotMode::Literal);
+    Probe label(L"A\u00b7B \u00b7 C");
+    const auto original = label.Measure(room).w.size;
+    CHECK(!object(label.Inspect(fonts), 4));
+    label.SetMiddleDotMode(MiddleDotMode::Spaced);
+    auto line = label.Inspect(fonts);
+    CHECK(!object(line, 1) && object(line, 4));
+    DWRITE_INLINE_OBJECT_METRICS metrics{};
+    CHECK(SUCCEEDED(object(line, 4)->GetMetrics(&metrics)));
+    CHECK(metrics.height > 0 && metrics.height < fonts.body->GetFontSize());
+    label.SetMiddleDotMode(MiddleDotMode::All);
+    CHECK(object(label.Inspect(fonts), 1) && label.Measure(room).w.size > original);
+    CHECK(label.GetText() == L"A\u00b7B \u00b7 C" && label.GetText() == label.AccessibleName());
+    label.SetMarkup(L"<code>A \u00b7 B</code> \u00b7 C");
+    line = label.Inspect(fonts);
+    CHECK(!object(line, 2) && object(line, 6));
+    label.SetMiddleDotMode(MiddleDotMode::Literal);
+    label.SetRichText(RichText().Append(L"\U0001F600").Separator().Bold(L"B"));
+    CHECK(label.GetText() == L"\U0001F600\u00b7B" && object(label.Inspect(fonts), 2));
+    CHECK(label.Spans()[1].at == 3);
+    label.SetMarkup(L"A<sep/>B");
+    CHECK(label.GetText() == L"A\u00b7B" && object(label.Inspect(fonts), 1));
+    MarkdownView page(L"A \u00b7 B");
+    CHECK(page.GetMiddleDotMode() == MiddleDotMode::Literal);
+    page.SetMiddleDotMode(MiddleDotMode::Spaced);
+    auto checkMode = [&] {
+        CHECK(!page.children.empty());
+        auto *row = dynamic_cast<RichLabel *>(page.children.front().get());
+        CHECK(row && row->GetMiddleDotMode() == MiddleDotMode::Spaced);
+    };
+    checkMode();
+    page.SetMarkdown(L"X \u00b7 Y");
+    checkMode();
+}
+
 int main() {
     Standards();
     Presets();
@@ -233,6 +295,7 @@ int main() {
     CHECK(styled.spans.size() == 1 && styled.spans[0].family == L"Segoe UI" && styled.spans[0].size == 18);
     auto &fonts = CurrentFonts();
     LayoutGroups(fonts);
+    Separators(fonts);
     auto spans = label.Spans();
     TextStyle off;
     off.underline = false;
