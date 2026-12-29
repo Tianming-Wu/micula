@@ -1,20 +1,17 @@
 #include <micula/micula.h>
 using namespace micula;
 
-struct RadialDemo : Window {
-    const wchar_t *ClassName() const override { return L"Micula.RadialDemo"; }
-    const wchar_t *Title() const override { return L"Micula  ·  径向图表"; }
-    void MinSize(int *w, int *h) const override { *w = 660; *h = 480; }
+struct RadialPage : View {
     PageHost *pages = nullptr;
     View *page[6]{};
     RadialChart *charts[6]{};
     int current = 0;
     bool expanded = false;
 
-    void Build() {
-        auto *layout = new StackLayout;
-        layout->padY = 16;
-        SetLayout(layout);
+    RadialPage() {
+        auto *stack = new StackLayout;
+        stack->padX = 0;
+        SetLayout(stack);
         Add(new Segmented({L"饼图", L"环形图", L"立体投影", L"旭日图", L"玫瑰图", L"多环图"},0,[this](int i) {
             current = i;
             pages->Show(page[i], PageTransition::None);
@@ -100,9 +97,4 @@ struct RadialDemo : Window {
     }
 };
 
-int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t *,int) {
-    RadialDemo window;
-    window.Build();
-    if (!window.Create(820,580,true,nullptr)) return 1;
-    return window.Run();
-}
+View *MakeRadialPage() { return new RadialPage; }

@@ -43,9 +43,6 @@ cmake -S . -B build/glb-resource -DMICULA_BUILD_GLB_PREVIEW=ON -DMICULA_GLB_MODE
 cmake --build build/glb-resource --config Release --target micula-glb
 ```
 
-Both --smoke and --render accept an omitted model path to test the embedded data.
-They return 6 if no model is available, so automated tests never block on a picker.
-
 The [optional GLB reader](../../modules/glb/README.md) handles mesh and material data.
 The sample decodes embedded images with WIC (8192 pixels per side), supplies neutral
 defaults for absent maps and uses repeat sampling. Use known local files for testing.
@@ -58,11 +55,4 @@ material with roughness 0.65. Three camera-relative lights and a hemisphere ambi
 approximate studio lighting. There are no cast shadows, environment reflections, animation
 or Blender color-management emulation. Loading and tangent generation run on the UI thread.
 
-For local checks, replace the two example paths below. The render command writes a front view,
-a fixed orthographic detail, two material comparisons and four channel views using the prefix.
-
-```powershell
-$viewer = 'build/glb/examples/glb/Release/micula-glb.exe'
-& $viewer --smoke 'D:\models\sample.glb'
-& $viewer --render 'build/glb/check' 'D:\models\sample.glb'
-```
+Open a local model with `build/glb/examples/glb/Release/micula-glb.exe D:\models\sample.glb`.

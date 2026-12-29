@@ -33,7 +33,7 @@ and registers it. Cancel leaves the original value alone.
 empty `micula::Text` to accept it. Empty combinations skip these checks.
 `ProbeGlobalShortcutText` tests availability at that moment. Exclude the
 action's existing registration and handle failure when registering the new
-shortcut. See the [gallery](../examples/gallery/gallery.cpp) for a conflict
+shortcut. See the [gallery](../examples/gallery/actions.cpp) for a conflict
 check and a read-only shortcut.
 
 [All controls](controls.md)

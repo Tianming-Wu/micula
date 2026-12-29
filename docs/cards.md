@@ -25,8 +25,8 @@ details->Add(new micula::Card(L"Action"))->Set(new micula::DropDown({ L"Block", 
 details->Add(new micula::Card(L"Notes"));
 ```
 
-The root still needs a layout that gives the scroll view its space; see `examples/cards/cards.cpp`
-for a complete program.
+See the [Gallery window](../examples/gallery/main.cpp) for the root layout and the
+[cards page](../examples/gallery/cards.cpp) for the group and expander.
 
 ## Surfaces and layout
 
@@ -112,24 +112,8 @@ an open expander. `Widget::OnGeometryChanged()` keeps these windows in sync afte
 `Widget::ClipCorners()` is an optional rounded clip for containers; the default keeps the existing
 rectangular clipping path. `Painter::PanelPath()` supplies the same geometry used for panel painting.
 
-## Example and verification
+## Example
 
-Build the examples, then run `micula-cards.exe`. It demonstrates an ordinary group, a header with an
-independent switch, three expandable cards, editable text, batch addition/removal and hiding rows.
-
-```powershell
-.\build-msvc\micula-cards.exe --check
-.\build-msvc\micula-cards.exe --open
-.\build-msvc\micula-cards.exe --render cards-light.png --open --light
-.\build-msvc\micula-cards.exe --render cards-dark.png --dark --dpi 144
-.\build-msvc\micula-cards.exe --render cards-narrow.png --open --width 500
-.\build-msvc\micula-cards.exe --render cards-mid-animation.png --open --frames 2
-.\build-msvc\micula-cards.exe --render cards-hiding.png --open --hide-middle --frames 2
-.\build-msvc\micula-cards.exe --render cards-showing.png --open --show-middle --frames 2
-.\build-msvc\micula-cards.exe --render cards-batch.png --open --batch-hide --frames 2
-```
-
-`--check` runs file-font loading, geometry, clipped row exits/entries, run reversals/splits, batch
-destruction, net-zero-height updates, focus, hit-testing and real UIA provider checks without opening a
-window. `--render` uses the library's Direct2D paint walk on an offscreen bitmap, with a solid page
-background. It does not verify live Mica composition, physical mouse/keyboard input or Narrator.
+Open `micula-gallery` and select **卡片**. Turn notifications off and on to see the
+group update its rounded corners while keeping the selected sound. Expand the
+quiet hours card to edit its two rows independently of its header switch.

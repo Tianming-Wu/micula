@@ -98,8 +98,8 @@ constexpr auto operator""_tr(const char *, size_t);
         self.assertEqual(self.call("export", "base.lang", "new.lang"), "")
 
     def test_project(self):
-        demo = ROOT / "examples/localization"
-        self.call("check", demo / "en-US.lang", demo / "zh-CN.lang", "--source", demo)
+        self.save("target.lang", '{ "a", L"你好 {0}, {1}" },\n{ "b", L"一\\0二\\0" },\n{ "c", L"{{引号}}" },\n')
+        self.call("check", "base.lang", "target.lang", "--source", ".")
         self.call("extract", ROOT / "include/micula")
 
 

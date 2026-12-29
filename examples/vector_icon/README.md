@@ -1,24 +1,18 @@
 # Time-sampled path icons
 
-Opt in with `<micula/vector_icon.h>` on Windows with C++17. The regular build and umbrella header do not import either optional vector header. The main build exposes the micula-vector-icons example and two icon tests. This directory is also a standalone CMake project. Run from the worktree root.
+Include `<micula/vector_icon.h>` on Windows with C++17. From the repository root run
 
 ```powershell
-cmake -S examples/vector_icon -B build-probe/msvc -G "Visual Studio 17 2022" -A x64
-cmake --build build-probe/msvc --config Release --parallel 4
-ctest --test-dir build-probe/msvc -C Release --output-on-failure
-./build-probe/msvc/Release/demo.exe
-
-cmake -S examples/vector_icon -B build-probe/mingw -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
-cmake --build build-probe/mingw
-ctest --test-dir build-probe/mingw --output-on-failure
+cmake -S . -B build -DMICULA_BUILD_EXAMPLES=ON
+cmake --build build --config Release --target micula-vector-icons
+./build/Release/micula-vector-icons.exe
 ```
 
 ## Navigation demo
 
 Switch between Home, Favorites and Settings to try the single-play hop, pulse and tilt.
 Activity retracts and redraws the step path on selection and shows two continuous strokes. The caption heart jumps to Favorites, which
-also uses custom tab icons and a path for the clear button. Run `demo.exe --check`
-to switch between all five pages in a hidden window and verify idle behavior.
+also uses custom tab icons and a path for the clear button.
 Files animates the paper and front cover of a folder independently. Its card shares the
 same artwork with the sidebar and stays at rest.
 
@@ -71,15 +65,15 @@ See [icons.h](icons.h) for a stepped polyline and two animated styles sharing on
 
 ## Partial presentation and idle
 
-[damage.cpp](damage.cpp) runs a hidden Windows surface. The normal animation walk requests frames only while the icon intersects the visible area. During the bounds probe, the same walk combines declared icon bounds with other bounded animations. The first frame, a changed region, invalidation, unbounded custom shapes or concurrent hover animation can require full presentation. Several distant icons still share one enclosing rectangle. A visible looping sampler keeps the frame clock active even when consecutive samples happen to be identical.
+[damage.cpp](../../tests/vector_icon/damage.cpp) runs a hidden Windows surface. The normal animation walk requests frames only while the icon intersects the visible area. During the bounds probe, the same walk combines declared icon bounds with other bounded animations. The first frame, a changed region, invalidation, unbounded custom shapes or concurrent hover animation can require full presentation. Several distant icons still share one enclosing rectangle. A visible looping sampler keeps the frame clock active even when consecutive samples happen to be identical.
 
 The vector renderer clips strokes to the same square used in the probe. A custom IconShape may override AnimationBounds if it can guarantee a stable envelope. Legacy shapes default to full presentation. The test checks three Button placements, Card, concurrent icons, clipping during scroll, disabled animations, fallback and unchanged measure counts. A separate target reruns the original scroll and progress regression.
 
 ## Measurements
 
-[verify.cpp](verify.cpp) reads back 120 x 120 Direct2D pixels. It checks fill, lines, arc coverage over time, direction, round cap, gradient, periodicity, dash count, transform restoration, animation policy and distinct consecutive samples at 60, 144 and 240 Hz. Fixed-time sampling does not measure actual monitor presentation or sustainable throughput.
+[verify.cpp](../../tests/vector_icon/verify.cpp) reads back 120 x 120 Direct2D pixels. It checks fill, lines, arc coverage over time, direction, round cap, gradient, periodicity, dash count, transform restoration, animation policy and distinct consecutive samples at 60, 144 and 240 Hz. Fixed-time sampling does not measure actual monitor presentation or sustainable throughput.
 
-[size.cpp](size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 with layered artwork on base 9c2bf82.
+[icon_size.cpp](../../benchmarks/icon_size.cpp) builds the same Button program with a glyph, a glyph plus unused definitions, or the animated ring. Local Release results in bytes on x64 with layered artwork on base 9c2bf82.
 
 | Toolchain | baseline | unused | used |
 |---|---:|---:|---:|

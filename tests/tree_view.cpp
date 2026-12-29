@@ -1,39 +1,10 @@
-#include <micula/micula.h>
-#include <cstdio>
-#include <cstdlib>
+#include "support/collection_scene.h"
 
-using namespace micula;
-using Hand = Surface::Hand;
-#define CHECK(expr)                                                                                                \
-    do {                                                                                                           \
-        if (!(expr)) {                                                                                             \
-            std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr);                                                \
-            std::exit(1);                                                                                          \
-        }                                                                                                          \
-    } while (0)
-
-struct Scene : Surface {
-    TreeView *tree;
-    Scene() {
-        content = std::make_unique<View>();
-        content->host = this;
-        content->rect = Rect(0, 0, 320, 240);
-        tree = content->Add(new TreeView);
-        tree->rect = Rect(0, 0, 280, 180);
-    }
-    void Arrange() {
-        Room room{};
-        room.width = 280;
-        room.height = 180;
-        room.spec = &tree->layout->spec;
-        tree->layout->Arrange(room, tree->rect);
-        tree->layout->Glide(0);
-    }
-};
+using Scene = CollectionScene<TreeView>;
 
 void Model() {
     Scene host;
-    auto &t = *host.tree;
+    auto &t = *host.control;
     auto *a = t.Add(L"A"), *b = t.Add(L"B");
     auto *x = a->Add(L"x"), *y = a->Add(L"y");
     auto *z = x->Add(L"z", {}, 42);
@@ -64,7 +35,7 @@ void Model() {
 
 void Automation() {
     Scene host;
-    auto &t = *host.tree;
+    auto &t = *host.control;
     UiaElement root(&host, t.uid);
     IUnknown *pattern = nullptr;
     CHECK(root.GetPatternProvider(UIA_SelectionPatternId, &pattern) == S_OK && pattern);
@@ -99,7 +70,7 @@ void Automation() {
 
 void Drag() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     t.reorderMode = TreeReorderMode::Siblings;
     auto *a = t.Add(L"A"), *b = t.Add(L"B"), *c = t.Add(L"C");
     h.Arrange();
@@ -139,7 +110,7 @@ void Drag() {
 
 void Hierarchy() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *a = t.Add(L"A"), *b = t.Add(L"B"), *c = t.Add(L"C");
     t.reorderMode = TreeReorderMode::Hierarchy;
     h.Arrange();
@@ -163,7 +134,7 @@ void Hierarchy() {
 
 void InsideDrop() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     t.reorderMode = TreeReorderMode::Hierarchy;
     auto *root = t.Add(L"Root");
     auto *folder = root->Add(L"2026");
@@ -188,7 +159,7 @@ void InsideDrop() {
 
 void DragSources() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *action = t.Add(L"Action"), *branch = t.Add(L"Otherwise");
     branch->Add(L"Existing");
     t.reorderMode = TreeReorderMode::Hierarchy;
@@ -226,7 +197,7 @@ void DragSources() {
 
 void Touch() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     t.reorderMode = TreeReorderMode::Siblings;
     auto *a = t.Add(L"A");
     t.Add(L"B");
@@ -365,7 +336,7 @@ void Rendering() {
     props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
     CHECK(SUCCEEDED(dc->CreateBitmap(size, nullptr, 0, &props, &read)));
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     h.NoteInput(InputSource::Touch);
     t.reorderMode = TreeReorderMode::Siblings;
     t.touchReorder = TreeTouchReorder::SelectedHandle;
@@ -465,7 +436,7 @@ void Rendering() {
 
 void Motion() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *a = t.Add(L"A");
     a->Add(L"1");
     a->Add(L"2");
@@ -502,7 +473,7 @@ void Virtualization() {
     gallery.Predict(500, 600, 200, true, 1, 0, [&](int i) { visited.push_back(i); });
     CHECK((visited == std::vector<int>{5, 6, 7, 8}));
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     int prepared = 0, released = 0;
     std::unordered_set<int> live;
     t.onPrepareRow = [&](TreeNode &n) {
@@ -555,7 +526,7 @@ void HoverExpand() {
     for (int mode = 0; mode < 3; ++mode) {
         const bool enabled = mode != 0;
         Scene h;
-        auto &t = *h.tree;
+        auto &t = *h.control;
         t.expandOnHover = enabled;
         t.hoverExpandDelay = .15f;
         t.reorderMode = TreeReorderMode::Hierarchy;
@@ -595,7 +566,7 @@ void HoverExpand() {
 
 void SelectionEvents() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *folder = t.Add(L"Folder"), *other = t.Add(L"Other"), *primary = t.Add(L"Primary");
     auto *a = folder->Add(L"A"), *b = folder->Add(L"B");
     t.SetMultiSelect(true);
@@ -636,7 +607,7 @@ void SelectionEvents() {
 
 void CheckModes() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *parent = t.Add(L"Rule");
     auto *a = parent->Add(L"A");
     parent->Expand();
@@ -663,7 +634,7 @@ void CheckModes() {
 
 void Options() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *group = t.Add(L"Animals");
     group->selectable = false;
     auto *a = group->Add(L"Alpha"), *b = group->Add(L"Beta"), *c = group->Add(L"Bravo");
@@ -699,7 +670,7 @@ void Options() {
 
 void LargeReveal() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *group = t.Add(L"Gallery");
     for (int i = 0; i < 10000; ++i)
         group->Add(L"Record", {}, i);
@@ -724,7 +695,7 @@ void LargeReveal() {
 
 void TwoBranches() {
     Scene h;
-    auto &t = *h.tree;
+    auto &t = *h.control;
     auto *a = t.Add(L"First"), *b = t.Add(L"Second"), *c = t.Add(L"Third");
     a->Add(L"one")->SetHeight(22);
     b->Add(L"two")->SetHeight(40);

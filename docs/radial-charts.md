@@ -6,7 +6,7 @@
 </picture>
 
 Include `<micula/radial_chart.h>` or `<micula/micula.h>`. Build
-`micula-radial-demo` for the [interactive gallery](../examples/chart/radial.cpp).
+`micula-chart-demo` and choose **径向图表** for the [interactive gallery](../examples/chart/radial.cpp).
 
 ```cpp
 using namespace micula;

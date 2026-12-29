@@ -41,6 +41,7 @@ leaves its transition in progress. With animations disabled, all switches are im
 For a `NavigationView`, set `nav->transition = micula::PageTransition::Slide`
 to use its pane order. Selecting a later row brings the page in from below. Selecting an
 earlier row brings it in from above. Footer rows follow the main rows. The default
-`NavigationView` effect is `Entrance`. Try the slide in `micula-nav transition=3`.
+`NavigationView` effect is `Entrance`. In `micula-tabs-demo` choose **标签设置 → 页面切换 → 滑动**
+and switch between the two navigation rows.
 
 [All controls](controls.md)

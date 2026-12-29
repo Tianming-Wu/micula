@@ -285,8 +285,12 @@ struct Demo : Window {
 
 }  // namespace
 
-int wmain() {
-    Demo demo;
-    demo.Build();
-    return demo.Create(650, 730, true, nullptr) ? demo.Run() : 1;
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    micula::App app;
+    Demo window;
+    app.Add(window);
+    window.Build();
+    if (!window.Create(650, 730, true, nullptr)) return 1;
+    return app.Run();
 }

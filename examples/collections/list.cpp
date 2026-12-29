@@ -1,9 +1,7 @@
-#include <micula/micula.h>
+#include "pages.h"
 using namespace micula;
 
-struct Demo : Window {
-    const wchar_t *ClassName() const override { return L"Micula.ListDemo"; }
-    const wchar_t *Title() const override { return L"Micula ListView"; }
+struct ListPage : View {
     struct Action {
         int key;
         std::wstring name, position;
@@ -15,20 +13,19 @@ struct Demo : Window {
         for (int i = 0; i < int(actions.size()); ++i)
             positions[actions[i].key] = i;
     }
-    void Build() {
-        auto *root = EnsureContent();
-        root->SetLayout(new StackLayout);
-        root->Add(new PageTitle(L"Action sequence"));
+    ListPage() {
+        SetLayout(new StackLayout);
+        Add(new PageTitle(L"Action sequence"));
         auto *list = new ListView;
-        root->Add(new ToggleSwitch(L"Compact rows", false, [list](bool on) {
+        Add(new ToggleSwitch(L"Compact rows", false, [list](bool on) {
             list->SetRowHeight(on ? 28.f : 36.f);
         }));
-        root->Add(new ToggleSwitch(L"Show check boxes", false, [list](bool on) { list->SetCheckBoxes(on); }));
-        root->Add(new ToggleSwitch(L"Accelerate scrolling outside the list", false, [list](bool on) {
+        Add(new ToggleSwitch(L"Show check boxes", false, [list](bool on) { list->SetCheckBoxes(on); }));
+        Add(new ToggleSwitch(L"Accelerate scrolling outside the list", false, [list](bool on) {
             list->autoScroll->accelerateOutside = on;
         }));
-        auto *status = root->Add(new Label(L""));
-        root->Add(list);
+        auto *status = Add(new Label(L""));
+        Add(list);
         for (int i = 0; i < 10000; ++i) {
             const wchar_t *names[] = {L"Click", L"Move", L"Key down", L"Wait", L"Key up"};
             actions.push_back({i, names[i % 5],
@@ -91,8 +88,4 @@ struct Demo : Window {
         list->Select(0);
     }
 };
-int wmain() {
-    Demo demo;
-    demo.Build();
-    return demo.Create(560, 720, true, nullptr) ? demo.Run() : 1;
-}
+View *MakeListPage() { return new ListPage; }

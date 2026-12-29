@@ -141,7 +141,7 @@ Use `onSelect` for page changes and `onToggle` for changes to the pane.
 
 Up and Down move the choice, which means the page follows the arrow keys. With
 `followsFocus` off they move only the focus ring, and Enter or Space chooses -- for a window
-whose pages are expensive to build. `examples/nav` is this control with every switch
-above on the page beside it.
+whose pages are expensive to build. Open **标签设置 → 导航** in the
+[tabs example](../examples/tabs/tabs.cpp) to try the pane styles and transitions.
 
 [All controls](controls.md)

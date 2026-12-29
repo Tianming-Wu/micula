@@ -1,39 +1,10 @@
-#include <cstdio>
-#include <cstdlib>
-#include <micula/micula.h>
+#include "support/collection_scene.h"
 
-using namespace micula;
-using Hand = Surface::Hand;
-#define CHECK(expr)                                                                                               \
-    do {                                                                                                          \
-        if (!(expr)) {                                                                                            \
-            std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr);                                               \
-            std::exit(1);                                                                                         \
-        }                                                                                                         \
-    } while (0)
-
-struct Scene : Surface {
-    ListView *list;
-    Scene() {
-        content = std::make_unique<View>();
-        content->host = this;
-        content->rect = Rect(0, 0, 320, 240);
-        list = content->Add(new ListView);
-        list->rect = Rect(0, 0, 280, 180);
-    }
-    void Arrange() {
-        Room room{};
-        room.width = 280;
-        room.height = 180;
-        room.spec = &list->layout->spec;
-        list->layout->Arrange(room, list->rect);
-        list->layout->Glide(0);
-    }
-};
+using Scene = CollectionScene<ListView>;
 
 void Model() {
     Scene s;
-    auto &l = *s.list;
+    auto &l = *s.control;
     auto *a = l.Add(L"Alpha"), *b = l.Add(L"Bravo"), *c = l.Add(L"Charlie");
     l.Insert(0, L"Zero");
     b->height = 52;
@@ -60,7 +31,7 @@ void Model() {
 }
 void External() {
     Scene s;
-    auto &l = *s.list;
+    auto &l = *s.control;
     int reads = 0, prepared = 0, released = 0, first = -1, last = -1;
     l.itemText = [&](int i) {
         ++reads;
@@ -104,7 +75,7 @@ void External() {
 }
 void Automation() {
     Scene s;
-    auto &l = *s.list;
+    auto &l = *s.control;
     l.SetItemCount(1000);
     l.SetCheckBoxes(true);
     l.SetSelectionMode(ListSelectionMode::Multiple);
@@ -150,7 +121,7 @@ void Automation() {
 }
 void Drag() {
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     l.reorder = true;
     auto *a = l.Add(L"A"), *b = l.Add(L"B"), *c = l.Add(L"C");
     l.Add(L"D");
@@ -185,7 +156,7 @@ void Drag() {
 }
 void ShortDragBounds() {
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     l.reorder = true;
     l.dragBoundary = ListDragBoundary::CancelOutside;
     auto *first = l.Add(L"Only row");
@@ -214,7 +185,7 @@ void ShortDragBounds() {
 }
 void RowEditAnimation() {
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     const auto animationMode = AnimationsSetting();
     Animations(true);
     l.Add(L"A");
@@ -238,7 +209,7 @@ void RowEditAnimation() {
     CHECK(top(lowerKey) == initial && !l.Animating());
 
     Scene e;
-    auto &external = *e.list;
+    auto &external = *e.control;
     external.SetItemCount(3);
     e.Arrange();
     CHECK(external.NotifyRemoved(0));
@@ -253,7 +224,7 @@ void RowEditAnimation() {
 }
 void ClickRouting() {
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     auto *a = l.Add(L"Action");
     l.Add(L"Wait");
     l.SetCheckBoxes(true);
@@ -317,7 +288,7 @@ void ClickRouting() {
 void RapidChecks() {
     Animations(true);
     Scene h;
-    auto &list = *h.list;
+    auto &list = *h.control;
     list.Add(L"Action");
     list.SetCheckBoxes(true);
     int toggles = 0, invokes = 0, clicks = 0, changes = 0;
@@ -355,7 +326,7 @@ void RapidChecks() {
 
 void Density() {
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     l.SetItemCount(10000);
     h.Arrange();
     constexpr int first = 5495;
@@ -436,7 +407,7 @@ void EdgeScroll() {
     CHECK(cfg.Speed(-80, 40) == 12800 && cfg.Speed(-112, 40) == 51200 && cfg.Speed(-999, 40) == 51200);
 
     Scene h;
-    auto &l = *h.list;
+    auto &l = *h.control;
     l.SetItemCount(10000);
     l.reorder = true;
     int moved = -1;
@@ -476,7 +447,7 @@ void EdgeScroll() {
 
 void Recycle() {
     Scene s;
-    auto &l = *s.list;
+    auto &l = *s.control;
     int created = 0, bound = 0;
     l.createRow = [&]() -> Widget * {
         ++created;
@@ -531,7 +502,7 @@ void Rendering() {
     props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
     CHECK(SUCCEEDED(dc->CreateBitmap(size, nullptr, 0, &props, &read)));
     Scene h;
-    auto &t = *h.list;
+    auto &t = *h.control;
     h.NoteInput(InputSource::Touch);
     t.reorder = true;
     t.touchReorder = ListTouchReorder::SelectedHandle;

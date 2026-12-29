@@ -1,6 +1,6 @@
 #include <micula/button.h>
 #ifndef PROBE_baseline
-#include "icons.h"
+#include "../tests/vector_icon/icons.h"
 #endif
 int main() {
     micula::Button b(L"Probe",micula::ButtonStyle::Standard,[]{});

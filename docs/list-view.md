@@ -6,7 +6,8 @@
 </picture>
 
 Include `<micula/list_view.h>` or `<micula/micula.h>`. Give the list a finite height.
-It owns its scrolling viewport. The `micula-list-demo` target shows an editable
+It owns its scrolling viewport. The [ListView page](../examples/collections/list.cpp)
+in `micula-collections` shows an editable
 order of 10,000 simulated actions. It sends no input.
 
 ## Owned items

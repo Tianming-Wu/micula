@@ -33,7 +33,9 @@ struct Demo : Window {
 }  // namespace
 
 int wmain(int argc, wchar_t **argv) {
+    micula::App app;
     Demo demo(argc > 1 ? argv[1] : L"Demo");
+    app.Add(demo);
     if (!demo.Create(480, 230, true, nullptr)) return 1;
     const HRESULT status = demo.EnableDropTarget();
     if (FAILED(status)) {
@@ -41,5 +43,5 @@ int wmain(int argc, wchar_t **argv) {
                      static_cast<unsigned long>(status));
         return 1;
     }
-    return demo.Run();
+    return app.Run();
 }

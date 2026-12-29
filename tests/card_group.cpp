@@ -1,8 +1,4 @@
-// Grouped settings cards: joined surfaces, a retained expander, and a centred content column.
-// --check exercises geometry, input and the real UIA providers without opening a window.
-// --render file.png paints the same tree offscreen through Direct2D, for visual inspection.
 #include <micula/micula.h>
-#include "../render.h"
 #include <wrl/client.h>
 
 #include <cmath>
@@ -22,7 +18,6 @@ struct Cards : Window {
     Card *first = nullptr, *middle = nullptr, *last = nullptr, *after = nullptr;
     TextBox *field = nullptr;
     ToggleSwitch *headerSwitch = nullptr;
-    std::vector<Card *> extra;
     bool blocking = true, logs = false;
     Tips tips{ *this };
 
@@ -38,53 +33,18 @@ struct Cards : Window {
         // A demo choice, not a universal WinUI size token. Zero restores an unlimited column.
         auto *column = static_cast<StackLayout *>(page->content->layout.get());
         column->maxWidth = 920;
-        page->Add(new PageTitle(L"分组卡片"));
-        page->Add(new Label(L"拖宽窗口查看限宽居中；点击标题或使用键盘展开详情。"))->secondary = true;
-
-        page->Add(new Heading(L"普通分组"));
-        joined = page->Add(new CardGroup());
-        first = joined->Add(new Card(L"启用规则", L"第一项只保留顶部圆角。"));
-        first->Set(new ToggleSwitch(L"", blocking, [this](bool on) { blocking = on; }));
-        middle = joined->Add(new Card(L"记录被阻止的启动", L"中间项没有圆角，相邻卡片间留有 1 DIP 间距。"));
-        middle->Set(new CheckBox(L"", logs, [this](bool on) { logs = on; }));
-        last = joined->Add(new Card(L"查看配置", L"最后一项只保留底部圆角。"));
-        last->Set(new Button(L"显示 / 隐藏中间项", ButtonStyle::Standard, [this] {
-            joined->SetVisible(middle, !joined->IsVisible(middle));
-        }));
-
-        page->Add(new Heading(L"可展开分组"));
-        expander = page->Add(new CardExpander(L"程序规则", L"标题仍是一张 Card，右侧控件可独立操作。"));
-        headerSwitch = expander->header->Set(new ToggleSwitch(L"启用", true, nullptr));
-        auto *path = expander->Add(new Card(L"目标路径", L"收起再展开，已输入的文字和控件对象都保留。"));
-        field = path->Set(new TextBox());
-        field->text = L"C:\\Vendor\\popup.exe";
-        auto *action = expander->Add(new Card(L"处理方式", L"沿用已有卡片和控件的布局能力。"));
-        action->Set(new DropDown({ L"禁止启动", L"临时停用" }, 0, nullptr));
-        auto *note = expander->Add(new Card(L"备注", L"第三张子卡片封住整个分组的底边和圆角。"));
-        note->Set(new Button(L"批量添加 / 删除", ButtonStyle::Standard, [this] {
-            if (!extra.empty()) {
-                for (auto *card : extra) expander->items->Remove(card);
-                extra.clear();
-            } else for (int i = 0; i < 3; ++i)
-                extra.push_back(expander->Add(new Card(L"动态卡片 " + std::to_wstring(i + 1),
-                    L"连续操作合并为一次布局，三张卡片作为一块进入或退出。")));
-        }));
-        after = page->Add(new Card(L"分组之后", L"展开和收起时，它与分组底边始终保持正常的卡片间距。"));
-        auto *buttons = page->Add(new View());
-        auto *row = new RowLayout();
-        buttons->SetLayout(row);
-        buttons->Add(new Button(L"展开 / 收起", ButtonStyle::Standard,
-                               [this] { expander->SetExpanded(!expander->Expanded()); }));
-        buttons->Add(new Button(L"切换动画", ButtonStyle::Standard, [this] {
-            Animations(!Animations());
-            Invalidate();
-        }));
-        buttons->Add(new Button(L"批量显示 / 隐藏前两项", ButtonStyle::Standard, [this] {
-            const bool show = !joined->IsVisible(first);
-            joined->SetVisible(first, show);
-            joined->SetVisible(middle, show);
-        }));
-        root->rect = { 0, kCaptionH, width, height };
+        joined = page->Add(new CardGroup);
+        first = joined->Add(new Card(L"First"));
+        middle = joined->Add(new Card(L"Middle"));
+        last = joined->Add(new Card(L"Last"));
+        expander = page->Add(new CardExpander(L"Rules"));
+        headerSwitch = expander->header->Set(new ToggleSwitch(L"Enabled", true, nullptr));
+        field = expander->Add(new Card(L"Path"))->Set(new TextBox);
+        field->SetText(L"C:\\Vendor\\popup.exe");
+        expander->Add(new Card(L"Action"))->Set(new DropDown({L"Block", L"Allow"}, 0, nullptr));
+        expander->Add(new Card(L"Notes"));
+        after = page->Add(new Card(L"After"));
+        root->rect = {0, kCaptionH, width, height};
     }
 };
 
@@ -339,76 +299,13 @@ void Check(Fonts &fonts) {
 
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
-    bool check = false, open = false, hideMiddle = false, showMiddle = false;
-    bool batchHide = false, batchShow = false;
-    const wchar_t *render = nullptr;
-    float width = 1200, height = 820, dpi = 96;
-    int frames = -1;
-    for (int i = 1; i < argc; ++i) {
-        if (!std::wcscmp(argv[i], L"--check")) check = true;
-        if (!std::wcscmp(argv[i], L"--open")) open = true;
-        if (!std::wcscmp(argv[i], L"--hide-middle")) hideMiddle = true;
-        if (!std::wcscmp(argv[i], L"--show-middle")) showMiddle = true;
-        if (!std::wcscmp(argv[i], L"--batch-hide")) batchHide = true;
-        if (!std::wcscmp(argv[i], L"--batch-show")) batchShow = true;
-        if (!std::wcscmp(argv[i], L"--dark")) Theme(ThemeMode::Dark);
-        if (!std::wcscmp(argv[i], L"--light")) Theme(ThemeMode::Light);
-        if (!std::wcscmp(argv[i], L"--render") && i + 1 < argc) render = argv[++i];
-        if (!std::wcscmp(argv[i], L"--width") && i + 1 < argc) width = (float)_wtof(argv[++i]);
-        if (!std::wcscmp(argv[i], L"--dpi") && i + 1 < argc) dpi = (float)_wtof(argv[++i]);
-        if (!std::wcscmp(argv[i], L"--frames") && i + 1 < argc) frames = _wtoi(argv[++i]);
-    }
-#if MICULA_DEBUG_LAYOUT
-    debug::layout = false;
-#endif
-    if (!check && !render) {
-        DWORD owners = 0;
-        if (GetConsoleProcessList(&owners, 1) == 1) FreeConsole();
-        Cards w;
-        w.Build(width, height);
-        w.expander->SetExpanded(open);
-        return w.Create((int)width, (int)height, true, nullptr) ? w.Run() : 1;
-    }
+int main() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    int code = 0;
-    {
-        ComPtr<IDWriteFactory> dw;
-        Fonts fonts;
-        HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                        reinterpret_cast<IUnknown **>(dw.GetAddressOf()));
-        if (FAILED(hr) || !fonts.Create(dw.Get())) code = 1;
-        else {
-            try {
-                if (check) Check(fonts);
-                if (render) {
-                    Cards w;
-                    w.Build(width, height);
-                    ArrangeSubtree(w.content.get(), fonts);
-                    PlaceSubtree(w.content.get());
-                    w.expander->SetExpanded(open);
-                    ArrangeSubtree(w.content.get(), fonts);
-                    if (hideMiddle || showMiddle || batchHide || batchShow) {
-                        Settle(w);
-                        if (showMiddle || batchShow) {
-                            w.joined->SetVisible(w.middle, false);
-                            if (batchShow) w.joined->SetVisible(w.first, false);
-                            ArrangeSubtree(w.content.get(), fonts);
-                            Settle(w);
-                        }
-                        w.joined->SetVisible(w.middle, showMiddle || batchShow);
-                        if (batchHide || batchShow) w.joined->SetVisible(w.first, batchShow);
-                        ArrangeSubtree(w.content.get(), fonts);
-                    }
-                    if (frames < 0) Settle(w);
-                    else for (int i = 0; i < frames; ++i) w.content->Tick(1.0f / 60.0f);
-                    hr = micula::examples::Render(w, fonts, render, width, height, dpi);
-                    if (FAILED(hr)) { std::printf("render failed: 0x%08lx\n", (unsigned long)hr); code = 1; }
-                }
-            } catch (const std::exception &e) { std::fprintf(stderr, "FAIL: %s\n", e.what()); code = 1; }
-        }
-        fonts.Release();
+    try {
+        Check(CurrentFonts());
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "FAIL: %s\n", e.what());
+        return 1;
     }
     CoUninitialize();
-    return code;
 }

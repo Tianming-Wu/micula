@@ -15,8 +15,7 @@ dialog with six controls that is small, honest and enough. It stops being enough
 - **The geometry is the page's arithmetic.** Every page writes the same shapes again: a stack with
   gaps, a section heading, a settings card 64 DIP high with a title, a line of detail and a slot for
   the control on its right, a row of buttons as wide as they asked to be, and the content extent the
-  scroll bar wants. `examples/gallery`, `examples/settings`, `examples/nav` and the applications
-  built on the library each have their own copy, with their own numbers.
+  scroll bar wants. Early examples and applications each had their own copy with their own numbers.
 - **Nothing survives a rebuild, so scrolling needs a second model.** A wheel notch does not rebuild,
   so the page keeps a scroll offset, a drawn offset, a glide it writes itself, a `ScrollBar` it
   creates and wires up, `ClipRect()`, `ContentTransform()`, `scrolls` on every control inside, and
@@ -265,9 +264,8 @@ that.
 A page is mostly its layout, and a layout is arithmetic, so the fault is usually a box that is not
 where somebody thought it was. There are two ways to look at it and they answer different questions.
 
-**Print the rectangles.** Arrange the tree and write out what each widget came out as -- a test, or a
-`--dump` switch on an example. This is what a fault in the arithmetic wants: no window, no GPU, no
-screenshot, and a diffable answer. The layouts in this file were built against it.
+**Inspect the rectangles.** In a test, arrange the tree and compare each widget's `rect`
+with the expected position and size. See [card geometry](../tests/card_group.cpp).
 
 **Draw the rectangles.** Built with `-DMICULA_DEBUG_LAYOUT=1`, the window draws over the page:
 
@@ -360,15 +358,12 @@ with:
 1. **The core.** `Widget` as a node, hit test and focus over the tree, `Layout` with
    `Measure`/`Arrange`/`Invalidate`/`Tick`, `StackLayout` and `RowLayout`, `Spec`, the debug overlay,
    `Card` with its own layout, and the widgets a page needs to say anything at all: `Label`,
-   `Heading`. *done* -- all of it compiles clean and `examples/gallery` is a page written against it,
-   with a `--dump` that prints the rectangles it came out as.
+   `Heading`. *done*
 2. **Scrolling and the rest of the controls.** `ScrollView` is written, with the clip, the wheel, the
    glide and its bar; so is `Dialog`, which is what made a layer's placement a rule of the tree rather
    than a thing a dialog did for itself; so is `DropDown`, on a `Flyout` that a menu and a suggestion
    box will want too; and so is `SideNav`, the last control that was written against the flat list.
-   *done* -- every control in the library is written against the tree, and so are the three examples:
-   `examples/gallery` is the controls, `examples/nav` is the pane and the shell that switches pages in
-   it, and `examples/settings` is the window in the README screenshot.
+   *done* — see [Gallery](../examples/gallery/main.cpp) and [Settings](../examples/settings/settings.cpp).
 3. **The grid.** `GridLayout`: columns as a template -- a `Sizing` each, so a column is fixed, as wide
    as what is in it, or a share of what is left -- with the spans a child can ask for. The adaptive
    case belongs beside it rather than inside it: a card grid whose column count comes from a minimum

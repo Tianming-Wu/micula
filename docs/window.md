@@ -155,8 +155,7 @@ The window body still starts at `CaptionHeight()`. A custom layout must
 reserve the second row's height to avoid covering the page.
 [NavigationView](tab-strip.md#caption-tabs-with-navigationview) handles this
 for bound tabs with `CaptionTabLayout::Page`. See the [tabs demo](../examples/tabs/tabs.cpp)
-for page switching and the [caption demo](../examples/caption/caption.cpp)
-for custom right-hand buttons.
+for page switching and custom right-hand buttons.
 
 ## Title bar icon
 
@@ -225,8 +224,8 @@ In a visible window, the button row decelerates into its new width, and changing
 follow the animated width. Both transitions use `motion::kFaster` (83 ms) and follow
 Micula's animation setting.
 
-Build and run the `micula-caption-demo` example to try two adjacent toggle buttons,
-both button widths, and the animation setting.
+Run `micula-tabs-demo` to try the adjacent pin and volume buttons. In **标签设置**,
+switch **紧凑标题栏** to compare button widths. The help button stays square.
 
 For example, this hides maximize/restore and inserts an application action immediately
 before close:
@@ -853,7 +852,7 @@ page->Add(new micula::ToggleSwitch(L"Enabled", enabled,
 ```
 
 See [Scrolling belongs to the container](layout.md#scrolling-belongs-to-the-container)
-and the [gallery](../examples/gallery/gallery.cpp) for a complete page.
+and [Gallery](../examples/gallery/main.cpp) for a complete window.
 
 ## Free functions and constants
 

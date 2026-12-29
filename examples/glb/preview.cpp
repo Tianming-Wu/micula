@@ -2,7 +2,6 @@
 #include <micula/viewport3d.h>
 #include <micula/lang/zh_CN.h>
 #include <commdlg.h>
-#include "../viewport3d/offscreen.h"
 #include "source.h"
 #include "shader.h"
 
@@ -103,7 +102,6 @@ std::filesystem::path ChooseFile(HWND owner) {
 struct Preview : Window {
     Viewer *view;
     Label *fileName, *hint;
-    CheckBox *upright;
     DropDown *channels;
     CheckBox *normalBox, *materialBox, *orthoBox;
     const wchar_t *ClassName() const override { return L"MiculaGlb"; }
@@ -138,7 +136,7 @@ struct Preview : Window {
             catch (const std::exception &e) { MessageBoxA(hwnd,e.what(),"GLB",MB_ICONERROR); }
         }));
         fileName=top->Add(new Label(L""));
-        upright=top->Add(new CheckBox(L"保持直立",true,[this](bool b){Turntable(b);}));
+        top->Add(new CheckBox(L"保持直立",true,[this](bool b){Turntable(b);}));
         top->Add(new Button(L"重置视图",ButtonStyle::Standard,[this]{ view->CenterCamera(); }));
         view=root->Add(new Viewer());
 
@@ -166,94 +164,24 @@ struct Preview : Window {
 int wmain(int argc,wchar_t **argv) {
     // The native picker may be the first HWND in the process.
     EnablePerMonitorDpi();
-    const bool render=argc>1 && !wcscmp(argv[1],L"--render");
-    const bool smoke=argc>1 && !wcscmp(argv[1],L"--smoke");
-    const int pathIndex=render?3:smoke?2:1;
-    if (argc<pathIndex || argc>pathIndex+1) return 2;
+    if (argc > 2) return 2;
     if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 3;
     struct Cleanup { ~Cleanup(){ CoUninitialize(); } } cleanup;
     try {
-        auto source=argc>pathIndex ? ModelSource{argv[pathIndex]} : ModelSource::BuiltIn();
-        if (!source.Embedded() && argc==pathIndex) {
-            if (render || smoke) { std::fprintf(stderr,"No built-in model; interactive launch would open the picker.\n"); return 6; }
+        auto source=argc>1 ? ModelSource{argv[1]} : ModelSource::BuiltIn();
+        if (!source.Embedded() && argc==1) {
             source.path=ChooseFile(nullptr);
             if (source.path.empty()) return 0;
         }
-        std::printf("source: %s\n",!source.appended.empty()?"appended":source.resource?"RCDATA":"file");
-        Preview w(source);
-        source={};
-        auto *v=w.view;
-        if (!render) {
-            if (!smoke) {
-                DWORD owner;
-                if (GetConsoleProcessList(&owner,1)==1) FreeConsole();
-            }
-            if (!w.Create(900,860,true,nullptr)) return 4;
-            if (!smoke) return w.Run();
-            w.Paint();
-            auto start=v->camera.distance;
-            POINT pt{300,300};
-            ClientToScreen(w.hwnd,&pt);
-            SendMessageW(w.hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(pt.x,pt.y));
-            SendMessageW(w.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(300,300));
-            SendMessageW(w.hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(350,360));
-            SendMessageW(w.hwnd,WM_LBUTTONUP,0,MAKELPARAM(350,360));
-            w.Paint();
-            bool ok=v->camera.distance<start && v->camera.Axes().forward.z<.999f && std::abs(v->camera.Axes().right.y)<.00001f && v->Status()==S_OK && v->cubeStatus==S_OK;
-            std::printf("drag dist=%.3f forward.z=%.5f right.y=%.9g status=%lx cube=%lx\n",v->camera.distance,v->camera.Axes().forward.z,v->camera.Axes().right.y,v->Status(),v->cubeStatus);
-            auto forward=v->camera.Axes().forward;
-            auto distance=v->camera.distance;
-            w.upright->OnClick();
-            v->RollBy(.4f);
-            std::printf("free roll right.y=%.4f\n",v->camera.Axes().right.y);
-            ok=ok && std::abs(v->camera.Axes().right.y)>.1f;
-            w.upright->OnClick();
-            std::printf("relock forward dot=%.7f\n",v->Dot(forward,v->camera.Axes().forward));
-            ok=ok && v->Dot(forward,v->camera.Axes().forward)>.9999f && distance==v->camera.distance;
-            v->DragScene({},{300,1000});
-            ok=ok && v->camera.Axes().up.y>=-.00001f;
-            v->AlignTo({1,1,-1});
-            for (int i=0;i<20;++i) {
-                v->Tick(1.f/60);
-                auto axes=v->camera.Axes();
-                ok=ok && std::abs(axes.right.y)<.00001f && axes.up.y>=-.00001f;
-            }
-            std::printf("interaction and upright %d, %u samples, dpi %u\n",ok,v->Samples(),GetDpiForWindow(w.hwnd));
-            w.Close(); w.Run();
-            return ok ? 0 : 5;
-        }
-        ComPtr<IDWriteFactory> dw;
-        Fonts fonts;
-        HR(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
-                               reinterpret_cast<IUnknown**>(dw.GetAddressOf())));
-        Check(fonts.Create(dw.Get()),"Font initialization failed");
-        std::wstring prefix=argv[2];
-        auto draw=[&](const wchar_t *name) {
-            w.content->rect={0,0,860,940};
-            ArrangeSubtree(w.content.get(),fonts);
-            PlaceSubtree(w.content.get());
-            for (int i=0;i<180 && w.content->Animating();++i) w.content->Tick(1.f/60);
-            HR(example::DrawOffscreen(w,fonts,(prefix+name+L".png").c_str(),860,940,96,[](auto&&...){return E_FAIL;}));
-            Check(v->Status()==S_OK && v->cubeStatus==S_OK,"Draw failed");
-        };
-        draw(L"-front");
-        w.orthoBox->OnClick();
-        v->camera.angle={-.32f,-.04f};
-        v->camera.target={0,2.42f,0};
-        v->camera.distance=3.2f;
-        v->Redraw();
-        draw(L"-detail");
-        w.normalBox->OnClick(); draw(L"-flat"); w.normalBox->OnClick();
-        w.materialBox->OnClick(); draw(L"-nomr"); w.materialBox->OnClick();
-        for (int i=1;i<=4;++i) {
-            w.channels->Choose(i);
-            draw(i==1?L"-base":i==2?L"-normals":i==3?L"-metal":L"-rough");
-        }
-        fonts.Release();
-        return 0;
+        DWORD owner;
+        if (GetConsoleProcessList(&owner, 1) == 1) FreeConsole();
+        App app;
+        Preview window(source);
+        app.Add(window);
+        if (!window.Create(900,860,true,nullptr)) return 4;
+        return app.Run();
     } catch (const std::exception &e) {
-        std::fprintf(stderr,"%s\n",e.what());
-        if (!render && !smoke) MessageBoxA(nullptr,e.what(),"GLB",MB_ICONERROR);
+        MessageBoxA(nullptr,e.what(),"GLB",MB_ICONERROR);
         return 1;
     }
 }

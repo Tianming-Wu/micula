@@ -141,7 +141,7 @@ interpolation and factory changes invalidate it. Morph and grow frames rebuild t
 path. Bars and scatter markers use direct primitives. Set `cacheGeometry = false`
 to opt out or inspect `GeometryBuilds()` to count path builds.
 
-With tests enabled, build the optional `micula-chart-benchmark` target in Release.
+With `MICULA_BUILD_BENCHMARKS=ON`, build `micula-chart-benchmark` in Release.
 It measures 100,000 retained points at 960 by 320 pixels, including synchronous
 pixel readback, after five warm-up frames. The stream case appends 1,000 samples
 and advances the window per frame. Compare p50 and p95 on the same machine.

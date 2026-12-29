@@ -18,11 +18,6 @@ Edit a regex, compare the same C++ snippet across standards, try the
 between C++, C and JSON preserves the edits for each language. Reset
 restores the samples and the C++26 selection.
 
-Use `--check` to exercise the callbacks and scroll geometry without showing a
-window. Use `--render preview.png` to render the same control tree offscreen.
-`--dark --compare` selects dark mode, the alternate palette and C++17.
-`--light --long` shows the long example and scrolls to 90% for the capture.
-
 ## Labels
 
 ```cpp

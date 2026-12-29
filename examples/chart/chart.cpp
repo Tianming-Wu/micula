@@ -3,6 +3,8 @@
 
 using namespace micula;
 
+View *MakeRadialPage();
+
 namespace {
 
 struct KeyLabel : Label {
@@ -48,7 +50,7 @@ struct ChartDemo : Window {
     Timer clock;
     PageHost *pages = nullptr;
     Chart *totals = nullptr, *layers = nullptr;
-    View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr, *history = nullptr;
+    View *monitor = nullptr, *daily = nullptr, *weekly = nullptr, *dense = nullptr, *history = nullptr, *radial = nullptr;
     Chart *network = nullptr, *gpu = nullptr;
     ChartSeries *upload = nullptr, *download = nullptr, *usage = nullptr;
     Label *reading = nullptr;
@@ -109,8 +111,8 @@ struct ChartDemo : Window {
         stack->spec.gap = 10;
         stack->maxWidth = 1060;
         SetLayout(stack);
-        Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样", L"历史查询"}, 0, [this](int index) {
-            View *targets[] = {monitor, daily, weekly, dense, history};
+        Add(new Segmented({L"实时监控", L"每日统计", L"分类对比", L"密集采样", L"历史查询", L"径向图表"}, 0, [this](int index) {
+            View *targets[] = {monitor, daily, weekly, dense, history, radial};
             pages->Show(targets[index], PageTransition::None);
             SyncWindow();
             if (targets[index] == weekly) {
@@ -333,6 +335,7 @@ struct ChartDemo : Window {
         server->yAxis.range = {0, 100};
         server->yAxis.labelsVisible = true;
         server->yAxis.title = L"%";
+        radial = pages->AddPage(MakeRadialPage());
         pages->Show(monitor, PageTransition::None);
         Motion(true);
         Traffic();
@@ -351,10 +354,13 @@ struct ChartDemo : Window {
 
 } // namespace
 
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    micula::App app;
     ChartDemo window;
+    app.Add(window);
     window.Build();
-    if (!window.Create(830, 600, true, nullptr)) return 1;
+    if (!window.Create(900, 680, true, nullptr)) return 1;
     window.StartSampling();
-    return window.Run();
+    return app.Run();
 }

@@ -129,7 +129,33 @@ struct TabsDemo : Window {
             syncing = false;
         };
     }
+    void ConfigureCaption() {
+        auto buttons = DefaultCaptionButtons();
+        buttons.insert(buttons.begin(), {
+            CaptionButtonRole::Custom, true, Glyph(L"\uE897"),
+            [this] {
+                MessageBoxW(hwnd,
+                    L"问号按钮固定为 32 × 32 DIP，右侧留出 12 DIP 的可拖动间隙。"
+                    L"其余按钮跟随「紧凑标题栏」开关。",
+                    L"标题栏按钮", MB_OK);
+            },
+            false, CaptionButtonSize::Compact, 12.0f
+        });
+        buttons.insert(buttons.end() - 1, {
+            { CaptionButtonRole::Custom, true, glyph::kPin, [this] { ToggleChecked(3); }, true },
+            { CaptionButtonRole::Custom, true, glyph::kVolume, [this] { ToggleChecked(4); } },
+        });
+        SetCaptionButtons(std::move(buttons));
+    }
+
+    void ToggleChecked(size_t index) {
+        auto buttons = CaptionButtons();
+        buttons[index].checked = !buttons[index].checked;
+        SetCaptionButtons(std::move(buttons));
+    }
+
     void Build() {
+        ConfigureCaption();
         set_main_window(false);
         tabs = new TabStrip;
         SetCaptionContent(tabs);
@@ -280,14 +306,35 @@ struct TabsDemo : Window {
                 if (allow) tabs->onDetachRequested = [this](int i, POINT pt) { Detach(i,pt); };
                 else tabs->onDetachRequested = {};
             }));
+        settings->Add(new Heading(L"标题栏"));
+        settings->Add(new Card(L"紧凑标题栏", L"问号按钮始终保持方形。"))
+            ->Set(new ToggleSwitch(L"", CompactCaptionButtons(),
+                [this](bool compact) { SetCompactCaptionButtons(compact); }));
         settings->Add(new Card(L"保留窗口标题",L"标题栏内的标签为窗口图标和标题留出空间。"))
             ->Set(new ToggleSwitch(L"",true,[this](bool show) { SetCaptionTitleVisible(show); }));
-        settings->Add(new Card(L"侧栏模式",L"悬停展开时覆盖页面，点击展开时推开页面。"))
-            ->Set(new Segmented({L"推开",L"悬停展开"},1,[this](int mode) {
-                nav->pane->style = mode ? PaneStyle::Peek : PaneStyle::Toggle;
+        settings->Add(new Heading(L"导航"));
+        auto *pane = nav->pane;
+        settings->Add(new Card(L"侧栏模式"))
+            ->Set(new Segmented({L"固定", L"推开", L"悬停", L"最小"}, 2, [this, pane](int mode) {
+                pane->style = static_cast<PaneStyle>(mode);
+                pane->ownToggle = pane->style != PaneStyle::Fixed;
+                pane->SetOpen(pane->style == PaneStyle::Fixed);
                 nav->InvalidateLayout();
                 Invalidate();
             }));
+        settings->Add(new Card(L"展开宽度"))
+            ->Set(new Slider(pane->openW, 160, 300, 4, [this, pane](float width) {
+                pane->openW = width;
+                nav->InvalidateLayout();
+            }));
+        settings->Add(new Card(L"页面切换"))
+            ->Set(new Segmented({L"无", L"淡入", L"进入", L"滑动"}, 2, [this](int index) {
+                nav->transition = static_cast<PageTransition>(index);
+            }));
+        settings->Add(new Card(L"侧栏动画"))
+            ->Set(new ToggleSwitch(L"",pane->animate,[pane](bool on) { pane->animate = on; }));
+        settings->Add(new Card(L"选择跟随键盘焦点"))
+            ->Set(new ToggleSwitch(L"",pane->followsFocus,[pane](bool on) { pane->followsFocus = on; }));
         settings->Add(new Card(L"侧栏沿用窗口背景",L"收起侧栏后悬停展开，比较窗口材质和纯色背景。"))
             ->Set(new ToggleSwitch(L"",true,[this](bool enabled) {
                 nav->pane->useWindowBackdrop = enabled;
@@ -303,8 +350,12 @@ struct TabsDemo : Window {
 };
 }
 
-int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t *,int) {
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    micula::App app;
     TabsDemo window;
+    app.Add(window);
     window.Build();
-    return window.Create(940,704,true,nullptr) ? window.Run() : 1;
+    if (!window.Create(1040, 720, true, nullptr)) return 1;
+    return app.Run();
 }

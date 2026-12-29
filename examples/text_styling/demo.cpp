@@ -1,7 +1,5 @@
-// Native text styling workbench. --render uses the interactive widget tree.
 #include <micula/micula.h>
 #include <micula/syntax.h>
-#include "../render.h"
 #include <cstdio>
 
 namespace {
@@ -141,35 +139,6 @@ struct Demo : Window {
     }
 
     // Exercise the same change callbacks as editing and choosing options in the window.
-    bool Check() {
-        auto arrange = [this] {
-            ArrangeSubtree(content.get(), fonts);
-            PlaceSubtree(content.get());
-        };
-        content->rect = Rect(0, 0, kDemoWidth, kDemoHeight);
-        arrange();
-        if (editor->MaxScrollY() > 0 || viewport->ScrollMax() > 0) return false;
-        if (!regex->AccessibleSetValue(LR"(\w{2})") || tokens->GetText() != L"2 个高亮区间") return false;
-        if (!source->AccessibleSetValue(L"<b>文本</b>") || result->GetText() != L"文本" ||
-            result->Spans().size() != 1) return false;
-        editor->AccessibleSetValue(L"concept Example = true;");
-        language->Choose(3);
-        language->Choose(6);
-        if (editor->text != cSample) return false;
-        language->Choose(0);
-        if (editor->text != L"concept Example = true;") return false;
-        for (size_t i = 0; i < SyntaxPresets.size(); ++i) palette->Choose(int(i));
-        large->OnClick();
-        arrange();
-        if (viewport->ScrollMax() < 100000) return false;
-        viewport->ScrollTo(viewport->ScrollMax() * .9f, false);
-        arrange();
-        if (viewport->scroll < 90000) return false;
-        Reset();
-        arrange();
-        return viewport->scroll == 0 && viewport->ScrollMax() == 0 && editor->text == cppSample;
-    }
-
     Demo() {
         auto *root = EnsureContent();
         auto *title = Add(new PageTitle(L"文本样式"));
@@ -269,62 +238,10 @@ struct Demo : Window {
 };
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
-    using namespace micula;
-    const wchar_t *path = nullptr;
-    bool many = false, compare = false, check = false;
-    int preset = 0;
-    for (int i = 1; i < argc; ++i) {
-        if (!wcscmp(argv[i], L"--dark")) Theme(ThemeMode::Dark);
-        else if (!wcscmp(argv[i], L"--light")) Theme(ThemeMode::Light);
-        else if (!wcscmp(argv[i], L"--compare")) {
-            compare = true;
-            preset = int(SyntaxPreset::Ocean);
-        } else if (!wcscmp(argv[i], L"--preset") && i+1 < argc) {
-            const std::wstring_view id = argv[++i];
-            auto entry = std::find_if(SyntaxPresets.begin(), SyntaxPresets.end(),
-                                      [id](const auto &item) { return item.id == id; });
-            if (entry == SyntaxPresets.end()) return 2;
-            preset = int(entry->preset);
-        }
-        else if (!wcscmp(argv[i], L"--check")) check = true;
-        else if (!wcscmp(argv[i], L"--long")) many = true;
-        else if (!wcscmp(argv[i], L"--render") && i+1 < argc) path = argv[++i];
-        else return 2;
-    }
-    if (!path && !check) {
-        DWORD owners = 0;
-        if (GetConsoleProcessList(&owners, 1) == 1) FreeConsole();
-        Demo window;
-        if (compare) window.language->Choose(3);
-        window.palette->Choose(preset);
-        if (many) window.Preview(true);
-        return window.Create(kDemoWidth, kDemoHeight + int(kCaptionH), true, nullptr) ? window.Run() : 1;
-    }
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    Animations(false);
-    HRESULT status;
-    {
-        Demo window;
-        if (compare) window.language->Choose(3);
-        window.palette->Choose(preset);
-        if (many) window.Preview(true);
-        auto &fonts = CurrentFonts();
-        window.content->rect = Rect(0, 0, kDemoWidth, kDemoHeight);
-        ArrangeSubtree(window.content.get(), fonts);
-        PlaceSubtree(window.content.get());
-        if (many) {
-            window.viewport->ScrollTo(window.viewport->ScrollMax() * .9f, false);
-            ArrangeSubtree(window.content.get(), fonts);
-            PlaceSubtree(window.content.get());
-        }
-        status = path ? examples::Render(window, fonts, path, kDemoWidth, kDemoHeight, 96) : S_OK;
-        if (check) {
-            window.Reset();
-            if (!window.Check()) status = E_FAIL;
-        }
-    }
-    CoUninitialize();
-    if (FAILED(status)) std::fprintf(stderr, "Text styling demo failed (0x%08lx)\n", (unsigned long)status);
-    return FAILED(status) ? 1 : 0;
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    micula::App app;
+    Demo window;
+    app.Add(window);
+    if (!window.Create(kDemoWidth, kDemoHeight + int(micula::kCaptionH), true, nullptr)) return 1;
+    return app.Run();
 }

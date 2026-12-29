@@ -1,13 +1,11 @@
 #pragma once
-
 #include <micula/micula.h>
 #include <wrl/client.h>
 
-namespace micula::examples {
+namespace micula::testing {
 using Microsoft::WRL::ComPtr;
-
-// A real Direct2D target, not a second implementation of the controls for screenshots.
-inline HRESULT Render(Window &w, Fonts &fonts, const wchar_t *path, float width, float height, float dpi) {
+template<class Test>
+HRESULT DrawOffscreen(Window &w, Fonts &fonts, const wchar_t *path, float width, float height, float dpi, Test bench) {
     const Graphics &g = Device();
     if (!g.d2dDevice) return E_FAIL;
     ComPtr<ID2D1DeviceContext> dc;
@@ -25,6 +23,7 @@ inline HRESULT Render(Window &w, Fonts &fonts, const wchar_t *path, float width,
     Palette palette = MakePalette(DarkTheme());
     Painter painter;
     painter.rt = dc.Get(); painter.br = brush.Get(); painter.font = &fonts; painter.pal = &palette;
+    if (!path) return bench(dc,target,props,painter,palette,pw,ph);
     dc->BeginDraw();
     dc->Clear(palette.windowBg);
     PaintTree(painter, w.content.get(), 0, 0);
@@ -58,4 +57,4 @@ inline HRESULT Render(Window &w, Fonts &fonts, const wchar_t *path, float width,
     return hr;
 }
 
-} // namespace micula::examples
+} // namespace micula::testing

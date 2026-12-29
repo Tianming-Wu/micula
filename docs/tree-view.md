@@ -7,7 +7,7 @@
 
 Include `<micula/tree_view.h>` or `<micula/micula.h>`. The Windows control has its own
 scrolling viewport. Use a layout that gives it a finite height. Build the interactive
-example with `cmake --build build --target micula-tree-demo`.
+[TreeView page](../examples/collections/tree.cpp) with `cmake --build build --target micula-collections`.
 
 ```cpp
 auto *tree = page->Add(new TreeView);
@@ -226,12 +226,11 @@ promoted to mouse messages are filtered when updating the source.
 
 ## Measuring large trees
 
-Configure a Windows Release build with `MICULA_BUILD_TESTS=ON`. The benchmark is
-an explicit target outside the default build and test suite.
+Configure a Windows Release build with `MICULA_BUILD_BENCHMARKS=ON`. Timings run separately from CTest.
 
 ```powershell
 cmake --build build --config Release --target micula-tree-benchmark
-.\build\micula-tree-benchmark.exe 100
+.\build\Release\micula-tree-benchmark.exe 100
 ```
 
 For multi-configuration generators, run the executable in the Release subdirectory.

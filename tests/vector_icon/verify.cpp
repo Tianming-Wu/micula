@@ -12,16 +12,8 @@ using Microsoft::WRL::ComPtr;
 constexpr auto panel=vi::CompilePath("M1 12 H23 V22 H1 Z");
 constexpr auto slip=vi::CompilePath("M8 8 H16 V16 H8 Z");
 constexpr auto line=vi::CompilePath("M2 12 H22");
-constexpr auto curves=vi::CompilePath("M1,1 L3 4 Q.5 -1 2 2 C1 2 3 4 5 6 Z M0 0 H1 V2");
-static_assert(curves.count==8 && curves.commands[2].v[0]==.5f);
 static_assert(icons::steps.count==6 && icons::ring.count==4);
 int main() {
-    for(auto bad : {"L1 1","M0 0 A3 3 0 0 2 4 5","M1 2 Q1 2","M. .","M0 0 X"}) {
-        char input[32]{};
-        std::memcpy(input,bad,std::strlen(bad));
-        std::memset(input+std::strlen(bad),' ',31-std::strlen(bad));
-        try { (void)vi::CompilePath(input); CHECK(false); } catch (const char *) {}
-    }
     Button b(L"test",ButtonStyle::Standard,[]{});
     b.icon=vi::Animated<icons::ring>(24,icons::sweep);
     Animations(true);

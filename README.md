@@ -57,9 +57,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
 }
 ```
 
-`examples/settings` is the window in the screenshot. `examples/gallery` puts every
-control on one scrolling page. `examples/nav` is the navigation pane with the switches
-that shape it on the page beside it, for trying them out.
+The screenshot shows [Settings](examples/settings/settings.cpp). Start with
+[Gallery](examples/gallery/main.cpp) for small examples of [inputs](examples/gallery/inputs.cpp),
+[cards](examples/gallery/cards.cpp), [colors](examples/gallery/colors.cpp) and
+[actions](examples/gallery/actions.cpp). See the [example index](examples/README.md)
+for larger programs and the [testing guide](tests/README.md) for Windows and Linux builds.
 
 `tools/glyphpicker.ps1` is a window for choosing the icons in `glyphs.h`: it draws a
 range of code points in a Segoe font, dims the ones the font does not have, marks the

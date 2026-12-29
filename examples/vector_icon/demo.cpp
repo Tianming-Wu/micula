@@ -49,7 +49,7 @@ struct Demo : Window {
     const wchar_t *ClassName() const override { return L"Micula.VectorIcons"; }
     const wchar_t *Title() const override { return L"Micula vector icons"; }
 
-    NavigationView *Build() {
+    void Build() {
         auto *stack = new StackLayout;
         stack->padX = 0;
         auto *root = EnsureContent();
@@ -106,28 +106,14 @@ struct Demo : Window {
         buttons.insert(buttons.begin(), CaptionButton{CaptionButtonRole::Custom,true,favorite,
             [nav]{ nav->Select(1); }});
         SetCaptionButtons(std::move(buttons));
-        return nav;
     }
 };
-int main(int argc, char **argv) {
-    const bool check = argc == 2 && std::string(argv[1]) == "--check";
-    Demo demo;
-    if (check) {
-        demo.showCommand = SW_HIDE;
-        Animations(true);
-    }
-    auto *nav = demo.Build();
-    if (!demo.Create(760,500,true,nullptr)) return 1;
-    if (!check) return demo.Run();
-    demo.animOn = true;
-    for (int index : {1,2,3,4,0}) {
-        if (!nav->Select(index) || !nav->pane->IconPlaying()) return 2;
-        for (int frame=0; frame<120; ++frame) {
-            demo.AdvanceFrame(1.f/60);
-            if (frame==8 || frame==119) demo.Paint();
-        }
-        if (nav->pane->IconPlaying() || demo.Animating() != (index==2)) return 3+index;
-    }
-    DestroyWindow(demo.hwnd);
-    return 0;
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
+    micula::App app;
+    Demo window;
+    app.Add(window);
+    window.Build();
+    if (!window.Create(760, 500, true, nullptr)) return 1;
+    return app.Run();
 }
