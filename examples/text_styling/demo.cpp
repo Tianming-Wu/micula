@@ -1,6 +1,5 @@
 #include <micula/micula.h>
 #include <micula/syntax.h>
-#include <cstdio>
 
 namespace {
 using namespace micula;
@@ -138,7 +137,6 @@ struct Demo : Window {
         Invalidate();
     }
 
-    // Exercise the same change callbacks as editing and choosing options in the window.
     Demo() {
         auto *root = EnsureContent();
         auto *title = Add(new PageTitle(L"文本样式"));

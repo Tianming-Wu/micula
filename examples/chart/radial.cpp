@@ -9,9 +9,9 @@ struct RadialPage : View {
     bool expanded = false;
 
     RadialPage() {
-        auto *stack = new StackLayout;
-        stack->padX = 0;
-        SetLayout(stack);
+        auto *rootStack = new StackLayout;
+        rootStack->padX = 0;
+        SetLayout(rootStack);
         Add(new Segmented({L"饼图", L"环形图", L"立体投影", L"旭日图", L"玫瑰图", L"多环图"},0,[this](int i) {
             current = i;
             pages->Show(page[i], PageTransition::None);

@@ -319,9 +319,8 @@ public:
     // open is open, not a pane growing out of the rail. Both the width and the mark are *set* rather
     // than moved, which is what this remembers.
     //
-    // It is the placement that runs it and not a tick, because the first thing anything asks of a pane
-    // is where it goes: a window's first arrangement, a `--dump` that has no ticks at all, and a frame
-    // then all see the same pane instead of three widths.
+    // Prime on placement so a window's first arrangement and an offscreen test
+    // both use the requested pane width before the first animation frame.
     void Prime() {
         if (primed) return;
         wide.Set(Expanded() ? 1.0f : 0.0f);

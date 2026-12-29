@@ -16,6 +16,11 @@ library can be: a minor version may break.
 - Windows `Label` now draws spaced middle dots between items as short
   vertical rules. Use `MiddleDotMode::Literal` for exact punctuation.
   Rich labels and Markdown retain literal dots by default.
+- Separated interactive [examples](examples/README.md), [CTest checks](tests/README.md)
+  and optional benchmarks. Gallery includes cards, Tabs includes navigation and caption
+  buttons, Collections combines lists and trees, and Chart includes radial plots.
+- Enabled translation, input and vector path tests on Linux with `MICULA_BUILD_TESTS=ON`.
+  Add `MICULA_BUILD_GLB=ON` to test the CPU-only GLB reader.
 
 ## [0.16.1] - 2026-12-29
 

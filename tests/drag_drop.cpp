@@ -71,6 +71,8 @@ static void CheckLocalTextDrag() {
 }
 
 int main() {
+    // Synthetic presses should be independent of keys held on the desktop.
+    platform::InputScope input({});
     CheckLocalTextDrag();
     const auto actions = DropAction::Copy | DropAction::Move | DropAction::Link;
     DragData payload;

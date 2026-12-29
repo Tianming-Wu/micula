@@ -300,7 +300,7 @@ inline void NavigationView::Place(const RectF &box) {
     //
     // A pane that has not ticked yet has not started moving either: it comes up at the width its state
     // asks for, so that is what the page is laid out around -- and a window's first arrangement runs
-    // before its first tick, and `--dump` has no ticks at all.
+    // before its first tick. Offscreen layout tests may never tick.
     const bool pushes = pane->Pushes();
     const float taken = pushes ? (pane->primed ? pane->Width() : paneW) : paneW;
     auto *tabs = CaptionTabs();

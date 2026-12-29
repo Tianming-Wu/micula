@@ -968,7 +968,7 @@ struct Surface {
     // `UiaElement::OnFrame`, which is what puts a call back where it belongs.
     //
     // **A surface with no window has no other thread either**, and says so: a provider is asked directly
-    // by a check that never made a window (see the examples' `--check`), on the thread that would have
+    // by a test with no native window (see tests/card_group.cpp), on the thread that would have
     // owned it. There is nothing to marshal to there, and answering "not available" to every question
     // would be a lie about the tree rather than a fact about a thread.
     bool OnUiThread() const {

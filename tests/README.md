@@ -9,6 +9,7 @@ ctest --test-dir build/tests -C Release --output-on-failure
 ```
 
 Linux builds the portable C++17 tests for translation, input and path parsing.
+Add `-DMICULA_BUILD_GLB=ON` for the optional [CPU-only GLB reader](../modules/glb/README.md) test.
 The Windows UI backend still requires the Windows SDK or MinGW-w64.
 On Windows use `ctest --test-dir build/tests -C Release -L portable` for the same subset.
 The full Windows suite uses desktop facilities including global hotkeys, fonts and graphics.

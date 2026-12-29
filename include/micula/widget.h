@@ -790,7 +790,7 @@ inline void UnplaceSubtree(Widget *w) {
 // One node and everything under it, placed: a widget's box is what its parent's layout made it, and
 // its own layout then arranges its children inside that box. The window runs exactly this walk,
 // from the root, once per frame if anything asked for it -- and a program that wants the rectangles
-// without a window to draw them in runs it too, which is what a `--dump` mode is.
+// without a window to draw them in runs it too.
 //
 // Nothing here needs a window: a layout's numbers come from the room, and its children answer from
 // their own content.
