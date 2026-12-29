@@ -24,6 +24,14 @@ static void CheckControlBorders(Painter p, ID2D1Bitmap1 *target) {
     p.rt->Clear(Rgb(0xffffff));
     button.Paint(p);
     field.Paint(p);
+    // Reference straight sections from 0.16.0, before rounding the ends.
+    auto reference = [&](float x, float y, float inset) {
+        p.FillRound(Rect(x, y, 80, 32), 4, p.pal->controlBg);
+        p.StrokeRound(Rect(x, y, 80, 32), 4, p.pal->controlStroke);
+        p.Line(x + 4, y + 32 - inset, x + 76, y + 32 - inset, p.pal->controlStrokeBottom);
+    };
+    reference(96, 0, .5f);
+    reference(96, 32, 1.f);
     field.focus = true;
     field.Tick(motion::kFaster / 2);
     field.rect = Rect(96, 64, 80, 32);
@@ -64,6 +72,7 @@ static void CheckControlBorders(Painter p, ID2D1Bitmap1 *target) {
         auto *b = page.content->Add(new Button(L"", ButtonStyle::Standard, [] {}));
         b->rect = Rect(0, y, 80, 32);
         b->Paint(p);
+        reference(240, y, .5f);
         page.HoverTo(b);
         page.Tick(.1f);
         CHECK(b->hoverT == 1 && b->pressT == 0);
@@ -91,12 +100,14 @@ static void CheckControlBorders(Painter p, ID2D1Bitmap1 *target) {
     CHECK(SUCCEEDED(read->Map(D2D1_MAP_OPTIONS_READ, &map)));
     auto blue = [&](int x, int y) { return map.bits[y * map.pitch + 4 * x]; };
     for (int y : {192, 240}) {
+        CHECK(blue(40, y + 15) == blue(280, y + 15));
         CHECK(blue(40, y) != blue(120, y));
         CHECK(blue(120, y) - blue(200, y) >= 8);
     }
     for (int y : {31, 63, 127}) {
-        CHECK(blue(40, y - 1) == 255);
-        CHECK(blue(40, y) >= 126 && blue(40, y) <= 129);
+        const int ref = y == 31 ? 31 : 63;
+        for (int row : {0, 1})
+            CHECK(blue(40, y - row) == blue(136, ref - row));
         CHECK(blue(3, y) < 190 && blue(76, y) < 190);
         CHECK(blue(0, y) == 255);
     }

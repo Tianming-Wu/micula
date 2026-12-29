@@ -120,7 +120,7 @@ public:
             p.FillRound(box, metric::kRadiusControl, bg);
             // The raised edge fades into the ordinary stroke as the button goes down.
             if (enabled && pressT < 1.0f)
-                p.ControlBorder(box, c.controlStroke, MixOver(c.controlStrokeBottom, c.controlStroke, pressT));
+                p.ControlBorder(box, c.controlStroke, Fade(c.controlStrokeBottom, 1.f - pressT));
             else
                 p.StrokeRound(box, metric::kRadiusControl, c.controlStroke);
         } else if (style == ButtonStyle::Subtle) {

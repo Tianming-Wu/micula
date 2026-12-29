@@ -510,50 +510,34 @@ struct Painter {
             rt->FillRectangle(r, brush.Get());
     }
 
-    // One coat around the entire outline. The colour changes along the lower arcs,
-    // reaching the bottom colour before the straight part of the edge begins.
+    // Keep the original outline underneath the bottom stroke. In dark mode
+    // the translucent white outline lifts the edge above the button fill.
     void ControlBorder(RectF r, ColorF side, ColorF bottom) const {
-        ControlBorder(r, side, bottom, bottom, 0.f);
+        StrokeRound(r, metric::kRadiusControl, side);
+        BottomStroke(r, bottom, bottom, 0.f, .5f);
     }
     void ControlBorder(RectF r, ColorF side, ColorF bottom, ColorF accent, float emphasis) const {
-        constexpr float radius = metric::kRadiusControl;
-        emphasis = (std::clamp)(emphasis, 0.f, 1.f);
-        const float depth = 1.f + emphasis;
-        // Cross-fade two fixed profiles. The resting stroke shades the entire
-        // lower arc. Accent pigment stays in the last two DIPs even mid-fade.
-        const auto stop = [&](float inset, ColorF focused) -> GradientStop {
-            const float t = (radius - inset) / (radius - 1.f);
-            return {t, MixOver(Mix(side, bottom, t), focused, emphasis)};
-        };
-        const GradientStop stops[] = {{0.f, side}, stop(2.f, side), stop(2.f, accent), stop(1.f, accent)};
-        auto brush = LinearBrush(Point(r.left, r.bottom - radius), Point(r.left, r.bottom - 1.f), stops);
-        if (!brush) {
-            StrokeRound(r, radius, side);
-            return;
-        }
-        if (emphasis == 0.f || Width(r) <= 2 || Height(r) <= 3) {
-            const RectF inset = {r.left + .5f, r.top + .5f, r.right - .5f, r.bottom - .5f};
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius - .5f, radius - .5f), brush.Get(), 1.f);
-            return;
-        }
-
-        // Only the inner contour moves up for the 2-DIP underline.
-        using Microsoft::WRL::ComPtr;
-        ComPtr<ID2D1PathGeometry> outer, inner;
-        outer.Attach(PanelPath(r, {radius, radius, radius, radius}));
-        inner.Attach(PanelPath({r.left + 1, r.top + 1, r.right - 1, r.bottom - depth},
-                               {radius - 1, radius - 1, radius - depth, radius - depth}));
-        ComPtr<ID2D1Factory> factory;
-        rt->GetFactory(&factory);
-        ID2D1Geometry *paths[] = {outer.Get(), inner.Get()};
-        ComPtr<ID2D1GeometryGroup> ring;
-        if (outer && inner && SUCCEEDED(factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, paths, 2, &ring)))
-            rt->FillGeometry(ring.Get(), brush.Get());
-        else
-            StrokeRound(r, radius, side);
+        StrokeRound(r, metric::kRadiusControl, side);
+        BottomStroke(r, bottom, accent, (std::clamp)(emphasis, 0.f, 1.f), 1.f);
     }
 
 private:
+    // The button stroke is centred half a DIP above the bottom. A field
+    // keeps its centre one DIP up as the underline grows from 1 to 2 DIPs.
+    void BottomStroke(RectF r, ColorF bottom, ColorF accent, float t, float inset) const {
+        constexpr float radius = metric::kRadiusControl;
+        if (Width(r) <= 2 * inset || Height(r) <= 2 * inset) return;
+        const auto ink = MixOver(bottom, accent, t);
+        // Fade around the lower arcs. Keep accent pigment in the last two DIPs.
+        const GradientStop stops[] = {{0.f, Fade(bottom, 0.f)}, {.5f, Fade(bottom, 1.f - t)},
+                                      {.5f, ink}, {1.f, ink}};
+        auto brush = LinearBrush(Point(r.left, r.bottom - radius), Point(r.left, r.bottom), stops);
+        if (!brush) return;
+        const RectF box = {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset};
+        const float rad = radius - inset;
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(box, rad, rad), brush.Get(), 1.f + t);
+    }
+
     template<size_t N>
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> LinearBrush(
             PointF start, PointF end, const GradientStop (&stops)[N]) const {
