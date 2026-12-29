@@ -269,6 +269,11 @@ void Check(Fonts &fonts) {
         auto *b = w.expander->items->Slot(batch[1]);
         Require(a && b && Near(b->drawn.top - a->drawn.top, a->height + 1),
                 "batch destruction uses one block rather than the last removal's animation");
+        auto *tail = w.expander->items->Slot(batch.back());
+        const float body = w.expander->Reveal() - w.expander->BodyGap();
+        Require(tail && tail->visible && tail->drawn.bottom >= body - 0.02f &&
+                Height(w.expander->items->ClipBox()) >= body - 0.02f,
+                "the body clip must keep the sliding tail visible during batch removal");
     }
     Settle(w);
     Require(w.expander->items->children.size() == oldCount - 3, "batch is destroyed only after its exit");

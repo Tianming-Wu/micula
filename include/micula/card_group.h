@@ -91,7 +91,10 @@ struct CardGroup : View {
     bool Clips() const override { return true; }
     RectF ClipBox() const override {
         const auto &at = placed ? drawn : rect;
-        return { rect.left, rect.top, rect.left + Width(at), rect.top + Height(at) };
+        // An expander arranges its body at the target height immediately. Keep the
+        // outgoing rows inside the clip until the outer reveal catches up.
+        const float height = (std::max)(Height(at), CurrentHeight());
+        return { rect.left, rect.top, rect.left + Width(at), rect.top + height };
     }
     Corners ClipCorners() const override {
         const float r = GroupLayout().radius;
