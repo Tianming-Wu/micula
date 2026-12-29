@@ -1,5 +1,10 @@
 # Grouped and expandable cards
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/cards-dark.png">
+  <img src="img/cards-light.png" width="540" alt="Grouped notification settings with switches and a delivery selector">
+</picture>
+
 `CardGroup` arranges existing `Card` widgets as one bounded group. `CardExpander` adds a card header
 and reveals another group below it. Both are included by `<micula/micula.h>`.
 

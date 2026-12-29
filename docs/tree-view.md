@@ -1,5 +1,10 @@
 # TreeView
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/tree-view-dark.png">
+  <img src="img/tree-view-light.png" width="320" alt="Expanded project folders with examples selected">
+</picture>
+
 Include `<micula/tree_view.h>` or `<micula/micula.h>`. The Windows control has its own
 scrolling viewport. Use a layout that gives it a finite height. Build the interactive
 example with `cmake --build build --target micula-tree-demo`.

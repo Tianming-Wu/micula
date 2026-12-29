@@ -3,10 +3,11 @@
 | Page | Contents |
 |---|---|
 | [Window](window.md) | `Window`: creating a window, page callbacks, input, scrolling |
+| [Title bar](window.md#title-bar-layout) | Back button, title alignment, caption widgets, icons and window buttons |
 | [Layout](layout.md) | `Widget`, the tree, layouts, scrolling, motion |
-| [Controls](controls.md) | The controls |
+| [Controls](controls.md) | Index of controls by category, with sizes, values and callbacks |
 | [Text styling](text-styling.md) | Rich text, markup, syntax rules, palettes and 0.16 migration |
-| [Chart](chart.md) | Line and area series, rolling windows and optional animation |
+| [Chart](chart.md) | Lines, areas, bars, scatter plots, stacks and rolling windows |
 | [Radial charts](radial-charts.md) | Pies, donuts, projected walls, sunbursts, roses and independent rings |
 | [ImageView](image-view.md) | File images, embedded resources, decoding, and caching |
 | [Custom controls](widget.md) | `Widget`, the base class of every control |
@@ -28,11 +29,9 @@
 | `micula/window.h` | `Window`, `Surface`, `Popup`, `Layer`, `App`, `Painter`, `Timer`, clipboard, DPI helpers and `Post` |
 | `micula/widgets.h` | The controls and the things a page is built out of: it includes the per-control headers below |
 
-Every control has a header of its own, so a page can include the one it draws and parse nothing
-else: `button.h`, `check_box.h`, `toggle_switch.h`, `segmented.h`, `slider.h`, `text_box.h`,
-`progress_bar.h`, `progress_ring.h`, `chart.h`, `radial_chart.h`, `card.h`, `text.h`, `scroll_bar.h`, `scroll_view.h`,
-`drop_down.h`, `flyout.h`, `side_nav.h`, `navigation_view.h`, `dialog.h`, `popup.h`, `tip.h`,
-`menu.h`, `stack_layout.h`, `row_layout.h` and `custom_layout.h`.
+For individual headers, see [widgets.h](../include/micula/widgets.h).
+For example, include `micula/button.h` for `Button` or `micula/color_picker.h`
+for the color picker controls.
 
 Everything is in namespace `micula`.
 
@@ -68,8 +67,8 @@ All positions and sizes are DIPs (1/96 inch). The render target carries the DPI,
 nothing is scaled by hand. `Window::scale()` converts DIPs to pixels for Win32 calls
 that need pixels.
 
-The title bar is the top `kCaptionH` (32) DIPs of the client area. It is painted after
-the page, over anything drawn there.
+The [title bar](window.md#title-bar-layout) starts at 32 DIPs. Use
+`CaptionHeight()` for the current height when customizing it.
 
 ### Painting order
 

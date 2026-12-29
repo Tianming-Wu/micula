@@ -40,7 +40,7 @@ p.StrokeRound(bounds, 8.0f, p.pal->accent, 1.0f, micula::StrokePattern::Dash);
 p.Line(0, 24, 100, 24, p.pal->controlStroke, 1.0f, micula::StrokePattern::Dot);
 ```
 
-To measure outside of painting, in `Layout()`:
+To measure text outside a paint callback, use the window’s fonts.
 
 ```cpp
 micula::Painter measure;
@@ -369,7 +369,7 @@ void SetIcons(micula::Button &button, micula::Card &card) {
 ```
 
 The sampler may capture state. Keep its captures valid for the lifetime of every icon copy.
-Use [selection motion](controls.md#play-an-icon-once-when-a-page-is-selected) for finite
+Use [selection motion](side-nav.md#play-an-icon-once-when-a-page-is-selected) for finite
 navigation effects. A continuous sampler requests frames as long as the icon remains visible
 and animations are enabled. See [path syntax and limits](../examples/vector_icon/README.md).
 

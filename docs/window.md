@@ -2,7 +2,7 @@
 
 `struct micula::Window`, in `micula/window.h`.
 
-Subclass Window, override `ClassName()`, build the controls and call `Create()` and `Run()`.
+Subclass Window, override `ClassName()`, build the controls and register the window with `App`.
 Use `SetTitle(Text)` for a [localized caption](localization.md) or override `Title()` for a fixed one.
 
 ```cpp
@@ -20,10 +20,11 @@ struct Page : micula::Window {
 };
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
-    // No EnablePerMonitorDpi and no CoInitializeEx: Create does both, and only when nobody else
-    // has said anything. See Requirements in the README.
+    micula::App app;
     Page page;
-    return page.Create(360, 120, false, nullptr) ? page.Run() : 1;
+    app.Add(page);
+    if (!page.Create(360, 120, false, nullptr)) return 1;
+    return app.Run();
 }
 ```
 
@@ -32,7 +33,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, wchar_t *, int) {
 | Member | Description |
 |---|---|
 | `bool Create(int dipW, int dipH, bool canResize, HICON icon)` | Registers the window class, creates the window centered on its monitor with a client area of `dipW` x `dipH` DIPs, applies the theme, and shows it with `showCommand`. `canResize` enables the resize border and the Win32 maximize style. `icon` may be null. Returns false if the window could not be created. |
-| `int Run()` | Runs the message loop until the window is destroyed. Returns the `WM_QUIT` exit code: 0, or the value passed to `PostQuitMessage`. Releases the window's Direct2D resources before returning. |
+| `int Run()` | Single-window shorthand for registering this window with a local `App` and calling `App::Run()`. Runs until the window is destroyed. Returns the `WM_QUIT` exit code: 0, or the value passed to `PostQuitMessage`. Releases the window's Direct2D resources before returning. |
 | `void Close()` | Asks the window to close, which is what the title bar's close button does -- `WM_CLOSE` is posted, so it runs after the message being handled now. |
 | `int showCommand` | How `Create` shows the window. Default `SW_SHOW`. With `SW_HIDE` the window stays hidden until the program shows it. |
 
@@ -58,6 +59,104 @@ Occlusion is not part of that. Windows has no query for "another window is over 
 and the approximations of one are wrong for a partly covered window and for a layered one,
 so a window that is merely covered still paints. `Visible()` is the same test the frame loop
 uses, for a page that wants to ask it of itself.
+
+## Title bar layout
+
+The title bar has three independent slots. Put a back button or another control
+on the left, a widget such as a [TabStrip](tab-strip.md) beside the title, and
+window actions in the [button list](#title-bar-buttons) on the right.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/caption-custom-dark.png">
+  <img src="img/caption-custom-light.png" width="780" alt="History button, centered title, checked pin and compact window buttons">
+</picture>
+
+`SetCaptionHeight(40)` sets the height in DIPs. The minimum and default are 32.
+`CaptionHeight()` follows the transition when animations are enabled on a visible
+window. The window buttons stay 32 DIPs high. By default `CaptionPadding()`
+returns half the difference between the caption height and the 16 DIP icon size.
+Use `SetCaptionPadding(12)` for a fixed left inset and `SetCaptionPadding()`
+to restore automatic spacing. The same inset applies to a text-only title.
+
+`SetCaptionTitleAlign(TextAlign::Center)` centers the title in the space left
+between the leading controls or icon and the controls on the right.
+`Left` is the default. `Right` aligns to the other edge of that space.
+Read the current setting with `CaptionTitleAlign()`.
+
+### Back button and leading widget
+
+```cpp
+auto *back = window.SetBackButton([pages, settings, &window] {
+    pages->Show(settings, micula::PageTransition::Slide, micula::PageHost::FromLeft);
+    window.SetBackButtonEnabled(false);
+});
+back->SetTips(L"Previous page");
+back->SetAccessibleName(L"Previous page");
+window.SetBackButtonEnabled(pages->Current() != settings);
+```
+
+Here `pages` and `settings` come from the [PageHost example](page-host.md).
+The application tracks navigation history. Update the
+enabled state whenever the history changes. Disabling keeps the slot occupied.
+`SetBackButtonVisible(false)` releases its space. The window owns the returned
+button. Include `micula/button.h` or `micula/micula.h`.
+
+To replace the arrow, pass an unattached widget to `SetCaptionLeading`.
+The default 36 × 28 DIP widget has 6 DIPs on each side, matching a 48 DIP
+navigation rail. The visibility and enabled setters also work on a custom
+leading widget. `CaptionLeading()` returns the current widget.
+`SetCaptionLeading(nullptr)` clears the slot.
+
+```cpp
+auto *history = new micula::Button(L"History", micula::ButtonStyle::Subtle,
+                                  [this] { OpenHistory(); });
+history->icon = micula::glyph::kRecent;
+SetCaptionLeading(history, 100, 32);
+SetCaptionTitleAlign(micula::TextAlign::Center);
+```
+
+### Caption content and a second row
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/caption-tabs-dark.png">
+  <img src="img/caption-tabs-light.png" width="296" alt="Back button, title and General tab on one row">
+</picture>
+
+```cpp
+auto *tabs = new micula::TabStrip;
+tabs->tabWidth = 142;
+tabs->AddTab(L"General", micula::glyph::kSettings);
+tabs->AddTab(L"Schedule", micula::glyph::kCalendar);
+window.SetCaptionHeight(40);
+window.SetCaptionContent(tabs);
+window.SetCaptionTitleVisible(true);
+```
+
+`SetCaptionContent(widget, left, dragSpace)` takes ownership of the widget.
+The default left offset is 0. The default drag space is 32 DIPs before the
+right-hand buttons. The widget aligns to the bottom of the title bar.
+It normally takes the place of the title and icon. Use
+`SetCaptionTitleVisible(true)` to keep them alongside it. The title yields
+space as the window narrows. `CaptionContentLeft()` gives the computed start
+of the widget. Pass `nullptr` to remove it without changing the leading slot.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/caption-below-dark.png">
+  <img src="img/caption-below-light.png" width="160" alt="General tab in a separate row below the back button and title">
+</picture>
+
+Call `SetCaptionContentBelow(true)` **after** installing the widget to move
+it to a separate row. Replacing the widget resets this setting. The row
+starts at the supplied left offset and can extend to the right edge.
+The ordinary title stays visible. Check placement with `CaptionContentBelow()`
+and retrieve the widget with `CaptionContent()`.
+
+The window body still starts at `CaptionHeight()`. A custom layout must
+reserve the second row's height to avoid covering the page.
+[NavigationView](tab-strip.md#caption-tabs-with-navigationview) handles this
+for bound tabs with `CaptionTabLayout::Page`. See the [tabs demo](../examples/tabs/tabs.cpp)
+for page switching and the [caption demo](../examples/caption/caption.cpp)
+for custom right-hand buttons.
 
 ## Title bar icon
 
@@ -563,15 +662,11 @@ Override `ClassName()`. A bound title takes precedence over the optional `Title(
 |---|---|---|
 | `const wchar_t *ClassName() const` | | Once, in `Create`. The window class name; unique per window type. |
 | `const wchar_t *Title() const` | | Window title, also drawn in the title bar. |
-| `void Layout()` | nothing | In `Create`, on resize and on DPI change. Call it yourself when the page changes shape -- and not when it scrolls: that is `ContentTransform()`. Start with `ClearWidgets()`. |
-| `void PaintPage(const Painter &p)` | nothing | Every paint, before the controls. Draws what is not a control: headings, card backgrounds, labels. |
 | `void OnDefaultAction()` | nothing | Enter, when no control has focus. |
 | `void OnCancel()` | nothing | Esc, after the top layer has declined it. A page that wants Esc to close the window overrides it as `{ Close(); }`. |
 | `void OnTick(float dt)` | nothing | Every animation frame. `dt` is seconds since the last frame, at most 0.1. |
 | `bool AnimationWanted() const` | `false` | Before every frame. Return true to keep frames coming for an animation of the page's own. |
 | `bool OnAppMessage(UINT m, WPARAM wp, LPARAM lp)` | `false` | Messages the window does not consume. Return true if handled. See [Messages](#messages). |
-| `D2D1_RECT_F ClipRect() const` | empty | The scrolling part of the page. Controls with `scrolls` set are clipped to it and take input only inside it. A control that floats over the page -- one with a `z` -- is not: it is drawn whole, because its shadow is meant to reach outside its own rectangle, and it keeps itself inside whatever room it has. Empty means the page does not scroll. |
-| `void ContentTransform(float *dy, float *opacity) const` | `0`, `1` | Vertical offset and opacity for the scrolling controls while painting. **A page's scroll lives here** (`dy = -drawn`); hit testing subtracts the same offset, and the points a control is given in its callbacks have had it taken off already. The opacity is for a page arriving or fading in. `PaintPage` is not transformed. |
 | `void MinSize(int *w, int *h) const` | `0`, `0` | Smallest client size in DIPs the window can be resized to. 0 means no limit. |
 
 ## Controls
@@ -579,8 +674,8 @@ Override `ClassName()`. A bound title takes precedence over the optional `Title(
 | Member | Description |
 |---|---|
 | `T *Add(T *widget)` | Takes ownership of `widget`, sets its `owner`, appends it and returns it. The order is paint order and Tab order. |
-| `void ClearWidgets()` | Removes every control that is not `persistent`. |
-| `std::vector<std::unique_ptr<Widget>> widgets` | The controls. |
+| `void SetLayout(Layout *layout)` | Sets the layout of the content root. |
+| `View *EnsureContent()` | Returns the content root, creating it if needed. |
 | `Widget *focused` | The control with keyboard focus, or null. |
 | `void SetFocusTo(Widget *w)` | Moves focus to `w` (or clears it with null). The previous control gets `OnBlur()` and the new one `OnFocus()`. |
 | `void MoveFocus(int delta)` | Moves focus forward (1) or back (-1) through the focusable controls, as Tab does. |
@@ -589,23 +684,20 @@ Override `ClassName()`. A bound title takes precedence over the optional `Title(
 
 ## Layers
 
-A `Layer` is a control that floats over the page: a dialog, a flyout, a menu, a tip. A widget with
-a `z` already paints over the page and is reached by the pointer before it; a layer adds the things
-that make it a layer rather than a control that happens to be raised.
+A `Layer` is a control that floats over the page: a dialog, a flyout, a menu, a tip. Add the layer to the window root so it stays in place when the page scrolls.
 
 | Member | Description |
 |---|---|
-| `bool modal` | Default true. The layer takes the input *under* it: its rectangle is the page (see `CoverPage()`), so a click that is not on something the layer itself put there lands on the layer and stops there. |
+| `bool modal` | Default true. The layer takes the input *under* it: its rectangle is the page, so a click that is not on something the layer itself put there lands on the layer and stops there. |
 | `bool lightDismiss` | Default **false**, enabled by flyouts. Once the entrance transition finishes, pressing outside `Body()` dismisses the layer. Changes take effect on the next press. |
 | `std::optional<bool> dismissOnDeactivate` | Set to **false** to keep the layer open when the window loses activation, or **true** to dismiss it even during the entrance transition. The default, `std::nullopt`, uses the existing `Dismiss()` behavior, which follows `lightDismiss` for a standard layer. Controls inside the layer apply their own deactivation policies. |
 | `bool smoke` | Default false. Dims what is behind it, over black, by `smokeAlpha`. The same black the pane puts on a page it floats over. |
 | `float smokeAlpha` | Default 0.14. The dim's own alpha: a dialog that wants to be the only thing on screen turns it up, a suggestion turns it down. |
 | `bool escape` | Default true. Esc closes it -- the window offers Esc to the layer before the page's `OnCancel()`. A dialog with a job still running says false. |
-| `std::function<void()> onDismiss` | What "closed" *means*, which is the page's: it clears its flag and lays out again. |
+| `std::function<void()> onDismiss` | Called when the layer closes. |
 | `virtual D2D1_RECT_F Body() const` | The part of the layer that is the layer's own content. A click in `rect` outside it is a click on the dim. The default is the whole rectangle -- a layer with no dim, and so nothing to miss. |
 | `virtual std::vector<Widget *> FocusRing()` | What Tab walks while the layer is open, in order. Empty leaves the page's own order alone, which is right for a layer that is only a picture. |
 | `virtual Widget *DefaultButton()` | Enter, when nothing in the layer holds the focus. |
-| `D2D1_RECT_F CoverPage() const` | What a layer covers: the page, and not the title bar above it. A page sets its layer's `rect` to this in `Layout()`. |
 | `void Close()` | Calls `onDismiss` immediately and schedules the layer for removal after its exit animation. With animations disabled, the layer becomes invisible immediately and is removed on the next frame. Repeated calls have no effect. |
 | `bool Leaving() const` | On its way out. The window takes no clicks while a layer is: what is being dismissed is not a place to be pressed again. |
 | `bool HasLeft() const` | Leaving, and the fade has finished. The window sweeps these away after the frame's tick. |
@@ -615,28 +707,8 @@ For an editor flyout, set `dismissOnDeactivate = false` when creating it. In the
 change handler, assign `flyout->lightDismiss = (text == initialText)` so background presses close
 it when the draft matches the original. Escape follows the layer's `escape` setting.
 
-**Add the layer first and what sits on it after it**, with a higher `z`: the hit test reaches the
-last added of the raised controls while the painter orders by `z`, and this is the order that makes
-the two agree.
-
-```cpp
-if (asking) {
-    auto *box = new ConfirmLayer();              // your Layer subclass
-    box->smoke = true;
-    box->z = 1;
-    box->onDismiss = [this] { asking = false; Layout(); };
-    Layer *layer = Add(box);
-    layer->rect = layer->CoverPage();
-
-    // Close() first, then whatever the button is for: a page that lays itself out while the layer
-    // is not yet leaving pulls the layer out before it can be seen to go.
-    Button *ok = Add(new Button(L"OK", ButtonStyle::Accent, [this, box] { box->Close(); Apply(); }));
-    ok->z = 2;                                   // over the layer, and after it in the list
-    ok->rect = { ... };
-    box->ring = { ok };                          // what its FocusRing() returns
-    box->def  = ok;
-}
-```
+Add controls to the layer as children. They share its lifetime and fade with it.
+For a confirmation prompt, [Dialog](dialog.md) manages the buttons and focus order.
 
 Three things worth knowing before writing one:
 
@@ -668,7 +740,7 @@ softer than a flyout's, `p.Shadow(panel, radius, 1.0f, 26.0f, 8.0f, 16, 0.011f)`
 A drop-down's flyout is a raised control rather than a layer: it light-dismisses, but the page under
 it is still the page. A layer is what a page reaches for when the *page* should not be reachable.
 `Dialog` is this, ready made -- a title, a body, a footer of buttons, and an answer -- with the
-buttons it adds itself: see [Controls](controls.md).
+buttons it adds itself: see [Dialog](dialog.md).
 
 ## Window state
 
@@ -724,14 +796,14 @@ for it to know that this program had an opinion.
 | Left button down | Every other control gets `Dismiss()`. The control under the pointer takes capture, `pressed`, focus if it is focusable, and `OnPress`. A click on nothing clears focus. |
 | Left button up | The captured control gets `OnRelease`, then `OnClick` if the pointer is still over it. |
 | Capture lost | `WM_CAPTURECHANGED` or `WM_CANCELMODE` -- alt-tab, a system modal, another application taking the mouse: the drag in progress gets `OnRelease` and no `OnClick`, and the capture is cleared. A button's release goes to whoever holds the capture, so a drag that loses it is ended here rather than never ending. |
-| Wheel | The control under the pointer gets `OnWheel`. If it returns false, a control floating over the page -- one with a `z` -- is offered it. If none takes it, the page gets `OnAppMessage(WM_MOUSEWHEEL, wp, lp)` with `lp` holding the pointer in client pixels, and only when the pointer is over the page: the clip's width, from the caption bar down. A wheel over the pane's rail or the caption bar is taken and scrolls nothing. |
+| Wheel | The widget under the pointer gets `OnWheel`. If it declines, the event travels up the tree so a scrolling ancestor can handle it. |
 | Key down | The focused control's `OnKey` first. If it returns false: Tab and Shift+Tab move focus, Space activates the focused control (`OnActivate()`), Enter activates it or calls `OnDefaultAction()`, Esc offers the top layer its `escape` and otherwise calls `OnCancel()`, which does nothing unless the page has overridden it. |
 | Characters | `WM_CHAR` and `WM_IME_CHAR` go to the focused control's `OnChar`. Control characters are dropped. |
 | `WM_TIMER` | Offered to the timers this window is running, by id -- see `Timer` in [Widgets](widget.md#timers). An id none of them took is a page's own, and reaches `OnAppMessage`. |
 | Deactivation | Every control gets `Dismiss()`, `hover` is cleared, and a drag in progress gets its `OnRelease`. |
-| Resize, DPI change | `Layout()`. |
+| Resize, DPI change | The window arranges the widget tree for the new client area. |
 | Drag of the border or the caption | `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`. Windows runs a modal loop of its own, in which the frame loop cannot run, so the window paints from a 16 ms timer for the duration: the resize is live and animations keep running. |
-| Scroll | Nothing is laid out: the controls move through `ContentTransform()` and the frame loop repaints them. |
+| Scroll | The scroll container moves its content and clips it to the viewport. |
 | Settings change | `ReloadTheme()` when the machine switched between light and dark, and the animation switch is re-read -- see [Animations](drawing.md#animations). |
 | Touch, pen | `WM_POINTERDOWN`, `WM_POINTERUPDATE` and `WM_POINTERUP` -- handled rather than passed to `DefWindowProc`, which is what keeps Windows from also promoting each touch to a mouse button. What arrives is the same press, move and release a mouse gets, with the three differences a hand really has: a finger has no hover and no cursor, a second finger takes the first one's click away, and a pen hovers while it is in the air and presses when it is not. **Which of the movements was a tap and which was a drag is not judged here**: the window feeds the frames to `InteractionContext` -- the recognizer under the shell and under WinUI, reached through `NInput.dll` for the same reason UIAutomationCore is -- and takes its answer, so the slop is the system's and not a constant of ours. A machine with no recognizer falls back to eight DIPs of travel (`kTouchSlop`). |
 
@@ -769,89 +841,19 @@ machines that do not produce one there would be nothing there to fall back to.
 
 ## Scrolling
 
-Scrolling is a transform, not a layout. Return the scrolling area from `ClipRect()`, set
-`scrolls` on the controls inside it, lay them out in the **page's** coordinates -- as though
-the page had never been scrolled -- and move them by returning an offset from
-`ContentTransform()`, glided on the frame loop:
+Add a `ScrollView` to the window and put the scrolling controls inside it.
+Its content uses a `StackLayout` by default. The view clips the column, handles
+wheel and touch input, and manages its own [ScrollBar](scroll-bar.md).
 
 ```cpp
-struct List : micula::Window {
-    static constexpr float kTop = 80, kRow = 44;
-    bool checked[30] = {};
-    float scroll = 0, drawn = 0, maxScroll = 0;   // where it is, where it is drawn, its end
-    micula::ScrollBar *bar = nullptr;
-
-    const wchar_t *ClassName() const override { return L"MyApp.List"; }
-    const wchar_t *Title() const override { return L"List"; }
-    D2D1_RECT_F ClipRect() const override { return { 0, kTop, ClientW(), ClientH() }; }
-    void ContentTransform(float *dy, float *opacity) const override {
-        *dy = -drawn;                            // scrolled down: drawn higher up
-        *opacity = 1.0f;
-    }
-    // The glide is the page's own animation; this is how the loop knows to run frames.
-    bool AnimationWanted() const override { return drawn != scroll; }
-    void OnTick(float dt) override {
-        if (drawn == scroll) return;
-        drawn += (scroll - drawn) * (1.0f - std::exp(-dt / 0.07f));
-        if (std::fabs(scroll - drawn) < 0.5f) drawn = scroll;
-        if (bar) { bar->value = scroll; bar->drawn = drawn; }
-    }
-    // What the wheel, the bar and its arrows call: a target, not a rebuild.
-    void ScrollTo(float to, bool glide = true) {
-        scroll = std::clamp(to, 0.0f, maxScroll);
-        if (!glide) drawn = scroll;               // the thumb has to stay under the pointer
-        if (bar) { bar->value = scroll; bar->drawn = drawn; bar->Wake(); bar->Poll(); }
-        if (drawn != scroll) micula::StartAnimation(this);
-        Invalidate();
-    }
-
-    void Layout() override {
-        ClearWidgets();                              // keeps `bar`: it is persistent
-        for (int i = 0; i < 30; i++) {
-            auto *cb = Add(new micula::CheckBox(L"Item", checked[i],
-                                                [this, i](bool v) { checked[i] = v; }));
-            cb->rect = micula::Rect(24, kTop + i * kRow, 300, 32);   // page coordinates
-            cb->scrolls = true;
-        }
-        const float viewport = ClientH() - kTop, extent = 30 * kRow;
-        maxScroll = extent > viewport ? extent - viewport : 0;
-        if (!bar) {
-            bar = Add(new micula::ScrollBar([this](float to, bool glide) { ScrollTo(to, glide); }));
-            bar->persistent = true;
-        }
-        bar->rect = { ClientW() - micula::ScrollBar::kSize - 1, kTop, ClientW() - 1, ClientH() };
-        bar->area = ClipRect();
-        bar->viewport = viewport;
-        bar->extent = extent;
-        bar->value = scroll;
-        bar->drawn = drawn;
-        bar->visible = maxScroll > 0;
-    }
-
-    bool OnAppMessage(UINT m, WPARAM wp, LPARAM) override {
-        if (m != WM_MOUSEWHEEL) return false;
-        ScrollTo(scroll - GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA * 66);
-        return true;
-    }
-};
+auto *page = Add(new micula::ScrollView());
+page->Add(new micula::Heading(L"Settings"));
+page->Add(new micula::ToggleSwitch(L"Enabled", enabled,
+                                   [this](bool on) { enabled = on; }));
 ```
 
-Nothing above lays the page out while it is being scrolled. The controls' rectangles are
-worked out when the shape of the page changes, and a wheel notch costs one transform and one
-repaint -- so everything a control is holding survives a scroll, and is lost only to a
-`Layout()`: an open drop-down, a selection mid-drag, an animation that has not finished.
-
-`examples/gallery` is a complete scrolling page. Three things in the sample are on purpose:
-
-- Coordinates. The controls, and whatever `PaintPage()` draws, are in page coordinates.
-  `PaintPage()` is not transformed, so it takes the offset off its own drawing by hand
-  (`y - drawn`).
-- `Widget::VisibleArea()` is `ClipRect()` in that same space, for a control that has to know
-  how much room it really has -- a drop-down deciding whether its list fits below it.
-- The follower in `OnTick`, rather than `motion::Track` or `motion::Ramp`: a `Track` runs for
-  a duration, and a wheel spun through five notches restarts it five times inside one frame;
-  `Ramp` advances by a rate in value units and is for 0..1 fades, so it cannot carry a
-  distance in DIPs.
+See [Scrolling belongs to the container](layout.md#scrolling-belongs-to-the-container)
+and the [gallery](../examples/gallery/gallery.cpp) for a complete page.
 
 ## Free functions and constants
 
@@ -864,7 +866,7 @@ repaint -- so everything a control is holding survives a scroll, and is lost onl
 | `double MonotonicSeconds()` | Seconds since the process started, monotonic. For an animation that is periodic and holds nothing else, so that a control rebuilt by a layout does not restart it. |
 | `bool Post(Window *w, std::function<void()> fn)` | Runs `fn` on the thread that owns `w`, once the message in hand is finished. Safe to call from any thread; false if the window is already gone. See [Threads](#threads). |
 | `struct PostSlot` | A place for a worker to post from, one call at a time: `slot.Post(w, fn)` drops the call when one is already pending. See [Threads](#threads). |
-| `kCaptionH` | 32. Title bar height in DIPs. |
+| `kCaptionH` | 32. Default and minimum title bar height in DIPs. |
 | `kCaptionBtnW` | 46. Default width of each title bar button in DIPs. |
 | `kResizeGrip` | 6. Width of the resize border in DIPs. |
 

@@ -1,5 +1,10 @@
 # Radial charts
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/radial-charts-dark.png">
+  <img src="img/radial-charts-light.png" width="386" alt="Donut chart showing storage by category">
+</picture>
+
 Include `<micula/radial_chart.h>` or `<micula/micula.h>`. Build
 `micula-radial-demo` for the [interactive gallery](../examples/chart/radial.cpp).
 
@@ -19,6 +24,10 @@ images.SetValue(51);
 ```
 
 ## Shape and labels
+
+| Flat pie | Tilted donut with depth |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="img/pie-dark.png"><img src="img/pie-light.png" width="202" alt="Flat pie"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/projected-dark.png"><img src="img/projected-light.png" width="222" alt="Tilted donut with depth"></picture> |
 
 - `PieChart` assigns angles by value. Set `innerRadius` to a fraction of the
   outer radius for a donut. `startAngle` is in degrees clockwise from the
@@ -40,6 +49,10 @@ images.SetValue(51);
   after changing height.
 
 ## Hierarchies and other encodings
+
+| Sunburst | Rose | Independent rings |
+|---|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="img/sunburst-dark.png"><img src="img/sunburst-light.png" width="184" alt="Nested branches"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/rose-dark.png"><img src="img/rose-light.png" width="186" alt="Equal angles with different radii"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/multi-ring-dark.png"><img src="img/multi-ring-light.png" width="202" alt="Two rings with independent totals"></picture> |
 
 ```cpp
 auto *tree = page->Add(new SunburstChart);

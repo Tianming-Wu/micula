@@ -36,15 +36,12 @@ struct Swatch : micula::Widget {
 
 | Field | Description |
 |---|---|
-| `D2D1_RECT_F rect` | Position in window DIPs. For a scrolling control, the laid-out position before `ContentTransform`. |
+| `D2D1_RECT_F rect` | Position and size in the parent’s coordinate space, in DIPs. |
 | `bool visible` | Hidden controls are not painted and take no input. |
 | `bool enabled` | Disabled controls are painted but take no input. |
 | `bool hover`, `pressed`, `focus` | Set by the window. `pressed` is true while the mouse button that went down on this control is held and the pointer is over it. |
 | `float hoverT`, `pressT`, `focusT` | The same three states, faded from 0 to 1 over 83 ms by `Widget::Tick`. Use them for the background, as WinUI does. |
-| `int z` | 0 normally. 1 paints above the rest of the page and hit-tests before it -- an open drop-down. 2 paints above the page altogether, which is a `SideNav` while it is open over one. |
 | `Window *owner` | Set by `Window::Add`. |
-| `bool scrolls` | Part of the scrolling area: `rect` is in the page's own coordinates, and the control is clipped to `ClipRect()` and moved by `ContentTransform()`. |
-| `bool persistent` | Survives `ClearWidgets()`, together with focus or capture it holds. |
 
 ## Hooks
 
@@ -78,7 +75,7 @@ All virtual. Points are in DIPs.
 | `void Tick(float dt)` | fades the three states | Every animation frame. |
 
 Points passed to `OnPress`, `OnDrag`, `OnPointerMove` and `OnWheel` are in the control's
-own space: for a scrolling control the `ContentTransform` offset is already taken off,
+coordinate space. The input system accounts for scrolling,
 so they compare directly with `rect`.
 
 ## Helpers
@@ -86,7 +83,7 @@ so they compare directly with `rect`.
 | Member | Description |
 |---|---|
 | `D2D1_POINT_2F Cursor() const` | The pointer now, in the control's own space. |
-| `D2D1_RECT_F VisibleArea() const` | The part of the page that is on screen, in the control's own space: `ClipRect()` through the same offset. Empty when the page does not scroll. |
+| `RectF VisibleArea(bool includeOwnClip = true) const` | The visible area in the same coordinate space as `rect`, accounting for ancestor clips. |
 | `float Want(bool on) const` | 1 if `on` and enabled, else 0. The target for a state fade. |
 
 ## Animating a control

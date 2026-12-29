@@ -1,5 +1,10 @@
 # ListView
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/list-view-dark.png">
+  <img src="img/list-view-light.png" width="348" alt="Folder rows with paths and counts, with Pictures selected">
+</picture>
+
 Include `<micula/list_view.h>` or `<micula/micula.h>`. Give the list a finite height.
 It owns its scrolling viewport. The `micula-list-demo` target shows an editable
 order of 10,000 simulated actions. It sends no input.

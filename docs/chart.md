@@ -1,5 +1,10 @@
 # Chart
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/chart-dark.png">
+  <img src="img/chart-light.png" width="486" alt="Smoothed area series with grid lines">
+</picture>
+
 Include `<micula/chart.h>` or `<micula/micula.h>`. A chart fills the available width.
 Its preferred height is 160 DIPs. Set `height = 0` to share the spare height of a stack.
 By default the plot occupies the whole widget. Enable decorations individually.
@@ -21,6 +26,10 @@ line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
 
 ## Series and ranges
 
+| Lines with point markers | Scatter points |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-line-dark.png"><img src="img/chart-line-light.png" width="340" alt="Lines with point markers"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-scatter-dark.png"><img src="img/chart-scatter-light.png" width="340" alt="Scatter points"></picture> |
+
 - `AddLine()`, `AddArea()`, `AddBar()` and `AddScatter()` return references owned by the chart. Adding another series
   keeps existing references valid. `ClearSeries()` invalidates them all. Series paint in
   insertion order. Add filled series first to keep other lines on top.
@@ -39,6 +48,10 @@ line.SetData({{0, 42}, {1, 60}, {2.5, 30}, {3, 55}});
 
 ## Categories, bars, bands and stacks
 
+| Category bars | Stacked bars |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-bars-dark.png"><img src="img/chart-bars-light.png" width="340" alt="Category bars"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-stack-dark.png"><img src="img/chart-stack-light.png" width="340" alt="Stacked bars"></picture> |
+
 ```cpp
 chart->xAxis.SetCategories({L"Mon", L"Tue", L"Wed"});
 auto &a = chart->AddBar();
@@ -55,6 +68,10 @@ Scatter accepts finite points in any order, including repeated X coordinates.
 Markers default to a 3 DIP radius. Drawing, hit tests and capacity eviction follow
 insertion order. Selecting a scatter point tracks that sample across appends and
 front evictions. Replacing the entire scatter dataset clears its selection.
+
+| Stacked areas | Band between two series |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-areas-dark.png"><img src="img/chart-areas-light.png" width="340" alt="Stacked areas"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="img/chart-band-dark.png"><img src="img/chart-band-light.png" width="340" alt="Band between two series"></picture> |
 
 `StackOn` adds a bar or area to an earlier series of the same type. `FillTo` uses an
 earlier line or area as the lower edge of an area without adding the values. Both
