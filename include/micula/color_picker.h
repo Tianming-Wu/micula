@@ -807,16 +807,39 @@ private:
         return {want.w.size, want.h.size, want.w.size + hidden};
     }
     struct PickerPopup : Popup {
+        static constexpr float kRadius = 8, kReach = 14, kDrop = 4;
+        static constexpr int kMargin = int(kReach + kDrop);
+        static RectF PanelBox(RectF box) {
+            return {box.left + kMargin, box.top + kMargin, box.right - kMargin, box.bottom - kMargin};
+        }
+        struct Panel : View {
+            void Paint(const Painter &p) override {
+                const auto box = PanelBox(rect);
+                p.Shadow(box, kRadius, 1.f, kReach, kDrop);
+                p.FillRound(box, kRadius, p.pal->flyoutBg);
+                p.StrokeRound(box, kRadius, p.pal->flyoutStroke);
+            }
+        };
         ColorPicker *editor = nullptr;
         Window *ownerWindow = nullptr;
         bool closing = false;
         PickerPopup() {
+            content.reset(new Panel());
+            content->host = this;
             SetLayout(new CustomLayout([this](Widget *, const Room &, const RectF &box) {
-                if (editor) editor->rect = box;
+                if (editor) editor->rect = PanelBox(box);
             }));
         }
         const wchar_t *ClassName() const override { return L"Micula.ColorPickerPopup"; }
-        ColorF Backdrop() const override { return pal.flyoutBg; }
+        bool OnHitTest(POINT screen, LRESULT &out) override {
+            ScreenToClient(hwnd, &screen);
+            const auto box = PanelBox(RootBox());
+            const float x = screen.x / scale(), y = screen.y / scale();
+            const float dx = (std::max)({box.left + kRadius - x, x - box.right + kRadius, 0.f});
+            const float dy = (std::max)({box.top + kRadius - y, y - box.bottom + kRadius, 0.f});
+            out = dx * dx + dy * dy <= kRadius * kRadius ? HTCLIENT : HTTRANSPARENT;
+            return true;
+        }
         void Position(ColorPickerButton &button) {
             auto *owner = button.surface();
             ownerWindow = owner->AsWindow();
@@ -828,15 +851,18 @@ private:
             if (!GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &info)) return;
             const auto work = info.rcWork;
             constexpr float gap = FlyoutLayout::kGap;
-            const float left = work.left / scaleFactor + gap, right = work.right / scaleFactor - gap;
-            const float top = work.top / scaleFactor + gap, bottom = work.bottom / scaleFactor - gap;
+            constexpr float edge = gap + kMargin;
+            const float left = work.left / scaleFactor + edge, right = work.right / scaleFactor - edge;
+            const float top = work.top / scaleFactor + edge, bottom = work.bottom / scaleFactor - edge;
             const auto size = Fit(*editor, owner->fonts, std::floor(right - left));
             const int width = int(std::ceil(size.width)), height = int((std::min)(size.height, bottom - top));
             const float x = (std::max)(left, (std::min)(anchor.left / scaleFactor, right - size.full));
             float y = anchor.bottom / scaleFactor + gap;
             if (y + height > bottom) y = anchor.top / scaleFactor - gap - height;
             y = (std::max)(top, (std::min)(y, bottom - height));
-            const int px = int(std::round(x)), py = int(std::round(y));
+            // Anchor the visible panel. Only the native window includes the shadow.
+            const int px = int(std::round(x)) - kMargin, py = int(std::round(y)) - kMargin;
+            const int outerW = width + 2 * kMargin, outerH = height + 2 * kMargin;
             const bool opening = !Shown();
             if (opening) {
                 Arrive();
@@ -846,11 +872,11 @@ private:
                 }
             }
             if (!hwnd) {
-                if (!Show(px, py, width, height, monitorDpi)) return;
+                if (!Show(px, py, outerW, outerH, monitorDpi)) return;
                 SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner->hwnd));
             } else {
                 dpi = monitorDpi;
-                Place(px, py, width, height);
+                Place(px, py, outerW, outerH);
                 if (opening) ShowWindow(hwnd, SW_SHOW);
             }
             if (owner->app && !app) owner->app->Add(*this);

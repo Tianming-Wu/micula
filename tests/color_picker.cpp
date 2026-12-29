@@ -458,9 +458,17 @@ static void NativePopup(Host &w) {
     CHECK(GetMonitorInfoW(MonitorFromWindow(popup->hwnd, MONITOR_DEFAULTTONEAREST), &mi));
     CHECK(bounds.left >= mi.rcWork.left && bounds.right <= mi.rcWork.right &&
           bounds.top >= mi.rcWork.top && bounds.bottom <= mi.rcWork.bottom);
-    CHECK(std::abs(popup->ClientW() - 476) <= 1 && std::abs(popup->ClientH() - 236) <= 1);
     auto *picker = static_cast<ColorPicker *>(popup->focused);
     CHECK(picker && picker->TriangleFollowsHue());
+    CHECK(std::abs(Width(picker->rect) - 476) <= 1 && std::abs(Height(picker->rect) - 236) <= 1);
+    CHECK(std::abs(popup->ClientW() - 512) <= 1 && std::abs(popup->ClientH() - 272) <= 1);
+    const auto panel = popup->ScreenBox(picker);
+    auto hit = [&](int x, int y) {
+        return SendMessageW(popup->hwnd, WM_NCHITTEST, 0, MAKELPARAM(x, y));
+    };
+    CHECK(hit(bounds.left + 1, (panel.top + panel.bottom) / 2) == HTTRANSPARENT);
+    CHECK(hit(panel.left, panel.top) == HTTRANSPARENT);
+    CHECK(hit((panel.left + panel.right) / 2, (panel.top + panel.bottom) / 2) == HTCLIENT);
     auto key = [&](WPARAM vk) { SendMessageW(popup->hwnd, WM_KEYDOWN, vk, 0); };
     key(VK_TAB);
     key(VK_TAB);
@@ -472,7 +480,8 @@ static void NativePopup(Host &w) {
     key(VK_RETURN);
     CHECK(commits == 1 && button->Color().r == 1 && button->Color().g == 0);
     button->SetAlphaEnabled(false);
-    CHECK(std::abs(popup->ClientW() - 440) <= 1 && hex->text == L"#FF0000");
+    CHECK(std::abs(Width(picker->rect) - 440) <= 1 && hex->text == L"#FF0000");
+    CHECK(std::abs(popup->ClientW() - 476) <= 1 && popup->ScreenBox(picker).left == panel.left);
     key(VK_ESCAPE);
     CHECK(!popup->Shown() && !button->AccessibleExpanded());
     button->SetOpen(true);
