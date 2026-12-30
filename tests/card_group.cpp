@@ -282,7 +282,54 @@ void Check(Fonts &fonts) {
     ArrangeSubtree(w.content.get(), fonts);
     Settle(w);
 
+    auto *group = w.expander;
+    auto *items = group->items;
+    group->animation = CardExpanderAnimation::Slide;
+    group->SetExpanded(true);
+    ArrangeSubtree(w.content.get(), fonts);
+    w.content->Tick(0.05f);
+    const float offset = items->rect.top - items->VisualBounds().top;
+    Require(offset > 0 && offset < Height(items->rect) && Near(items->ClipBox().top - offset, items->rect.top),
+            "opening slides behind a fixed header edge");
+    const auto at = w.OriginOf(group->header);
+    Require(w.HitTest(at.x + 20, at.y + group->HeaderHeight() - 4) == group->header,
+            "translated rows cannot intercept header input");
+    Settle(w);
+    const float below = w.after->drawn.top;
+    group->SetExpanded(false);
+    ArrangeSubtree(w.content.get(), fonts);
+    w.content->Tick(0.07f);
+    const float partial = items->VisualBounds().top;
+    Require(items->visible && !w.UiaFind(uid) && partial < items->rect.top &&
+            partial > items->rect.top - Height(items->rect) && Near(w.after->drawn.top, below),
+            "closing slides visible rows before releasing layout");
+    group->SetExpanded(true);
+    ArrangeSubtree(w.content.get(), fonts);
+    Require(Near(items->VisualBounds().top, partial), "reopening preserves the in-flight slide");
+    Settle(w);
+    group->SetExpanded(false);
+    ArrangeSubtree(w.content.get(), fonts);
+    w.layoutDirty = false;
+    w.content->Tick(0.17f);
+    Require(!items->visible && w.layoutDirty && Near(w.after->drawn.top, below) && group->Animating(),
+            "the slide releases layout while the chevron is still turning");
+    ArrangeSubtree(w.content.get(), fonts);
+    w.content->Tick(0.03f);
+    Require(w.after->drawn.top < below, "following cards move once the body is hidden");
+    Settle(w);
+
+    group->SetExpanded(true);
+    ArrangeSubtree(w.content.get(), fonts);
+    Settle(w);
+    group->SetExpanded(false);
+    ArrangeSubtree(w.content.get(), fonts);
+    w.content->Tick(0.04f);
     Animations(false);
+    w.content->Tick(0);
+    ArrangeSubtree(w.content.get(), fonts);
+    Require(!items->visible && Near(Height(group->rect), group->HeaderHeight()),
+            "disabling motion during a slide releases the held layout");
+    group->animation = CardExpanderAnimation::Reveal;
     w.expander->SetExpanded(true);
     w.content->rect.right = 500;
     ArrangeSubtree(w.content.get(), fonts);

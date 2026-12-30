@@ -358,7 +358,19 @@ struct CardExpanderHeader : Card {
 
 struct CardExpanderItems : CardGroup {
     bool exposed = false;
+    RectF ClipBox() const override {
+        auto clip = CardGroup::ClipBox();
+        clip.top += Offset();
+        return clip;
+    }
+    bool Covers(float x, float y) const override {
+        return CardGroup::Covers(x, y) && y >= rect.top + Offset();
+    }
     bool AccessibleVisible() const override { return visible && exposed; }
+private:
+    friend struct CardExpander;
+    float slide = 0; // fraction hidden above the body viewport
+    float Offset() const { return slide * Height(rect); }
 };
 
 struct CardExpanderLayout : Layout {
@@ -366,13 +378,16 @@ struct CardExpanderLayout : Layout {
     void Arrange(const Room &room, const RectF &box) override;
 };
 
+enum class CardExpanderAnimation { Reveal, Slide };
+
 struct CardExpander : View {
+    CardExpanderAnimation animation = CardExpanderAnimation::Reveal;
     CardExpanderHeader *header;
     CardExpanderItems *items;
     std::function<void(bool)> onExpanded;
 
     explicit CardExpander(micula::Text title, micula::Text detail = {}, bool expanded = false)
-        : open_(expanded) {
+        : open_(expanded), angle_(expanded ? 180.0f : 0.0f) {
         SetLayout(new CardExpanderLayout());
         header = Widget::Add(new CardExpanderHeader(this, std::move(title), std::move(detail)));
         items = Widget::Add(new CardExpanderItems());
@@ -387,7 +402,15 @@ struct CardExpander : View {
     bool Expanded() const { return open_; }
     void SetExpanded(bool open) {
         if (open_ == open) return;
+        sliding_ = animation == CardExpanderAnimation::Slide && placed && Animations() &&
+                   (open || (items->visible && Height(items->rect) > 0));
+        elapsed_ = 0;
+        fromSlide_ = items->visible ? items->slide : 1.0f;
+        fromAngle_ = angle_;
+        fromLift_ = lift_;
         open_ = open;
+        if (sliding_) items->slide = fromSlide_;
+        else FinishSlide();
         if (!open) {
             if (Surface *s = surface()) {
                 s->DismissIn(items);
@@ -410,6 +433,9 @@ struct CardExpander : View {
         return (std::max)(0.0f, Height(placed ? drawn : rect) - HeaderHeight());
     }
     bool Clips() const override { return true; }
+    PointF ChildVisualOffset(const Widget &child) const override {
+        return &child == items ? PointF{0, -items->Offset()} : PointF{};
+    }
     void OnGeometryChanged() override { items->OnGeometryChanged(); }
     RectF ClipBox() const override {
         // PaintTree already translates the origin. Only the drawn size goes on here.
@@ -428,24 +454,63 @@ struct CardExpander : View {
 
     bool Animating() const override {
         // One last frame retires the painted body after the parent's glide reaches the header.
-        return (!open_ && items->visible && Reveal() <= 0.5f) || Widget::Animating();
+        return sliding_ || (!open_ && items->visible && Reveal() <= 0.5f) || Widget::Animating();
     }
     void Tick(float dt) override {
         Widget::Tick(dt);
-        if (!open_ && items->visible && Reveal() <= 0.5f) items->visible = false;
+        if (sliding_) AdvanceSlide(dt);
+        if (!open_ && !sliding_ && items->visible && Reveal() <= 0.5f) items->visible = false;
         const float r = items->GroupLayout().radius;
         const bool body = items->visible && Height(items->rect) > 0.0f;
         header->corners = { r, r, body ? 0.0f : r, body ? 0.0f : r };
     }
 
 private:
+    friend struct CardExpanderLayout;
+    friend struct CardExpanderHeader;
     bool open_ = false;
+    bool sliding_ = false;
+    float elapsed_ = 0, fromSlide_ = 0;
+    float angle_, lift_ = 0, fromAngle_ = 0, fromLift_ = 0;
+    static constexpr float closeTime_ = 0.167f, openTime_ = 0.333f;
+
+    bool HoldBody() const { return sliding_ && !open_ && elapsed_ < closeTime_ && Animations(); }
+    void FinishSlide() {
+        sliding_ = false;
+        items->slide = 0;
+        angle_ = open_ ? 180.0f : 0.0f;
+        lift_ = 0;
+    }
+    void AdvanceSlide(float dt) {
+        const bool held = !open_ && elapsed_ < closeTime_;
+        elapsed_ = Animations() ? elapsed_ + dt : openTime_;
+        const float t = std::clamp(elapsed_ / (open_ ? openTime_ : closeTime_), 0.0f, 1.0f);
+        // Invert the x coordinates of cubic-bezier(0,0,0,1) and (1,1,0,1) analytically.
+        if (open_) {
+            const float u = std::cbrt(t);
+            items->slide = fromSlide_ * (1 - u * u * (3 - 2 * u));
+        } else {
+            const float u = (1 - std::cbrt(2 * t - 1)) * 0.5f;
+            items->slide = 1 - (1 - fromSlide_) * u * u * u;
+            if (held && t >= 1) {
+                items->visible = false;
+                InvalidateLayout(); // following siblings can now glide into the vacated space
+            }
+        }
+        // Nudge in the old pointing direction, turn quickly, then settle back at centre.
+        const float turn = std::clamp((elapsed_ - 0.13f) / 0.15f, 0.0f, 1.0f);
+        const float ease = turn * turn * (3 - 2 * turn);
+        angle_ = fromAngle_ + ((open_ ? 180.0f : 0.0f) - fromAngle_) * ease;
+        const float nudge = std::clamp((elapsed_ - 0.09f) / 0.055f, 0.0f, 1.0f);
+        lift_ = (fromLift_ + ((open_ ? 2.0f : -2.0f) - fromLift_) * nudge) * (1 - ease);
+        if (t >= 1 && turn >= 1) FinishSlide();
+    }
 };
 
 inline Want CardExpanderLayout::Measure(const Room &room) const {
     const auto *group = static_cast<const CardExpander *>(host_);
     const float header = group->header->Measure(room).h.size;
-    const float body = group->Expanded() ? group->items->Measure(room).h.size : 0.0f;
+    const float body = (group->Expanded() || group->HoldBody()) ? group->items->Measure(room).h.size : 0.0f;
     return Want(Axis::Fill(), Axis::Content(header + body + (body > 0 ? group->items->GroupLayout().spacing : 0)));
 }
 
@@ -458,13 +523,13 @@ inline void CardExpanderLayout::Arrange(const Room &room, const RectF &box) {
     group->header->rect = { box.left, box.top, box.right, box.top + header };
     const float top = box.top + header + (body > 0 ? group->items->GroupLayout().spacing : 0);
     group->items->rect = { box.left, top, box.right, top + body };
-    // The parent's existing glide owns the reveal and every following sibling's movement. The
-    // natural body stays put behind that window; gliding it too would introduce a second lag.
+    // The parent owns the reveal and following siblings. Slide translates only the
+    // presentation of the body, keeping its layout at natural size.
     group->header->drawn = group->header->rect;
     group->items->drawn = group->items->rect;
     group->header->placed = group->items->placed = true;
     const float r = group->items->GroupLayout().radius;
-    const bool shown = body > 0.0f && (group->Expanded() || group->Reveal() > 0.5f);
+    const bool shown = body > 0.0f && group->items->visible && (group->Expanded() || group->Reveal() > 0.5f);
     group->header->corners = { r, r, shown ? 0.0f : r, shown ? 0.0f : r };
 }
 
@@ -485,9 +550,9 @@ inline void CardExpanderHeader::Paint(const Painter &p) {
     const float amount = Height(owner->items->rect) > 0.0f
         ? std::clamp(owner->Reveal() / (Height(owner->items->rect) + owner->BodyGap()), 0.0f, 1.0f) : 0.0f;
     const float x = rect.right - layout->spec.cardPad - 12.0f - chevronInset;
-    const float y = (rect.top + rect.bottom) * 0.5f;
+    const float y = (rect.top + rect.bottom) * 0.5f + owner->lift_;
     const auto before = p.Save();
-    p.Rotate(180.0f * amount, x, y);
+    p.Rotate(owner->animation == CardExpanderAnimation::Slide ? owner->angle_ : 180.0f * amount, x, y);
     p.Text(glyph::kChevronDown, { x - 8.0f, y - 10.0f, x + 8.0f, y + 10.0f }, p.font->icon,
            enabled ? p.pal->textPrimary : p.pal->textDisabled);
     p.Restore(before);

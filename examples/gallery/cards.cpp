@@ -19,4 +19,10 @@ void AddCards(ScrollView *page) {
     quiet->header->Set(new ToggleSwitch(L"启用", false, nullptr));
     quiet->Add(new Card(L"开始"))->Set(new DropDown({L"21:00", L"22:00", L"23:00"}, 1, nullptr));
     quiet->Add(new Card(L"结束"))->Set(new DropDown({L"07:00", L"08:00", L"09:00"}, 0, nullptr));
+
+    auto *preview = page->Add(new CardExpander(L"通知预览", L"滑动展开和收起"));
+    preview->animation = CardExpanderAnimation::Slide;
+    preview->Add(new Card(L"显示发件人"))->Set(new ToggleSwitch(L"", true, nullptr));
+    preview->Add(new Card(L"显示消息正文"))->Set(new ToggleSwitch(L"", false, nullptr));
+    page->Add(new Card(L"保留通知历史"))->Set(new ToggleSwitch(L"", true, nullptr));
 }

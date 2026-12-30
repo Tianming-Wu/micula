@@ -92,9 +92,15 @@ values and automation identities survive reopening. Closing pixels may remain du
 The header and group expose the existing UIA ExpandCollapse provider. Cached providers for hidden
 descendants return `UIA_E_ELEMENTNOTAVAILABLE` until the same descendants become exposed again.
 
-The parent layout's existing rectangle glide owns the reveal height and the movement of following
-cards. There is no additional height storyboard chasing that glide. Detail cards stay at their natural
-size behind a rounded clip that follows the **drawn** group size. The arrow follows the same reveal.
+The default `CardExpanderAnimation::Reveal` keeps the detail cards stationary behind a rounded clip.
+The parent layout moves the clip edge and the following cards together. The arrow tracks that edge.
+
+Set `details->animation = micula::CardExpanderAnimation::Slide;` to slide the details out from
+under the header. Opening reserves space immediately and slides the body down over 333 ms.
+Closing slides it up over 167 ms before releasing the space, so the following cards start moving
+only after the details disappear. The chevron nudges vertically and rotates on its own timeline.
+This choice affects expansion and collapse only. Row changes keep the group animation below.
+
 Reversing mid-flight continues from the current geometry. With animations disabled the change settles
 on the next layout/tick. Like other moving widgets, the expander should be placed by a parent layout.
 
